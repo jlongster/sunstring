@@ -35,6 +35,7 @@
 #include "ed_core.h"
 #include "ed_anim_compare.h"
 #include "ed_anim_tools.h"
+#include "ed_blendspace.h"
 #include "ed_rig_templates.h"
 #include "ed_graph.h"
 #include "ed_sculpt_mesh.h"
@@ -65,10 +66,11 @@ extern void ed_anim_overlay_set_arc_hover(int32_t bone, int32_t frame);
 #define AN_TIMING_H       28.0f
 
 typedef enum : uint8_t {
-    AN_VIEW_DOPE   = 0u,
-    AN_VIEW_SPLIT  = 1u,
-    AN_VIEW_CURVES = 2u,
-    AN_VIEW_GRAPH  = 3u
+    AN_VIEW_DOPE    = 0u,
+    AN_VIEW_SPLIT   = 1u,
+    AN_VIEW_CURVES  = 2u,
+    AN_VIEW_GRAPH   = 3u,
+    AN_VIEW_BLEND2D = 4u
 } AnTimeView;
 
 typedef enum : uint8_t {
@@ -287,6 +289,22 @@ static EdSculpt         g_sculpt;
 static bool             g_sculpt_inited;
 static EdGraph          g_anim_graph;
 static bool             g_anim_graph_inited;
+static EdBlendSpace     g_blendspace;
+static bool             g_blendspace_inited;
+
+typedef struct AnUndoTakeHdr {
+    uint32_t arch;
+    uint32_t slot;
+    uint32_t frames;
+    uint32_t bone_count;
+    float    fps;
+    uint8_t  loop;
+    uint8_t  used;
+    uint8_t  pad0, pad1;
+    char     name[24];
+} AnUndoTakeHdr;
+
+static bool an_resize_clip(EdClip *c, uint32_t new_frames);
 static uint32_t         g_anim_prev_clip    = ED_GRAPH_ID_NONE;
 static float            g_anim_xfade_t      = 0.0f;
 static bool             g_anim_xfade_active = false;
@@ -567,10 +585,36 @@ static void an_undo_apply(void *user, const EdUndoEntry *e,
         if (hdr.arch != g_ws.rig.arch || hdr.clip_idx >= BCR_CLIP_COUNT) return;
         EdClip *c = &g_ws.rig.clips[hdr.clip_idx];
         size_t need = sizeof(hdr) + (size_t)hdr.frames * hdr.bone_count * sizeof(EdKeyTrks);
-        if (c->frames == hdr.frames && g_ws.rig.bone_count == hdr.bone_count &&
-            c->keys && len >= need) {
-            memcpy(c->keys, (const uint8_t *)payload + sizeof(hdr), need - sizeof(hdr));
-            an_mark_clip_dirty(hdr.clip_idx);
+        if (g_ws.rig.bone_count == hdr.bone_count && len >= need) {
+            if (c->frames != hdr.frames) (void)an_resize_clip(c, hdr.frames);
+            if (c->frames == hdr.frames && c->keys) {
+                memcpy(c->keys, (const uint8_t *)payload + sizeof(hdr), need - sizeof(hdr));
+                an_mark_clip_dirty(hdr.clip_idx);
+            }
+        }
+    } else if (e->op == ED_OP_CREATE && len >= sizeof(AnUndoTakeHdr)) {
+        AnUndoTakeHdr hdr;
+        memcpy(&hdr, payload, sizeof(hdr));
+        if (hdr.arch != g_ws.rig.arch || hdr.slot >= ED_RIG_MAX_SCRATCH_TAKES) return;
+        AnScratchTake *tk = &g_ws.takes[hdr.slot];
+        if (!hdr.used) {
+            free(tk->keys);
+            memset(tk, 0, sizeof(*tk));
+        } else {
+            size_t kbytes = (size_t)hdr.frames * hdr.bone_count * sizeof(EdKeyTrks);
+            if (len < sizeof(hdr) + kbytes || kbytes == 0u) return;
+            EdKeyTrks *nk = (EdKeyTrks *)malloc(kbytes);
+            if (!nk) return;
+            memcpy(nk, (const uint8_t *)payload + sizeof(hdr), kbytes);
+            free(tk->keys);
+            tk->keys = nk;
+            tk->frames = hdr.frames;
+            tk->bone_count = hdr.bone_count;
+            tk->fps = hdr.fps;
+            tk->loop = hdr.loop;
+            tk->used = true;
+            snprintf(tk->name, sizeof(tk->name), "%s", hdr.name);
+            g_ws.sel_take = (int)hdr.slot;
         }
     } else if (e->op == ED_OP_WEIGHTS && len >= sizeof(AnUndoWeightHdr)) {
         AnUndoWeightHdr hdr;
@@ -709,6 +753,16 @@ static void an_eval_current_pose(double now_s) {
             g_ws.cur_pose.local[b] = an_ident_key(0);
             g_ws.cur_pose.model[b] = g_ws.rig.bones[b].bind_model;
             g_ws.cur_pose.skin[b]  = (EdMat34){{ 1,0,0,0, 0,1,0,0, 0,0,1,0 }};
+        }
+        ed_anim_overlay_set_pose_override(&g_ws.cur_pose);
+        return;
+    }
+    if (g_ws.time_view == AN_VIEW_BLEND2D && g_blendspace_inited &&
+        g_blendspace.preview_enabled &&
+        ed_blendspace_eval_pose(&g_blendspace, &g_ws.rig, &g_ws.cur_pose)) {
+        g_ws.cur_pose.bone_count = g_ws.rig.bone_count;
+        if (g_ws.wiggle_on && g_ws.lens == ED_LENS_WEIGHT) {
+            an_apply_wiggle(&g_ws.cur_pose, now_s);
         }
         ed_anim_overlay_set_pose_override(&g_ws.cur_pose);
         return;
@@ -1177,6 +1231,9 @@ bool ed_ws_anim_open_arch(EdHostBridge *host, uint32_t arch) {
         ed_sculpt_clear_undo(&g_sculpt);
         (void)ed_sculpt_capture_baseline(&g_sculpt, &g_ws.rig, true);
     }
+    if (g_blendspace_inited) {
+        ed_blendspace_seed_from_rig(&g_blendspace, &g_ws.rig);
+    }
     an_eval_current_pose(0.0);
     if (g_ws.lens == ED_LENS_WEIGHT) an_seed_weight_preview_ring();
     return true;
@@ -1290,6 +1347,10 @@ void ed_ws_anim_shutdown(void) {
         ed_sculpt_shutdown(&g_sculpt);
         g_sculpt_inited = false;
     }
+    if (g_blendspace_inited) {
+        ed_blendspace_shutdown(&g_blendspace);
+        g_blendspace_inited = false;
+    }
     free(g_at_before);
     g_at_before = NULL;
     g_at_before_n = 0u;
@@ -1373,8 +1434,50 @@ void ed_ws_anim_set_curves_open(bool open) {
     g_ws.time_view = open ? AN_VIEW_SPLIT : AN_VIEW_DOPE;
 }
 
+static void an_ensure_blendspace(void) {
+    if (!g_blendspace_inited) {
+        ed_blendspace_init(&g_blendspace);
+        g_blendspace_inited = true;
+    }
+    if (g_ws.rig_loaded &&
+        (g_blendspace.seeded_arch != g_ws.rig.arch ||
+         g_blendspace.seeded_bones != g_ws.rig.bone_count)) {
+        ed_blendspace_seed_from_rig(&g_blendspace, &g_ws.rig);
+    }
+}
+
+static uint8_t *an_pack_take_undo(uint32_t slot, const AnScratchTake *tk, uint32_t *out_len) {
+    AnUndoTakeHdr hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.arch = g_ws.rig.arch;
+    hdr.slot = slot;
+    size_t kbytes = 0u;
+    if (tk && tk->used && tk->keys && tk->frames > 0u && tk->bone_count > 0u) {
+        hdr.used = 1u;
+        hdr.frames = tk->frames;
+        hdr.bone_count = tk->bone_count;
+        hdr.fps = tk->fps;
+        hdr.loop = tk->loop;
+        snprintf(hdr.name, sizeof(hdr.name), "%s", tk->name);
+        kbytes = (size_t)tk->frames * tk->bone_count * sizeof(EdKeyTrks);
+    }
+    size_t total = sizeof(hdr) + kbytes;
+    uint8_t *buf = (uint8_t *)malloc(total);
+    if (!buf) { *out_len = 0u; return NULL; }
+    memcpy(buf, &hdr, sizeof(hdr));
+    if (kbytes > 0u) memcpy(buf + sizeof(hdr), tk->keys, kbytes);
+    *out_len = (uint32_t)total;
+    return buf;
+}
+
 void ed_ws_anim_open_graph(void) {
     g_ws.time_view = AN_VIEW_GRAPH;
+}
+
+void ed_ws_anim_open_blendspace(void) {
+    an_ensure_blendspace();
+    g_blendspace.preview_enabled = true;
+    g_ws.time_view = AN_VIEW_BLEND2D;
 }
 
 void ed_ws_anim_open_tools(int sub_tab) {
@@ -3853,7 +3956,7 @@ static void an_draw_bottom_dock(EdWsCtx *ctx) {
     }
 
     /* Tween Machine (-150% .. +150%, non-compounding) */
-    float view_w = 214.0f;
+    float view_w = 280.0f;
     float tw_avail = (tb.x + tb.w - view_w - 10.0f) - x;
     if (tw_avail >= 150.0f) {
         float tw_w = fminf(tw_avail - 32.0f, 190.0f);
@@ -3914,11 +4017,11 @@ static void an_draw_bottom_dock(EdWsCtx *ctx) {
         ed_ui_label_at((EdRect){x, y, 64, h}, wb, ED_FONT_MONO, ED_COL_WARN, -1);
     }
 
-    /* View mode toggle (right-aligned): Dope / Split / Curves / Graph */
+    /* View mode toggle (right-aligned): Dope / Split / Curves / Graph / Blend2D */
     float vx = tb.x + tb.w - view_w - 4.0f;
-    static const char *const kVm[4] = { "Dope", "Split", "Curves", "Graph" };
-    for (int i = 0; i < 4; ++i) {
-        float bw = (i == 2) ? 58.0f : ((i == 3) ? 52.0f : 48.0f);
+    static const char *const kVm[5] = { "Dope", "Split", "Curves", "Graph", "Blend2D" };
+    for (int i = 0; i < 5; ++i) {
+        float bw = (i == 2) ? 58.0f : ((i == 3) ? 52.0f : ((i == 4) ? 64.0f : 48.0f));
         if (ed_ui_button_at((EdRect){vx, y, bw, h}, kVm[i],
                             ((int)g_ws.time_view == i) ? ED_BTN_PRIMARY : ED_BTN_GHOST)) {
             g_ws.time_view = (AnTimeView)i;
@@ -4002,6 +4105,87 @@ static void an_draw_bottom_dock(EdWsCtx *ctx) {
                 c->active_layer = (uint8_t)(ev.clicked_id - ED_GRAPH_ANIM_LAYER_ID_BASE);
             }
         }
+    } else if (g_ws.time_view == AN_VIEW_BLEND2D) {
+        an_ensure_blendspace();
+        uint32_t snap_slot = (g_blendspace.bake_target > 0) ? (uint32_t)(g_blendspace.bake_target - 1) : BCR_CLIP_COUNT;
+        uint32_t before_n = 0u, before_frames = 0u;
+        EdKeyTrks *before = NULL;
+        bool may_click = (ctx->in && (ctx->in->pressed != 0u || ctx->in->released != 0u));
+        if (may_click && g_ws.rig_loaded && snap_slot < BCR_CLIP_COUNT) {
+            before_frames = g_ws.rig.clips[snap_slot].frames;
+            before = an_snap_clip_keys(snap_slot, &before_n);
+        }
+        EdBsAction ba = {0};
+        if (ed_ui_panel_begin("##an_blendspace", body, true)) {
+            ba = ed_blendspace_draw_panel(&g_blendspace, g_ws.rig_loaded ? &g_ws.rig : NULL, ctx->dt);
+            ed_ui_panel_end();
+        }
+        if (ba.baked_into_slot && g_ws.rig_loaded && ba.baked_slot_idx < BCR_CLIP_COUNT) {
+            uint32_t si = ba.baked_slot_idx;
+            const EdClip *nc = &g_ws.rig.clips[si];
+            if (before && si == snap_slot && nc->keys && nc->frames > 0u) {
+                size_t bsz = sizeof(AnUndoClipHdr) + (size_t)before_n * sizeof(EdKeyTrks);
+                size_t asz = sizeof(AnUndoClipHdr) + (size_t)nc->frames * g_ws.rig.bone_count * sizeof(EdKeyTrks);
+                uint8_t *pb = (uint8_t *)malloc(bsz);
+                uint8_t *pa = (uint8_t *)malloc(asz);
+                if (pb && pa) {
+                    AnUndoClipHdr bh = { g_ws.rig.arch, si, before_frames, g_ws.rig.bone_count };
+                    AnUndoClipHdr ah = { g_ws.rig.arch, si, nc->frames, g_ws.rig.bone_count };
+                    memcpy(pb, &bh, sizeof(bh));
+                    memcpy(pb + sizeof(bh), before, bsz - sizeof(bh));
+                    memcpy(pa, &ah, sizeof(ah));
+                    memcpy(pa + sizeof(ah), nc->keys, asz - sizeof(ah));
+                    ed_undo_push(ED_DOM_RIG, ED_OP_MODIFY, "Bake Blend2D",
+                                 ((uint64_t)g_ws.rig.arch << 8u) | si, 0ull,
+                                 (1u << si), pb, (uint32_t)bsz, pa, (uint32_t)asz);
+                }
+                free(pb); free(pa);
+            }
+            g_ws.clip_idx = si;
+            g_ws.frame_f = 0.0f;
+            g_ws.gait.clip_idx = (uint8_t)si;
+            an_mark_clip_dirty(si);
+        } else if (ba.baked_new_clip && g_blendspace.has_baked_clip && g_ws.rig_loaded) {
+            const EdClip *bc = &g_blendspace.baked_clip;
+            uint32_t n = bc->frames * g_ws.rig.bone_count;
+            if (bc->keys && n > 0u) {
+                int slot = -1;
+                for (int i = 0; i < (int)ED_RIG_MAX_SCRATCH_TAKES; ++i) {
+                    if (!g_ws.takes[i].used) { slot = i; break; }
+                }
+                if (slot < 0) slot = g_ws.sel_take;
+                AnScratchTake *tk = &g_ws.takes[slot];
+                uint32_t blen = 0u, alen = 0u;
+                uint8_t *pb = an_pack_take_undo((uint32_t)slot, tk, &blen);
+                EdKeyTrks *nk = (EdKeyTrks *)malloc((size_t)n * sizeof(EdKeyTrks));
+                if (nk) {
+                    memcpy(nk, bc->keys, (size_t)n * sizeof(EdKeyTrks));
+                    free(tk->keys);
+                    tk->keys = nk;
+                    tk->frames = bc->frames;
+                    tk->bone_count = g_ws.rig.bone_count;
+                    tk->fps = bc->fps;
+                    tk->loop = bc->loop;
+                    tk->used = true;
+                    snprintf(tk->name, sizeof(tk->name), "%s",
+                             bc->name[0] ? bc->name : "blend2d");
+                    g_ws.sel_take = slot;
+                    uint8_t *pa = an_pack_take_undo((uint32_t)slot, tk, &alen);
+                    if (pb && pa) {
+                        ed_undo_push(ED_DOM_RIG, ED_OP_CREATE, "Bake Blend2D Take",
+                                     ((uint64_t)g_ws.rig.arch << 8u) | (uint64_t)slot | 0x20000ull,
+                                     0ull, (1u << g_ws.clip_idx), pb, blen, pa, alen);
+                    }
+                    free(pa);
+                    an_mark_clip_dirty(g_ws.clip_idx);
+                }
+                free(pb);
+            }
+        }
+        free(before);
+        if (ba.pose_changed || ba.baked_into_slot) {
+            an_eval_current_pose(ctx->now_s);
+        }
     } else {
         float dh = floorf(body.h * 0.44f);
         an_draw_dope_sheet((EdRect){body.x, body.y, body.w, dh}, c, ctx->in);
@@ -4018,6 +4202,9 @@ void ed_ws_anim_draw(EdWsCtx *ctx) {
     if (!g_ws.inited) ed_ws_anim_init(ctx->host);
     g_ws.active = true;
     if (ctx->host) g_ws.last_host = ctx->host;
+    if (g_ws.time_view == AN_VIEW_BLEND2D && ctx->dock && ctx->dock->bottom_h < 320.0f) {
+        ctx->dock->bottom_h = 320.0f;
+    }
 
     /* Advance visual clip-to-clip crossfade for State Graph */
     if (g_anim_xfade_active) {

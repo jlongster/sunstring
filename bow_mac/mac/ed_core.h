@@ -208,7 +208,11 @@ typedef enum : uint8_t {
     ED_SHOT_ANIM_STAG   = 26u,
     ED_SHOT_KEYBINDS     = 27u,
     ED_SHOT_SHADER_GRAPH = 28u,
-    ED_SHOT_FEATS        = 29u
+    ED_SHOT_FEATS        = 29u,
+    ED_SHOT_SFX_LAB      = 30u,
+    ED_SHOT_BLENDSPACE   = 31u,
+    ED_SHOT_LIGHTS       = 32u,
+    ED_SHOT_LORE_ED      = 33u
 } EdShotTarget;
 
 /* -------------------------------------------------------------------------- */
@@ -698,6 +702,7 @@ void ed_ws_world_open_gen(void);
 void ed_ws_world_open_doctor(void);
 void ed_ws_world_open_spline(void);
 void ed_ws_world_apply_spline_preset(int preset);
+void ed_ws_world_open_lights(void);
 
 /* Cmd+2: ECS Inspector, 131k GPU Horde Pick, Systems & Profiler */
 void ed_ws_ecs_init(EdHostBridge *host);
@@ -747,6 +752,7 @@ bool ed_ws_anim_get_overlay_desc(EdAnimOverlayDesc *out);
 EdRig *ed_ws_anim_active_rig(void);
 void ed_ws_anim_open_tools(int sub_tab); /* 0=Poses, 1=Reduce, 2=Retarget, 3=Events */
 void ed_ws_anim_open_graph(void);
+void ed_ws_anim_open_blendspace(void);
 void ed_ws_anim_open_doctor(void);
 void ed_ws_anim_open_rig_tpl(void);
 
@@ -781,6 +787,9 @@ bool ed_ws_story_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync
 bool ed_ws_story_load(EdHostBridge *host, EdDocument *doc);
 void ed_ws_story_open_graph(void);
 void ed_ws_story_open_waves(void);
+void ed_ws_story_open_sfx_lab(void);
+void ed_ws_story_open_lore_editor(void);
+bool ed_ws_story_wants_text(void);
 
 /* -------------------------------------------------------------------------- */
 /* 8. ed_camseq_* — Centripetal Catmull-Rom + SQUAD Camera & HEVC MP4 Export  */

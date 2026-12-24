@@ -22,6 +22,7 @@
 #include "ed_world_gen.h"
 #include "ed_level_doctor.h"
 #include "ed_spline.h"
+#include "ed_light_rig.h"
 #include "ed_prefabs.h"
 #include "ed_assets.h"
 
@@ -151,6 +152,7 @@ typedef struct EdWorldState {
     int               filter_cat;      /* -1 = All, 0..6 = EdWorldCat */
     int               left_tab;        /* 0 = Outliner, 1 = Prefabs, 2 = Assets, 3 = Map */
     int               right_tab;       /* 0 = Inspect, 1 = Sky & ToD, 2 = Gen, 3 = Check */
+    int               sky_sub_tab;     /* 0 = Sky, 1 = Lights */
     int               brush_tab;       /* 0 = Brush, 1 = Gen */
     int               gen_sub_tab;     /* 0 = Terrain, 1 = Spline */
     int               palette_tab;     /* 0 = Props, 1 = Platforms, 2 = World */
@@ -186,6 +188,8 @@ static EdLevelDoctor  g_level_doctor;
 static bool           g_level_doctor_inited;
 static EdSplineTool   g_spline;
 static bool           g_spline_inited;
+static EdLightRig     g_light_rig;
+static bool           g_light_rig_inited;
 
 static const char *const kPropKindNames[PROP_KIND_COUNT] = {
     "Pine", "Autumn Birch", "Boulder", "Arch", "Standing Stone", "Target"
@@ -2650,10 +2654,25 @@ static void ws_draw_level_doctor_tab(EdWsCtx *ctx) {
     }
 }
 
+static void ws_ensure_light_rig(void) {
+    if (g_light_rig_inited) return;
+    ed_light_rig_init(&g_light_rig, NULL, false);
+    FILE *fp = (g_light_rig.file_path[0] != '\0') ? fopen(g_light_rig.file_path, "rb") : NULL;
+    if (fp) {
+        fclose(fp);
+        (void)ed_light_rig_load(&g_light_rig, NULL);
+    } else {
+        ed_light_rig_seed_valley_braziers(&g_light_rig);
+        g_light_rig.dirty = false;
+    }
+    g_light_rig_inited = true;
+}
+
 static void ws_draw_right_dock(EdWsCtx *ctx) {
     if (ctx->right_pt.w < 140.0f || ctx->right_pt.h < 80.0f) return;
     const char *title = g_ws.brush_active ? "Terrain Brush" : "Inspector";
-    bool scroll_right = g_ws.brush_active || (g_ws.right_tab != 3);
+    bool lights_tab = !g_ws.brush_active && (g_ws.right_tab == 1 && g_ws.sky_sub_tab == 1);
+    bool scroll_right = g_ws.brush_active || (g_ws.right_tab != 3 && !lights_tab);
     if (!ed_ui_panel_begin(title, ctx->right_pt, scroll_right)) return;
 
     if (g_ws.brush_active) {
@@ -2672,8 +2691,22 @@ static void ws_draw_right_dock(EdWsCtx *ctx) {
         if (g_ws.right_tab == 0) {
             ws_draw_item_inspector(ctx);
         } else if (g_ws.right_tab == 1) {
-            ws_draw_sky_tod_section(ctx, true);
-            ws_draw_level_io_section(ctx);
+            static const char *const kSkyTabs[2] = { "Sky", "Lights" };
+            g_ws.sky_sub_tab = ed_ui_tabs("ws_w_ssub", kSkyTabs, 2, g_ws.sky_sub_tab);
+            ed_ui_spacing(4.0f);
+            if (g_ws.sky_sub_tab == 1) {
+                ws_ensure_light_rig();
+                EdRect avail = ed_ui_avail_rect();
+                if (avail.w > 40.0f && avail.h > 60.0f) {
+                    float spawn_ws[4];
+                    ws_compute_spawn_pos(ctx, spawn_ws);
+                    spawn_ws[1] += 2.0f;
+                    (void)ed_light_rig_draw_panel(&g_light_rig, avail, (float)ctx->now_s, spawn_ws);
+                }
+            } else {
+                ws_draw_sky_tod_section(ctx, true);
+                ws_draw_level_io_section(ctx);
+            }
         } else if (g_ws.right_tab == 2) {
             ws_draw_world_gen_tab(ctx);
         } else {
@@ -2868,6 +2901,7 @@ void ed_ws_world_init(EdHostBridge *host) {
     g_assets_scanned  = false;
     g_world_gen_inited = false;
     g_level_doctor_inited = false;
+    g_light_rig_inited = false;
     ed_undo_register_domain(ED_DOM_LEVEL, ws_undo_apply, NULL);
     g_ws.initialized = true;
 }
@@ -2884,7 +2918,20 @@ void ed_ws_world_shutdown(void) {
     g_world_gen_inited = false;
     g_level_doctor_inited = false;
     g_spline_inited = false;
+    g_light_rig_inited = false;
     memset(&g_ws, 0, sizeof(g_ws));
+}
+
+void ed_ws_world_open_lights(void) {
+    if (!g_ws.initialized) ed_ws_world_init(NULL);
+    g_ws.brush_active = false;
+    g_ws.right_tab = 1;
+    g_ws.sky_sub_tab = 1;
+    ws_ensure_light_rig();
+}
+
+EdLightRig *ed_ws_world_get_light_rig(void) {
+    return g_light_rig_inited ? &g_light_rig : NULL;
 }
 
 void ed_ws_world_open_gen(void) {
@@ -3169,6 +3216,18 @@ void ed_ws_world_draw(EdWsCtx *ctx) {
             (void)ed_spline_draw_preview(&g_spline, NULL, false, &scbs);
         }
         ws_draw_3d_overlays(doc);
+        if (!g_ws.brush_active && g_ws.right_tab == 1 && g_ws.sky_sub_tab == 1) {
+            ws_ensure_light_rig();
+            float studio_origin[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
+            if (ctx->cam) {
+                studio_origin[0] = ctx->cam->pivot[0];
+                studio_origin[1] = ctx->cam->pivot[1];
+                studio_origin[2] = ctx->cam->pivot[2];
+            }
+            ed_light_rig_draw_3d(&g_light_rig, ctx->gframe, (float)ctx->now_s,
+                                 g_light_rig.active_tab == ED_LIGHT_TAB_STUDIO,
+                                 studio_origin);
+        }
         ws_draw_left_dock(ctx);
         ws_draw_right_dock(ctx);
         ws_draw_floating_toolbar(ctx);

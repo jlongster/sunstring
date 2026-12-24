@@ -2065,53 +2065,53 @@ void ed_shader_graph_load_preset(EdShaderGraph *g, EdSgPreset preset) {
 
     switch (preset) {
         case ED_SG_PRESET_MOLTEN_OBSIDIAN: {
-            if (out_n) out_n->pos = (EdVec2){ 1260.0f, 120.0f };
+            if (out_n) out_n->pos = (EdVec2){ 1224.0f,  96.0f };
             sg_set_in_f(g, out, 1u, 0.18f); /* Metallic */
             sg_set_in_f(g, out, 3u, 1.65f); /* NormalStr */
 
-            uint32_t uv   = ed_shader_graph_add_node(g, ED_SG_NODE_UV,         (EdVec2){ -120.0f, 120.0f });
-            uint32_t vor  = ed_shader_graph_add_node(g, ED_SG_NODE_VORONOI,    (EdVec2){   70.0f,  95.0f });
+            uint32_t uv   = ed_shader_graph_add_node(g, ED_SG_NODE_UV,         (EdVec2){    0.0f,  68.0f });
+            uint32_t vor  = ed_shader_graph_add_node(g, ED_SG_NODE_VORONOI,    (EdVec2){  168.0f,  44.0f });
             sg_set_in_f(g, vor, 1u, 5.5f);
             sg_set_in_f(g, vor, 2u, 0.90f);
 
-            uint32_t ss   = ed_shader_graph_add_node(g, ED_SG_NODE_SMOOTHSTEP, (EdVec2){  290.0f, 120.0f });
+            uint32_t ss   = ed_shader_graph_add_node(g, ED_SG_NODE_SMOOTHSTEP, (EdVec2){  356.0f,  82.0f });
             sg_set_in_f(g, ss, 0u, 0.02f);
             sg_set_in_f(g, ss, 1u, 0.15f);
-            uint32_t inv  = ed_shader_graph_add_node(g, ED_SG_NODE_ONE_MINUS,  (EdVec2){  500.0f, 120.0f });
-            uint32_t core = ed_shader_graph_add_node(g, ED_SG_NODE_POWER,      (EdVec2){  690.0f, 140.0f });
+            uint32_t inv  = ed_shader_graph_add_node(g, ED_SG_NODE_ONE_MINUS,  (EdVec2){  534.0f,  82.0f });
+            uint32_t core = ed_shader_graph_add_node(g, ED_SG_NODE_POWER,      (EdVec2){  702.0f,  82.0f });
             sg_set_in_f(g, core, 1u, 2.2f);
 
-            uint32_t c_obs = ed_shader_graph_add_node(g, ED_SG_NODE_COLOR,     (EdVec2){  290.0f,   0.0f });
+            uint32_t c_obs = ed_shader_graph_add_node(g, ED_SG_NODE_COLOR,     (EdVec2){  356.0f,   0.0f });
             sg_set_in_rgb(g, c_obs, 0u, 0.045f, 0.036f, 0.032f);
-            uint32_t c_bas = ed_shader_graph_add_node(g, ED_SG_NODE_COLOR,     (EdVec2){  500.0f,   0.0f });
+            uint32_t c_bas = ed_shader_graph_add_node(g, ED_SG_NODE_COLOR,     (EdVec2){  534.0f,   0.0f });
             sg_set_in_rgb(g, c_bas, 0u, 0.14f, 0.085f, 0.062f);
-            uint32_t m_alb = ed_shader_graph_add_node(g, ED_SG_NODE_MIX,       (EdVec2){  880.0f,   0.0f });
+            uint32_t m_alb = ed_shader_graph_add_node(g, ED_SG_NODE_MIX,       (EdVec2){  874.0f,   0.0f });
 
-            uint32_t m_rgh = ed_shader_graph_add_node(g, ED_SG_NODE_MIX,       (EdVec2){ 1060.0f,  95.0f });
+            uint32_t m_rgh = ed_shader_graph_add_node(g, ED_SG_NODE_MIX,       (EdVec2){ 1052.0f,  46.0f });
             sg_set_in_f(g, m_rgh, 0u, 0.26f);
             sg_set_in_f(g, m_rgh, 1u, 0.88f);
 
-            uint32_t c_crm = ed_shader_graph_add_node(g, ED_SG_NODE_COLOR,     (EdVec2){  500.0f, 225.0f });
+            uint32_t c_crm = ed_shader_graph_add_node(g, ED_SG_NODE_COLOR,     (EdVec2){  534.0f, 166.0f });
             sg_set_in_rgb(g, c_crm, 0u, 0.88f, 0.11f, 0.02f);
-            uint32_t c_amb = ed_shader_graph_add_node(g, ED_SG_NODE_COLOR,     (EdVec2){  500.0f, 325.0f });
+            uint32_t c_amb = ed_shader_graph_add_node(g, ED_SG_NODE_COLOR,     (EdVec2){  534.0f, 248.0f });
             sg_set_in_rgb(g, c_amb, 0u, 1.00f, 0.56f, 0.08f);
-            uint32_t m_mag = ed_shader_graph_add_node(g, ED_SG_NODE_MIX,       (EdVec2){  690.0f, 260.0f });
+            uint32_t m_mag = ed_shader_graph_add_node(g, ED_SG_NODE_MIX,       (EdVec2){  702.0f, 186.0f });
 
-            uint32_t tm    = ed_shader_graph_add_node(g, ED_SG_NODE_TIME,      (EdVec2){ -120.0f, 290.0f });
+            uint32_t tm    = ed_shader_graph_add_node(g, ED_SG_NODE_TIME,      (EdVec2){    0.0f, 210.0f });
             sg_set_in_f(g, tm, 0u, 2.2f);
-            uint32_t sn    = ed_shader_graph_add_node(g, ED_SG_NODE_SINE,      (EdVec2){   70.0f, 295.0f });
-            uint32_t pls   = ed_shader_graph_add_node(g, ED_SG_NODE_REMAP,     (EdVec2){  290.0f, 265.0f });
+            uint32_t sn    = ed_shader_graph_add_node(g, ED_SG_NODE_SINE,      (EdVec2){  168.0f, 210.0f });
+            uint32_t pls   = ed_shader_graph_add_node(g, ED_SG_NODE_REMAP,     (EdVec2){  356.0f, 202.0f });
             sg_set_in_f(g, pls, 3u, 1.8f);
             sg_set_in_f(g, pls, 4u, 3.8f);
 
-            uint32_t em1   = ed_shader_graph_add_node(g, ED_SG_NODE_MULTIPLY,  (EdVec2){  880.0f, 200.0f });
-            uint32_t em2   = ed_shader_graph_add_node(g, ED_SG_NODE_MULTIPLY,  (EdVec2){ 1060.0f, 225.0f });
+            uint32_t em1   = ed_shader_graph_add_node(g, ED_SG_NODE_MULTIPLY,  (EdVec2){  874.0f, 120.0f });
+            uint32_t em2   = ed_shader_graph_add_node(g, ED_SG_NODE_MULTIPLY,  (EdVec2){ 1052.0f, 168.0f });
 
-            uint32_t ao_r  = ed_shader_graph_add_node(g, ED_SG_NODE_REMAP,     (EdVec2){  880.0f, 305.0f });
+            uint32_t ao_r  = ed_shader_graph_add_node(g, ED_SG_NODE_REMAP,     (EdVec2){  874.0f, 220.0f });
             sg_set_in_f(g, ao_r, 2u, 0.25f);
             sg_set_in_f(g, ao_r, 3u, 0.35f);
             sg_set_in_f(g, ao_r, 4u, 1.00f);
-            uint32_t ao_c  = ed_shader_graph_add_node(g, ED_SG_NODE_CLAMP,     (EdVec2){ 1060.0f, 330.0f });
+            uint32_t ao_c  = ed_shader_graph_add_node(g, ED_SG_NODE_CLAMP,     (EdVec2){ 1052.0f, 270.0f });
 
             ed_shader_graph_add_link(g, uv, 0u, vor, 0u);
             ed_shader_graph_add_link(g, vor, 0u, ss, 2u);
@@ -2645,7 +2645,7 @@ uint32_t ed_shader_graph_draw(EdShaderGraph *g,
     if (g->canvas.zoom.x < ED_SG_ZOOM_MIN || g->canvas.zoom.x > ED_SG_ZOOM_MAX) {
         g->canvas.zoom = (EdVec2){ 0.85f, 0.85f };
     }
-    if (g->needs_fit) ed_shader_graph_fit_all(g, cv, 18.0f);
+    if (g->needs_fit) ed_shader_graph_fit_all(g, cv, 12.0f);
 
     /* ---- Toolbar ---- */
     ed_ui_draw_rect(tb, 0.0f, ED_COL_RAISED, ED_COL_BORDER, 1.0f);
@@ -3103,12 +3103,34 @@ uint32_t ed_shader_graph_draw(EdShaderGraph *g,
         ed_ui_draw_shadow(nr, rad, 7.0f, 0.0f, 3.0f, ED_COL_SHADOW);
         ed_ui_draw_rect(nr, rad, SG_COL_NODE_BG,
                         sel ? SG_COL_NODE_SEL : SG_COL_NODE_BORDER, sel ? 1.8f : 1.0f);
-        EdRect hr = { nr.x, nr.y, nr.w, SG_NODE_HDR_H * z };
+        float hdr_h = (z >= 0.45f) ? sg_minf(nr.h, sg_maxf(SG_NODE_HDR_H * z, 13.0f)) : (SG_NODE_HDR_H * z);
+        EdRect hr = { nr.x, nr.y, nr.w, hdr_h };
         ed_ui_draw_rect(hr, rad, info->header_col, 0u, 0.0f);
-        if (z >= 0.52f) {
-            ed_ui_label_at((EdRect){ hr.x + 6.0f * z, hr.y, hr.w - 10.0f * z, hr.h },
-                           info->title, z >= 0.78f ? ED_FONT_UI_SEMI : ED_FONT_UI_SM,
-                           ED_COL_TEXT_PRIMARY, -1);
+        if (z >= 0.45f) {
+            EdFontId tf = (z >= 0.78f) ? ED_FONT_UI_SEMI : ED_FONT_UI_SM;
+            float pad_x = sg_maxf(4.0f, 6.0f * z);
+            EdRect tr = { hr.x + pad_x, hr.y, hr.w - pad_x * 2.0f, hr.h };
+            if (tr.w > 10.0f) {
+                const char *tstr = info->title;
+                char tbuf[48];
+                if (ed_ui_measure_text(tstr, tf) > tr.w) {
+                    size_t slen = strlen(tstr);
+                    if (slen > sizeof(tbuf) - 4u) slen = sizeof(tbuf) - 4u;
+                    tbuf[0] = '\0';
+                    while (slen > 0u) {
+                        while (slen > 0u && tstr[slen - 1u] == ' ') --slen;
+                        if (slen == 0u) break;
+                        memcpy(tbuf, tstr, slen);
+                        memcpy(tbuf + slen, "\xE2\x80\xA6", 4u);
+                        if (ed_ui_measure_text(tbuf, tf) <= tr.w) break;
+                        --slen;
+                    }
+                    tstr = (slen > 0u) ? tbuf : "";
+                }
+                if (tstr[0]) {
+                    ed_ui_label_at(tr, tstr, tf, ED_COL_TEXT_PRIMARY, -1);
+                }
+            }
         }
 
         float pr = sg_clampf(SG_PIN_RAD * z, 3.0f, 6.0f);

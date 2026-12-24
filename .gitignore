@@ -4,3 +4,5 @@ target/
 *.ppm
 *.air
 *.new
+__pycache__/
+*.pyc

@@ -1532,6 +1532,33 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
 - (int32_t)runWindowed;
 @end
 
+static uint32_t bow_filter_monument_props(BowProp *props, uint32_t count) {
+    /* Exclude procedural trees/boulders obstructing hero gates and war tents. */
+    static const struct { float x, z, r; } kExcl[4] = {
+        { -24.0f, -66.0f, 5.5f }, /* NW eclipse_monolith_gate */
+        {  24.0f, -66.0f, 5.5f }, /* NE eclipse_monolith_gate */
+        {  16.0f,  42.5f, 4.0f }, /* east dawn_war_tent */
+        { -19.5f,  39.0f, 4.0f }, /* west dawn_war_tent */
+    };
+    uint32_t out = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const BowProp *p = &props[i];
+        bool blocked = false;
+        if (p->kind == PROP_PINE || p->kind == PROP_AUTUMN || p->kind == PROP_BOULDER) {
+            for (uint32_t e = 0u; e < 4u; ++e) {
+                float dx = p->x - kExcl[e].x;
+                float dz = p->z - kExcl[e].z;
+                if (dx * dx + dz * dz < kExcl[e].r * kExcl[e].r) {
+                    blocked = true;
+                    break;
+                }
+            }
+        }
+        if (!blocked) props[out++] = *p;
+    }
+    return out;
+}
+
 @implementation BowRunner
 
 - (instancetype)initWithConfig:(const BowConfig *)cfg {
@@ -2041,7 +2068,7 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
         return NO;
     }
     BowProp all[BOW_MAX_PROPS];
-    _totalProps = bow_v3_fill_props(_world, all, BOW_MAX_PROPS);
+    _totalProps = bow_filter_monument_props(all, bow_v3_fill_props(_world, all, BOW_MAX_PROPS));
     BowProp buckets[PROP_KIND_COUNT][BOW_MAX_PROPS];
     uint32_t bcnt[PROP_KIND_COUNT] = {0};
     for (uint32_t i = 0; i < _totalProps; i++) {
@@ -4529,7 +4556,8 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     if (doc) {
         doc->base_seed = _cfg.seed;
         if (doc->prop_count == 0u && _world) {
-            doc->prop_count = bow_v3_fill_props(_world, doc->props, BOW_MAX_PROPS);
+            doc->prop_count = bow_filter_monument_props(
+                doc->props, bow_v3_fill_props(_world, doc->props, BOW_MAX_PROPS));
             for (uint32_t i = 0u; i < doc->prop_count; i++) {
                 if (doc->prop_uids[i] == 0u) doc->prop_uids[i] = ed_uid_alloc(doc);
             }

@@ -1,6 +1,15 @@
-# SUNSTRING (`bow` v11)
+# SUNSTRING (`bow` v12)
 
 A native 120 FPS first-person alpine-valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
+
+## What's in v12 (50 Editor Modules: SFX Lab, 2D Blendspace, Light Rig, Lore Writer, Shader-Graph Titles & Monument Clearance)
+
+- **Procedural SFX Lab (`ed_sfx_lab`):** Live waveform + ADSR envelope synthesizer inside `Story → SFX Lab` (`--editor-shot sfx_lab`) with peak/RMS/render-time readouts, Audition, Random, Mutate ±15%, 48 kHz/16-bit `.wav` export, JSON save/load, and 8 *SUNSTRING* presets.
+- **2D Animation Blendspace (`ed_blendspace`):** Interactive 2D Delaunay & 1D Speed/Strafe blendspace inside `Animate → Blend2D` (`--editor-shot blendspace`) with live cursor, Auto-Orbit, barycentric clip weights, phase readout, and unclipped coordinate readout.
+- **Light Rig Studio (`ed_light_rig`):** Scene point-light & 3-Point Studio rig inside `World → Sky & ToD → Lights` (`--editor-shot lights`) with 3D viewport radius/target gizmos, up to 32 lights, 6 *SUNSTRING* presets, Kelvin ramp, intensity/radius/pulse/flicker controls with live sparkline, and JSON save/load.
+- **Lore Writer (`ed_lore_editor`):** In-engine `lore.json` authoring workspace inside `Story → Lore` (`--editor-shot lore_ed`) with search/category filter, `+New` / `Dup` / `Delete`, 32-step undo/redo, live art-direction lint (`AD LINT`), signed-`.app` Application Support save routing, and live Georgia-serif *Stele Card* / *Codex Page* / *Subtitle Banner* preview.
+- **Shader-Graph Titles & Monument Clearance:** Crisp, readable node titles across all nodes in `ed_shader_graph` (`--editor-shot shader_graph`), plus procedural tree/boulder exclusion around both `eclipse_monolith_gate`s (`r = 5.5 m`) and `dawn_war_tent`s (`r = 4.0 m`) in `host_mac.m`.
+- **v12 QA & 1080p Horde Bench (50 `ed_*.{c,m}` modules, 35 Blender assets, 99 placed ruins):** `blood test --release`: **93/93** (`vfx_core` 12, `ecs_core` 21, `bow_core` 60); `blood check bow_mac`: `ok`; `build-mac.sh`: **0 warnings, 0 errors**; `validate_all_assets.py`: **123/123 PASS** (0 blue verts); `test_glb_roundtrip.py`: **35/35 PASS**; `e2e_playtest.py --with-editor`: **26/26 PASS**; `verify_editor.sh --require-shots`: **PASS** (11/11 shots, 8/8 BCR1 `max|dM|=0`); `MTL_DEBUG_LAYER=1` on `sfx_lab`, `blendspace`, `lights`, `lore_ed`, `shader_graph`: **0 Metal errors, 0 overlaps/clips** (both 720p and 1080p); `Sunstring.app` (34 MB) packaged, Finder-launched from `cwd="/"`, and `codesign --verify --deep --strict` clean before & after. 1080p `--bench-horde` (30f): `0` **132.2 fps** (7.565 ms), `5k` **117.3 fps**, `20k` **104.2 fps**, `50k` **86.5 fps**, `100k` **68.2 fps** (14.665 ms, 352.2 MB VRAM).
 
 ## What's in v11 (Visual MSL Shader Graph, 12 Feats, Live Bow Tuner FFI, 3 Difficulties, PR7 — 46 Editor Modules, 35 Blender Assets)
 
@@ -203,6 +212,18 @@ bash tools/package_app.sh
 ```
 
 ## Benchmarks (Apple M1 Pro, 16-core GPU, 1920×1080)
+
+### v12 (99 Sculpted Ruins, 35 Blender Assets, 50 Editor Modules, 93/93 Tests, Full PBR/GTAO/Volumetrics/VFX)
+
+Measured headless on **v12** with `./build/bow_mac --bench-horde 0,5k,20k,50k,100k --frames 30 --width 1920 --height 1080 --no-audio` (8/8 `creatures.bcr` at 1,561.9 KiB, VFX on, Metal 3.2; background `mds_stores` 186.2% CPU, `mediaanalysisd` 29.8%, load averages `22.20 26.90 29.95`):
+
+| Config | Alive | VFX | p50 (ms) | p95 (ms) | p99 (ms) | Implied FPS | `budget_q` | `lod_bias` | VRAM (MB) |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `0` | 0 | on | 7.565 | 7.750 | 7.785 | 132.2 | 0.150 | 0.650 | 352.2 |
+| `5k` | 5,000 | on | 8.527 | 8.599 | 8.699 | 117.3 | 0.150 | 0.650 | 352.2 |
+| `20k` | 20,000 | on | 9.597 | 9.695 | 9.706 | 104.2 | 0.150 | 0.650 | 352.2 |
+| `50k` | 50,000 | on | 11.566 | 11.667 | 11.671 | 86.5 | 0.150 | 0.650 | 352.2 |
+| `100k` | 100,000 | on | 14.665 | 14.778 | 14.815 | 68.2 | 0.150 | 0.650 | 352.2 |
 
 ### v10 GOLD MASTER (89 Sculpted Ruins, 31 Blender Assets, 44 Editor Modules, 89/89 Tests, Full PBR/GTAO/Volumetrics/VFX)
 

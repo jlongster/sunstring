@@ -976,6 +976,44 @@ static void cmd_open_tool(void *user, uint32_t arg) {
             g_ed.docks[ED_WS_VFX].bottom_h = 390.0f;
             ed_ws_vfx_open_graph();
             break;
+        case 22u: /* SFX & Synth Lab */
+            ed_core_set_workspace(ED_WS_STORY);
+            open_ws_docks(ED_WS_STORY);
+            g_ed.docks[ED_WS_STORY].has_bottom = true;
+            g_ed.docks[ED_WS_STORY].bottom_open = true;
+            if (g_ed.docks[ED_WS_STORY].bottom_h < 380.0f) {
+                g_ed.docks[ED_WS_STORY].bottom_h = 380.0f;
+            }
+            ed_ws_story_open_sfx_lab();
+            break;
+        case 23u: /* 2D Animation BlendSpace */
+            ed_core_set_workspace(ED_WS_ANIMATE);
+            open_ws_docks(ED_WS_ANIMATE);
+            g_ed.docks[ED_WS_ANIMATE].has_bottom = true;
+            g_ed.docks[ED_WS_ANIMATE].bottom_open = true;
+            if (g_ed.docks[ED_WS_ANIMATE].bottom_h < 320.0f) {
+                g_ed.docks[ED_WS_ANIMATE].bottom_h = 320.0f;
+            }
+            ed_ws_anim_open_blendspace();
+            break;
+        case 24u: /* Dynamic Light Rig */
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            if (g_ed.docks[ED_WS_WORLD].right_w < 320.0f) {
+                g_ed.docks[ED_WS_WORLD].right_w = 320.0f;
+            }
+            ed_ws_world_open_lights();
+            break;
+        case 25u: /* Story & Lore Writer */
+            ed_core_set_workspace(ED_WS_STORY);
+            open_ws_docks(ED_WS_STORY);
+            g_ed.docks[ED_WS_STORY].has_bottom = true;
+            g_ed.docks[ED_WS_STORY].bottom_open = true;
+            if (g_ed.docks[ED_WS_STORY].bottom_h < 390.0f) {
+                g_ed.docks[ED_WS_STORY].bottom_h = 390.0f;
+            }
+            ed_ws_story_open_lore_editor();
+            break;
         default:
             break;
     }
@@ -1130,11 +1168,15 @@ static void register_builtin_cmds(void) {
     reg_cmd("Visual Shader Graph (MSL)", "Tools",   "",     '>', cmd_open_tool,        21u);
     reg_cmd("World Generator / Erosion", "Tools",   "",     '>', cmd_open_tool,        10u);
     reg_cmd("Wave & Formation Designer", "Tools",   "",     '>', cmd_open_tool,        11u);
+    reg_cmd("SFX & Synth Lab",           "Tools",   "",     '>', cmd_open_tool,        22u);
+    reg_cmd("Story & Lore Writer",       "Tools",   "",     '>', cmd_open_tool,        25u);
+    reg_cmd("2D Animation BlendSpace",   "Tools",   "",     '>', cmd_open_tool,        23u);
     reg_cmd("Load Eclipse Caldera",      "Level",   "",     '>', cmd_open_tool,        12u);
     reg_cmd("Load Dawn Citadel",          "Level",   "",     '>', cmd_open_tool,        13u);
     reg_cmd("Load Autumn Sanctuary",      "Level",   "",     '>', cmd_open_tool,        20u);
     reg_cmd("Level Doctor (Map Check)",   "Tools",   "",     '>', cmd_open_tool,        14u);
     reg_cmd("Spline Scatter Tool",        "Tools",   "",     '>', cmd_open_tool,        18u);
+    reg_cmd("Dynamic Light Rig",          "Tools",   "",     '>', cmd_open_tool,        24u);
     reg_cmd("Atmosphere & Color Grading", "Tools",   "",     '>', cmd_open_tool,        15u);
     reg_cmd("Bow & Ballistics Tuner",     "Tools",   "",     '>', cmd_open_tool,        16u);
     reg_cmd("Animation Quality Doctor",   "Tools",   "",     '>', cmd_open_tool,        17u);
@@ -2127,7 +2169,8 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
             } else if (mods == ED_MOD_CMD && key == ED_KEY_K) {
                 run_action(ED_ACT_PALETTE);
             } else if (mods == ED_MOD_CMD && key == ED_KEY_S) {
-                if (!(g_ed.ws == ED_WS_VFX && ed_ws_vfx_wants_text())) {
+                if (!(g_ed.ws == ED_WS_VFX && ed_ws_vfx_wants_text()) &&
+                    !(g_ed.ws == ED_WS_STORY && ed_ws_story_wants_text())) {
                     run_action(ED_ACT_SAVE);
                 }
             } else if (mods == (ED_MOD_CMD | ED_MOD_OPT) && key == ED_KEY_S) {
@@ -2367,7 +2410,10 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
                        g_ed.settings_open || (g_tmap_inited && g_tmap.modal_open) ||
                        (g_codex_inited && g_codex.modal_open) ||
                        (g_feats_inited && g_feats.modal_open);
-    bool other_text = ed_ui_is_text_active() || g_ed.prev_want_text || g_ed.palette_open;
+    bool ws_text = (g_ed.mode != ED_MODE_PLAY) && !g_ed.game_view &&
+                   ((g_ed.ws == ED_WS_VFX && ed_ws_vfx_wants_text()) ||
+                    (g_ed.ws == ED_WS_STORY && ed_ws_story_wants_text()));
+    bool other_text = ed_ui_is_text_active() || g_ed.prev_want_text || g_ed.palette_open || ws_text;
     bool allow_con_toggle = !other_modal && !other_text &&
         ((in->mods & (ED_MOD_CMD | ED_MOD_CTRL | ED_MOD_OPT)) == 0u);
     bool modal_open = other_modal || con_was_open;
@@ -2571,7 +2617,9 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
 
     bool want_mouse = false, want_kbd = false, want_text = false;
     ed_ui_end(&want_mouse, &want_kbd, &want_text, &g_ed.audit);
-    if (g_ed.ws == ED_WS_VFX && !g_ed.game_view && ed_ws_vfx_wants_text()) {
+    if (!g_ed.game_view &&
+        ((g_ed.ws == ED_WS_VFX && ed_ws_vfx_wants_text()) ||
+         (g_ed.ws == ED_WS_STORY && ed_ws_story_wants_text()))) {
         want_text = true;
         want_kbd = true;
     }
@@ -2738,6 +2786,10 @@ EdShotTarget ed_core_parse_shot_target(const char *name) {
     if (strcmp(name, "keybinds") == 0)     return ED_SHOT_KEYBINDS;
     if (strcmp(name, "shader_graph") == 0) return ED_SHOT_SHADER_GRAPH;
     if (strcmp(name, "feats") == 0)        return ED_SHOT_FEATS;
+    if (strcmp(name, "sfx_lab") == 0)      return ED_SHOT_SFX_LAB;
+    if (strcmp(name, "blendspace") == 0)   return ED_SHOT_BLENDSPACE;
+    if (strcmp(name, "lights") == 0)       return ED_SHOT_LIGHTS;
+    if (strcmp(name, "lore_ed") == 0)      return ED_SHOT_LORE_ED;
     return ED_SHOT_NONE;
 }
 
@@ -3027,6 +3079,43 @@ void ed_core_apply_shot_target(EdShotTarget target) {
                 ed_feats_seed_preview(&g_feats);
             }
             ed_feats_open(&g_feats);
+            break;
+        case ED_SHOT_SFX_LAB:
+            ed_core_set_workspace(ED_WS_STORY);
+            open_ws_docks(ED_WS_STORY);
+            g_ed.docks[ED_WS_STORY].has_bottom = true;
+            g_ed.docks[ED_WS_STORY].bottom_open = true;
+            g_ed.docks[ED_WS_STORY].bottom_h = 380.0f;
+            ed_ws_story_open_sfx_lab();
+            set_shot_cam(4.0f, 13.0f, 34.0f, -0.06f, -0.08f, 30.0f);
+            break;
+        case ED_SHOT_BLENDSPACE:
+            ed_core_set_workspace(ED_WS_ANIMATE);
+            open_ws_docks(ED_WS_ANIMATE);
+            g_ed.docks[ED_WS_ANIMATE].has_bottom = true;
+            g_ed.docks[ED_WS_ANIMATE].bottom_open = true;
+            g_ed.docks[ED_WS_ANIMATE].bottom_h = 340.0f;
+            (void)ed_ws_anim_open_arch(g_ed.host, ED_ARCH_ASH_WOLF);
+            ed_ws_anim_set_lens(ED_LENS_POSE);
+            ed_ws_anim_open_blendspace();
+            set_shot_cam(1.85f, 0.88f, 1.05f, -1.055f, -0.20f, 2.15f);
+            break;
+        case ED_SHOT_LIGHTS:
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            g_ed.docks[ED_WS_WORLD].right_w = 340.0f;
+            ed_ws_world_set_brush_active(false);
+            ed_ws_world_open_lights();
+            set_shot_cam(4.0f, 14.0f, 34.0f, -0.06f, -0.18f, 30.0f);
+            break;
+        case ED_SHOT_LORE_ED:
+            ed_core_set_workspace(ED_WS_STORY);
+            open_ws_docks(ED_WS_STORY);
+            g_ed.docks[ED_WS_STORY].has_bottom = true;
+            g_ed.docks[ED_WS_STORY].bottom_open = true;
+            g_ed.docks[ED_WS_STORY].bottom_h = 390.0f;
+            ed_ws_story_open_lore_editor();
+            set_shot_cam(4.0f, 13.0f, 34.0f, -0.06f, -0.08f, 30.0f);
             break;
         case ED_SHOT_NONE:
             break;
