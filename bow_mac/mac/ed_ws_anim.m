@@ -33,6 +33,7 @@
 #import <QuartzCore/CABase.h>
 
 #include "ed_core.h"
+#include "ed_keybinds.h"
 #include "ed_anim_compare.h"
 #include "ed_anim_tools.h"
 #include "ed_blendspace.h"
@@ -1178,7 +1179,19 @@ bool ed_ws_anim_open_arch(EdHostBridge *host, uint32_t arch) {
     g_ws.load_err[0] = '\0';
     g_ws.arch = arch;
 
-    if (!ed_rig_load_arch(assets, arch, &g_ws.rig, g_ws.load_err, sizeof(g_ws.load_err))) {
+    bool rig_ok = false;
+    if (ed_core_in_app_bundle()) {
+        char ov_assets[1024];
+        ed_core_resolve_read_path(assets, ov_assets, sizeof(ov_assets));
+        if (strcmp(ov_assets, assets) != 0) {
+            rig_ok = ed_rig_load_arch(ov_assets, arch, &g_ws.rig, g_ws.load_err, sizeof(g_ws.load_err));
+            if (!rig_ok) {
+                memset(&g_ws.rig, 0, sizeof(g_ws.rig));
+                g_ws.load_err[0] = '\0';
+            }
+        }
+    }
+    if (!rig_ok && !ed_rig_load_arch(assets, arch, &g_ws.rig, g_ws.load_err, sizeof(g_ws.load_err))) {
         ed_anim_overlay_set_pose_override(NULL);
         return false;
     }
@@ -1573,13 +1586,25 @@ bool ed_ws_anim_save(EdHostBridge *host, bool full_fsync) {
         ed_ui_toast(ED_TOAST_ERR, "Rig invalid: %s", err);
         return false;
     }
-    char dir[512];
+    char raw_dir[512], dir[1024];
     if (g_ws.rig.source_dir[0]) {
-        snprintf(dir, sizeof(dir), "%s", g_ws.rig.source_dir);
+        snprintf(raw_dir, sizeof(raw_dir), "%s", g_ws.rig.source_dir);
     } else {
         const char *assets = (host && host->assets_dir) ? host->assets_dir : "assets";
         const char *sub = (g_ws.rig.arch >= ED_ARCH_DAWN_SENTINEL) ? "creatures_extra" : "creatures";
-        snprintf(dir, sizeof(dir), "%s/%s/%s", assets, sub, ed_rig_arch_name(g_ws.rig.arch));
+        snprintf(raw_dir, sizeof(raw_dir), "%s/%s/%s", assets, sub, ed_rig_arch_name(g_ws.rig.arch));
+    }
+    ed_core_resolve_write_path(raw_dir, dir, sizeof(dir));
+    if (ed_core_in_app_bundle()) {
+        @autoreleasepool {
+            NSString *nd = [NSString stringWithUTF8String:dir];
+            if (nd.length) {
+                [[NSFileManager defaultManager] createDirectoryAtPath:nd
+                                          withIntermediateDirectories:YES
+                                                           attributes:nil
+                                                                error:nil];
+            }
+        }
     }
     if (!ed_rig_save_atomic(&g_ws.rig, dir, full_fsync, err, sizeof(err))) {
         ed_ui_toast(ED_TOAST_ERR, "Save failed: %s", err);
@@ -4251,6 +4276,27 @@ bool ed_ws_anim_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods) {
     if (!g_ws.inited || (ctx && !ctx->allow_kbd)) return false;
     EdClip *c = an_clip();
 
+    const EdKeybindsState *kb = ed_core_keybinds();
+    if (ed_keybinds_matches(kb, ED_KB_ANIM_PLAY_PAUSE, key, mods)) { g_ws.playing = !g_ws.playing; return true; }
+    if (ed_keybinds_matches(kb, ED_KB_ANIM_KEY,        key, mods)) { an_insert_key_selected(ED_KK_NORMAL); return true; }
+    if (ed_keybinds_matches(kb, ED_KB_ANIM_PIN,        key, mods)) { an_toggle_pin_active(); return true; }
+    if (ed_keybinds_matches(kb, ED_KB_ANIM_LENS_1,     key, mods)) { ed_ws_anim_set_lens(ED_LENS_POSE); return true; }
+    if (ed_keybinds_matches(kb, ED_KB_ANIM_LENS_2,     key, mods)) { ed_ws_anim_set_lens(ED_LENS_BIND); return true; }
+    if (ed_keybinds_matches(kb, ED_KB_ANIM_LENS_3,     key, mods)) { ed_ws_anim_set_lens(ED_LENS_WEIGHT); return true; }
+    if (ed_keybinds_matches(kb, ED_KB_ANIM_CURVES,     key, mods)) {
+        g_ws.time_view = (g_ws.time_view == AN_VIEW_DOPE) ? AN_VIEW_SPLIT : AN_VIEW_DOPE;
+        return true;
+    }
+    if (ed_keybinds_matches(kb, ED_KB_ANIM_MIRROR,     key, mods)) {
+        g_ws.x_mirror = !g_ws.x_mirror;
+        g_ws.brush.mirror_x = g_ws.x_mirror;
+        return true;
+    }
+    if (ed_keybinds_matches(kb, ED_KB_ANIM_BAKE,       key, mods)) {
+        (void)ed_ws_anim_bake_bcr(ctx ? ctx->host : NULL, false, NULL);
+        return true;
+    }
+
     if (mods == ED_MOD_CMD) {
         if (key == ED_KEY_B) { (void)ed_ws_anim_bake_bcr(ctx ? ctx->host : NULL, false, NULL); return true; }
         if (key == ED_KEY_C) { an_copy_keys_or_pose(); return true; }
@@ -4274,20 +4320,9 @@ bool ed_ws_anim_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods) {
         if (key == ED_KEY_LBRACKET && c) { c->preview_f0 = c->preview_f1 = 0u; return true; }
         return false;
     }
-    if (mods == ED_MOD_OPT) {
-        if (key == ED_KEY_GRAVE) {
-            g_ws.time_view = (g_ws.time_view == AN_VIEW_DOPE) ? AN_VIEW_SPLIT : AN_VIEW_DOPE;
-            return true;
-        }
-        return false;
-    }
     if (mods != ED_MOD_NONE) return false;
 
     switch (key) {
-        case ED_KEY_1: ed_ws_anim_set_lens(ED_LENS_POSE);   return true;
-        case ED_KEY_2: ed_ws_anim_set_lens(ED_LENS_BIND);   return true;
-        case ED_KEY_3: ed_ws_anim_set_lens(ED_LENS_WEIGHT); return true;
-        case ED_KEY_SPACE: g_ws.playing = !g_ws.playing;    return true;
         case ED_KEY_COMMA:
         case ED_KEY_LEFT:
             if (c && c->frames > 0u)
@@ -4298,7 +4333,6 @@ bool ed_ws_anim_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods) {
             if (c && c->frames > 0u)
                 g_ws.frame_f = (float)an_clampi((int32_t)an_cur_frame() + 1, 0, (int32_t)c->frames - 1);
             return true;
-        case ED_KEY_I:
         case ED_KEY_K:
             an_insert_key_selected(ED_KK_NORMAL);
             return true;
@@ -4309,7 +4343,6 @@ bool ed_ws_anim_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods) {
             if (c) { c->preview_f1 = an_cur_frame(); if (c->preview_f0 > c->preview_f1) c->preview_f0 = 0u; }
             return true;
 
-        case ED_KEY_P: an_toggle_pin_active(); return true;
         case ED_KEY_T:
             if (g_ws.active_bone >= 0) {
                 g_ws.arc.bone_mask ^= (1u << (uint32_t)g_ws.active_bone);
@@ -4319,10 +4352,6 @@ bool ed_ws_anim_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods) {
             }
             return true;
         case ED_KEY_O: g_ws.prop_edit = !g_ws.prop_edit; return true;
-        case ED_KEY_M:
-            g_ws.x_mirror = !g_ws.x_mirror;
-            g_ws.brush.mirror_x = g_ws.x_mirror;
-            return true;
         case ED_KEY_H:
             g_ws.onion.mode = (EdOnionMode)(((int)g_ws.onion.mode + 1) % 4);
             return true;

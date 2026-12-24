@@ -449,10 +449,16 @@ static EdMatOverride em_parse_override_dict(NSDictionary *d) {
     return ed_mat_override_clamp(ov);
 }
 
+extern void ed_core_resolve_write_path(const char *rel_or_dev, char *out, size_t cap);
+extern void ed_core_resolve_read_path(const char *rel_or_dev, char *out, size_t cap);
+
 bool ed_mat_studio_save_overrides(EdMatStudio *s, const char *path_or_null) {
     if (!s) return false;
-    const char *path = (path_or_null && path_or_null[0]) ? path_or_null : s->overrides_path;
-    if (!path[0]) path = ED_MAT_OVERRIDES_REL_PATH;
+    const char *raw_path = (path_or_null && path_or_null[0]) ? path_or_null : s->overrides_path;
+    if (!raw_path[0]) raw_path = ED_MAT_OVERRIDES_REL_PATH;
+    char path_buf[1024];
+    ed_core_resolve_write_path(raw_path, path_buf, sizeof(path_buf));
+    const char *path = path_buf;
 
     @autoreleasepool {
         NSMutableDictionary *mats = [NSMutableDictionary dictionaryWithCapacity:ED_MAT_OVERRIDE_COUNT];
@@ -496,8 +502,11 @@ bool ed_mat_studio_save_overrides(EdMatStudio *s, const char *path_or_null) {
 
 bool ed_mat_studio_load_overrides(EdMatStudio *s, const char *path_or_null) {
     if (!s) return false;
-    const char *path = (path_or_null && path_or_null[0]) ? path_or_null : s->overrides_path;
-    if (!path[0]) path = ED_MAT_OVERRIDES_REL_PATH;
+    const char *raw_path = (path_or_null && path_or_null[0]) ? path_or_null : s->overrides_path;
+    if (!raw_path[0]) raw_path = ED_MAT_OVERRIDES_REL_PATH;
+    char path_buf[1024];
+    ed_core_resolve_read_path(raw_path, path_buf, sizeof(path_buf));
+    const char *path = path_buf;
 
     @autoreleasepool {
         NSString *nsPath = [NSString stringWithUTF8String:path];

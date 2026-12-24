@@ -33,9 +33,12 @@
 #include "ed_replay.h"
 #include "ed_audio_viz.h"
 #include "ed_bow_tuner.h"
+#include "ed_keybinds.h"
+#include "ed_light_rig.h"
 
 extern EdAudioViz *ed_ws_story_get_audio_viz(void);
 extern EdBowTuner *ed_ws_lab_get_bow_tuner(void);
+extern EdLightRig *ed_ws_world_get_light_rig(void);
 extern bool ed_camseq_record_audio_f32(const float *interleaved_lr, uint32_t frames);
 
 /* Lock-free SPSC ring (RT audio IO thread -> main thread) for CamSeq MP4 WAV audio. */
@@ -144,7 +147,34 @@ _Static_assert(sizeof(BowFrame) <= BOW_FRAME_STRIDE && (BOW_FRAME_STRIDE % 256u)
 #define BOW_WEATHER_MOTE_COUNT 16384u
 #define BOW_ALLY_VOLLEY_COUNT 384u
 #define BOW_RUIN_KIND_COUNT 24u
-#define BOW_RUIN_MAX_INST 12u
+#define BOW_RUIN_MAX_INST 256u
+
+static NSString *const kRuinFiles[BOW_RUIN_KIND_COUNT] = {
+    @"assets/props_ruins/fourth_ring.pjson",
+    @"assets/props_ruins/watcher_statue.pjson",
+    @"assets/props_ruins/ruin_arch_broken.pjson",
+    @"assets/props_ruins/ancient_brazier.pjson",
+    @"assets/props_ruins/fallen_colossus_skull.pjson",
+    @"assets/props_ruins/watcher_banner.pjson",
+    @"assets/props_ruins/stone_lantern.pjson",
+    @"assets/props_ruins/rift_obelisk.pjson",
+    @"assets/props_ruins/golden_waygate.pjson",
+    @"assets/props_ruins/watcher_cairn.pjson",
+    @"assets/props_ruins/obsidian_spire_cluster.pjson",
+    @"assets/props_ruins/ancient_sundial.pjson",
+    @"assets/props_ruins/dawn_ballista.pjson",
+    @"assets/props_ruins/fallen_orrery_gear.pjson",
+    @"assets/props_ruins/watcher_bell_frame.pjson",
+    @"assets/props_ruins/magma_fissure_vent.pjson",
+    @"assets/props_ruins/titan_sun_arrow.pjson",
+    @"assets/props_ruins/rift_ribcage_arch.pjson",
+    @"assets/props_ruins/ruined_colonnade.pjson",
+    @"assets/props_ruins/sun_altar_dais.pjson",
+    @"assets/props_ruins/oathwood_bow_shrine.pjson",
+    @"assets/props_ruins/dawn_war_tent.pjson",
+    @"assets/props_ruins/ancient_bridge_pylon.pjson",
+    @"assets/props_ruins/eclipse_monolith_gate.pjson",
+};
 #define BOW_MAX_SCRIPT_KEYS 256u
 
 enum {
@@ -1213,44 +1243,61 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
     }
     return [super performKeyEquivalent:e];
 }
+static bool bow_kb_match_held(const EdKeybindsState *kb, EdKbAction act,
+                              uint16_t kc, uint32_t mods, BOOL down) {
+    if (ed_keybinds_matches(kb, act, kc, mods)) return true;
+    /* Allow holding Shift (sprint) or Ctrl (fly-down) alongside unmodified movement/action keys. */
+    uint32_t stripped = mods & ~(uint32_t)(ED_MOD_SHIFT | ED_MOD_CTRL);
+    if (stripped != mods && ed_keybinds_matches(kb, act, kc, stripped)) return true;
+    /* On keyUp, also match regardless of modifiers so releasing a modifier first cannot stick a bit. */
+    if (!down) {
+        EdKeyChord c = ed_keybinds_get(kb, act);
+        if (ed_kb_is_bound(c) && c.key == kc) return true;
+    }
+    return false;
+}
 - (void)setKey:(NSEvent *)e down:(BOOL)down {
     [self recordEdKey:e down:down];
     unsigned short kc = e.keyCode;
+    uint32_t mods = ed_mods_from_ns(e.modifierFlags);
+    const EdKeybindsState *kb = ed_core_keybinds();
     NSString *s = e.charactersIgnoringModifiers.lowercaseString;
     if (down && (e.modifierFlags & NSEventModifierFlagCommand) != 0) {
         if ([s isEqualToString:@"q"]) _edges |= BTN_QUIT;
         return;
     }
-    /* Tab, F1, and ` belong to ed_core (Play<->Edit toggle & developer console). */
-    if (kc == ED_KEY_TAB || kc == ED_KEY_F1 || kc == ED_KEY_GRAVE) return;
-    if (_edActive || _edWantKbd || _edWantText) {
+    /* Editor toggle & developer console belong to ed_core (supports live rebinds; NULL uses defaults). */
+    if (ed_keybinds_matches(kb, ED_KB_PLAY_TOGGLE_EDITOR, kc, mods) ||
+        ed_keybinds_matches(kb, ED_KB_PLAY_TOGGLE_EDITOR_ALT, kc, mods) ||
+        ed_keybinds_matches(kb, ED_KB_PLAY_CONSOLE, kc, mods)) {
+        return;
+    }
+    if (_edActive || _edWantKbd || _edWantText || (kb && ed_keybinds_is_rebinding(kb))) {
         if (!down) {
-            if (kc == 126 || [s isEqualToString:@"w"]) _held &= ~BTN_FWD;
-            else if (kc == 125 || [s isEqualToString:@"s"]) _held &= ~BTN_BACK;
-            else if (kc == 123 || [s isEqualToString:@"a"]) _held &= ~BTN_LEFT;
-            else if (kc == 124 || [s isEqualToString:@"d"]) _held &= ~BTN_RIGHT;
-            else if (kc == 49) _held &= ~BTN_JUMP;
-            else if ([s isEqualToString:@"e"]) _held &= ~BTN_FLY_UP;
-            else if ([s isEqualToString:@"c"]) { _cDown = NO; [self syncFlyDown]; }
+            if (kc == 126 || bow_kb_match_held(kb, ED_KB_PLAY_MOVE_FWD, kc, mods, NO)) _held &= ~BTN_FWD;
+            if (kc == 125 || bow_kb_match_held(kb, ED_KB_PLAY_MOVE_BACK, kc, mods, NO)) _held &= ~BTN_BACK;
+            if (kc == 123 || bow_kb_match_held(kb, ED_KB_PLAY_MOVE_LEFT, kc, mods, NO)) _held &= ~BTN_LEFT;
+            if (kc == 124 || bow_kb_match_held(kb, ED_KB_PLAY_MOVE_RIGHT, kc, mods, NO)) _held &= ~BTN_RIGHT;
+            if (bow_kb_match_held(kb, ED_KB_PLAY_JUMP, kc, mods, NO)) _held &= ~BTN_JUMP;
+            if (bow_kb_match_held(kb, ED_KB_PLAY_FOCUS_DRAW, kc, mods, NO)) _held &= ~BTN_DRAW;
+            if ([s isEqualToString:@"e"]) _held &= ~BTN_FLY_UP;
+            if ([s isEqualToString:@"c"]) { _cDown = NO; [self syncFlyDown]; }
         }
         return;
     }
-    if (down && !e.isARepeat && kc == 53) {
+    if (down && !e.isARepeat &&
+        (kc == 53 || ed_keybinds_matches(kb, ED_KB_PLAY_PAUSE, kc, mods))) {
         _escPressed = YES;
-        return;
-    }
-    if (down && !e.isARepeat && [s isEqualToString:@"f"]) {
-        [self.window toggleFullScreen:nil];
-        return;
-    }
-    if (down && !e.isARepeat && [s isEqualToString:@"n"]) {
-        _toggleMute = YES;
         return;
     }
     if (_menuMode) {
         if (down && !e.isARepeat) {
-            if (kc == 126 || [s isEqualToString:@"w"]) _navDelta -= 1;
-            else if (kc == 125 || [s isEqualToString:@"s"]) _navDelta += 1;
+            if ([s isEqualToString:@"f"]) { [self.window toggleFullScreen:nil]; return; }
+            if ([s isEqualToString:@"n"]) { _toggleMute = YES; return; }
+            if (kc == 126 || [s isEqualToString:@"w"] ||
+                ed_keybinds_matches(kb, ED_KB_PLAY_MOVE_FWD, kc, mods)) _navDelta -= 1;
+            else if (kc == 125 || [s isEqualToString:@"s"] ||
+                     ed_keybinds_matches(kb, ED_KB_PLAY_MOVE_BACK, kc, mods)) _navDelta += 1;
             else if (kc == 36 || kc == 76 || kc == 49) _navConfirm = YES;
             else if ([s isEqualToString:@"1"]) _menuQuickKey = 1u;
             else if ([s isEqualToString:@"2"]) _menuQuickKey = 2u;
@@ -1259,28 +1306,46 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
         }
         return;
     }
+    /* Tactical Map, Lore Codex & Photo Mode are dispatched by ed_core; don't shadow them. */
+    if (down && (ed_keybinds_matches(kb, ED_KB_PLAY_TACTICAL_MAP, kc, mods) ||
+                 ed_keybinds_matches(kb, ED_KB_PLAY_LORE_CODEX, kc, mods) ||
+                 ed_keybinds_matches(kb, ED_KB_PLAY_PHOTO_MODE, kc, mods))) {
+        return;
+    }
     uint32_t bit = 0u;
-    if (kc == 126) bit = BTN_FWD;
-    else if (kc == 125) bit = BTN_BACK;
-    else if (kc == 123) bit = BTN_LEFT;
-    else if (kc == 124) bit = BTN_RIGHT;
-    else if (kc == 49) bit = BTN_JUMP;
-    else {
-        if ([s isEqualToString:@"w"]) bit = BTN_FWD;
-        else if ([s isEqualToString:@"s"]) bit = BTN_BACK;
-        else if ([s isEqualToString:@"a"]) bit = BTN_LEFT;
-        else if ([s isEqualToString:@"d"]) bit = BTN_RIGHT;
-        else if ([s isEqualToString:@"e"]) bit = BTN_FLY_UP;
+    BOOL matched = NO;
+    /* 1. Exact/live edge-triggered Play bindings first (so modified chords like Shift+X win). */
+    if (down && !e.isARepeat) {
+        uint32_t edgeMods = mods & ~(uint32_t)(ED_MOD_SHIFT | ED_MOD_CTRL);
+        if (ed_keybinds_matches(kb, ED_KB_PLAY_DASH, kc, mods) ||
+            (edgeMods != mods && ed_keybinds_matches(kb, ED_KB_PLAY_DASH, kc, edgeMods))) {
+            _edges |= BTN_DASH; matched = YES;
+        } else if (ed_keybinds_matches(kb, ED_KB_PLAY_ARROW_1, kc, mods)) { _edges |= BTN_ARROW1; matched = YES; }
+        else if (ed_keybinds_matches(kb, ED_KB_PLAY_ARROW_2, kc, mods)) { _edges |= BTN_ARROW2; matched = YES; }
+        else if (ed_keybinds_matches(kb, ED_KB_PLAY_ARROW_3, kc, mods)) { _edges |= BTN_ARROW3; matched = YES; }
+        else if (ed_keybinds_matches(kb, ED_KB_PLAY_ARROW_4, kc, mods)) { _edges |= BTN_ARROW4; matched = YES; }
+        else if (ed_keybinds_matches(kb, ED_KB_PLAY_ARROW_5, kc, mods)) { _edges |= BTN_ARROW5; matched = YES; }
+        else if (ed_keybinds_matches(kb, ED_KB_PLAY_ARROW_6, kc, mods)) { _edges |= BTN_ARROW6; matched = YES; }
+        else if (ed_keybinds_matches(kb, ED_KB_PLAY_GOD_MODE, kc, mods)) { _edges |= BTN_GOD_MODE; matched = YES; }
+    }
+    /* 2. Held Play bindings (WASD, Jump, Focus/Draw) + arrow-key aliases. */
+    if (!matched) {
+        if (kc == 126 || bow_kb_match_held(kb, ED_KB_PLAY_MOVE_FWD, kc, mods, down)) { bit |= BTN_FWD; matched = YES; }
+        if (kc == 125 || bow_kb_match_held(kb, ED_KB_PLAY_MOVE_BACK, kc, mods, down)) { bit |= BTN_BACK; matched = YES; }
+        if (kc == 123 || bow_kb_match_held(kb, ED_KB_PLAY_MOVE_LEFT, kc, mods, down)) { bit |= BTN_LEFT; matched = YES; }
+        if (kc == 124 || bow_kb_match_held(kb, ED_KB_PLAY_MOVE_RIGHT, kc, mods, down)) { bit |= BTN_RIGHT; matched = YES; }
+        if (bow_kb_match_held(kb, ED_KB_PLAY_JUMP, kc, mods, down)) { bit |= BTN_JUMP; matched = YES; }
+        if (bow_kb_match_held(kb, ED_KB_PLAY_FOCUS_DRAW, kc, mods, down)) { bit |= BTN_DRAW; matched = YES; }
+    }
+    /* 3. Secondary / un-remapped utility keys (only when not claimed by a live Play binding). */
+    if (!matched) {
+        if ([s isEqualToString:@"e"]) bit = BTN_FLY_UP;
         else if ([s isEqualToString:@"c"]) { _cDown = down; [self syncFlyDown]; }
         else if (down && !e.isARepeat) {
-            if ([s isEqualToString:@"r"]) _edges |= BTN_RESET;
-            else if ([s isEqualToString:@"q"] || [s isEqualToString:@"x"]) _edges |= BTN_DASH;
-            else if ([s isEqualToString:@"1"]) _edges |= BTN_ARROW1;
-            else if ([s isEqualToString:@"2"]) _edges |= BTN_ARROW2;
-            else if ([s isEqualToString:@"3"]) _edges |= BTN_ARROW3;
-            else if ([s isEqualToString:@"4"]) _edges |= BTN_ARROW4;
-            else if ([s isEqualToString:@"5"]) _edges |= BTN_ARROW5;
-            else if ([s isEqualToString:@"6"]) _edges |= BTN_ARROW6;
+            if ([s isEqualToString:@"f"]) { [self.window toggleFullScreen:nil]; return; }
+            else if ([s isEqualToString:@"n"]) { _toggleMute = YES; return; }
+            else if ([s isEqualToString:@"r"]) _edges |= BTN_RESET;
+            else if ([s isEqualToString:@"x"]) _edges |= BTN_DASH;
             else if ([s isEqualToString:@"k"]) _edges |= BTN_ARMY_CLASH;
             else if ([s isEqualToString:@"z"]) { _edges |= BTN_WIND_GUIDE; _windPulse = YES; }
             else if ([s isEqualToString:@"p"]) _edges |= BTN_PAUSE;
@@ -1292,7 +1357,6 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
                 if ((e.modifierFlags & NSEventModifierFlagShift) != 0) _edges |= BTN_MAGNET;
             }
             else if ([s isEqualToString:@"v"]) _edges |= BTN_VFX_TOGGLE;
-            else if ([s isEqualToString:@"g"]) _edges |= BTN_GOD_MODE;
             else if ([s isEqualToString:@"b"]) _cycleDebugView = YES;
         }
     }
@@ -1340,7 +1404,7 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
     BowConfig _cfg;
     NSString *_shotPath, *_shaderHint, *_benchHordeCsv, *_creaturesPath, *_dumpPbrPath;
     NSString *_dumpWavPath, *_recordPath, *_scriptPath;
-    NSString *_editorShotTarget, *_shotOutPath, *_replayPath, *_recordKeysPath;
+    NSString *_editorShotTarget, *_shotOutPath, *_replayPath, *_recordKeysPath, *_levelPath;
     NSString *_edRootDir;
     id<MTLDevice> _dev;
     id<MTLCommandQueue> _queue;
@@ -1383,6 +1447,12 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
     uint32_t _propInstCount[PROP_KIND_COUNT];
     id<MTLBuffer> _scatterInst[WV5_SCATTER_COUNT];
     uint32_t _scatterCount[WV5_SCATTER_COUNT];
+    id<MTLBuffer> _edScatterPropBuf[PROP_KIND_COUNT];
+    uint32_t _edScatterPropCount[PROP_KIND_COUNT];
+    id<MTLBuffer> _edScatterWfBuf;
+    uint32_t _edScatterWfCount;
+    id<MTLBuffer> _edScatterLanternBuf;
+    uint32_t _edScatterLanternCount;
     uint32_t _totalProps;
     BowPlatform _plats[BOW_MAX_PLATFORMS];
     uint32_t _platCount;
@@ -1427,6 +1497,7 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
     WorldMeshSliceV5 _ruinSlice[BOW_RUIN_KIND_COUNT];
     WbHeroPropInst _ruinInst[BOW_RUIN_KIND_COUNT][BOW_RUIN_MAX_INST];
     uint32_t _ruinInstCount[BOW_RUIN_KIND_COUNT];
+    id<MTLBuffer> _ruinInstBuf[BOW_RUIN_KIND_COUNT];
 
     BowHudRenderer _hud;
     BOOL _hudReady;
@@ -1505,7 +1576,8 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
     EdReplay _edCliReplay;
     BOOL _edCliReplayActive, _edCliRecordActive, _edPendingCancelDraw;
     uint32_t _edLastSlot;
-    BOOL _hasLiveSet, _suppressEdP8;
+    BOOL _hasLiveSet, _suppressEdP8, _pendingResResize;
+    BOOL _pendingMagnetSync, _hasSeenMagnet, _prevMagnetOn, _sentMagnetEdge;
     EdSettings _liveSet;
     char _gpuNameC[128];
     NSString *_pendingConShotPath;
@@ -1580,6 +1652,7 @@ static uint32_t bow_filter_monument_props(BowProp *props, uint32_t count) {
         if (cfg->shot_out && cfg->shot_out[0]) _shotOutPath = [NSString stringWithUTF8String:cfg->shot_out];
         if (cfg->replay_path && cfg->replay_path[0]) _replayPath = [NSString stringWithUTF8String:cfg->replay_path];
         if (cfg->record_keys_path && cfg->record_keys_path[0]) _recordKeysPath = [NSString stringWithUTF8String:cfg->record_keys_path];
+        if (cfg->level_path && cfg->level_path[0]) _levelPath = [NSString stringWithUTF8String:cfg->level_path];
         _shotDpr = (cfg->shot_dpr >= 0.5f && cfg->shot_dpr <= 4.0f) ? cfg->shot_dpr : 1.0f;
         _edLastDpr = _shotDpr;
         _edTimeScale = 1.0f;
@@ -1628,13 +1701,27 @@ static uint32_t bow_filter_monument_props(BowProp *props, uint32_t count) {
 - (void)computeRenderSizeForDrawW:(uint32_t)dw h:(uint32_t)dh outW:(uint32_t *)ow outH:(uint32_t *)oh {
     dw = MAX(dw, 1u);
     dh = MAX(dh, 1u);
-    if ((_headless && _cfg.force_render_cap == 0u) || _cfg.native_res != 0u || (dw <= BOW_CAP_W && dh <= BOW_CAP_H)) {
+    if ((_headless && _cfg.force_render_cap == 0u) || _cfg.native_res != 0u) {
         *ow = dw;
         *oh = dh;
         return;
     }
-    double sx = (double)BOW_CAP_W / (double)dw;
-    double sy = (double)BOW_CAP_H / (double)dh;
+    uint32_t capW = BOW_CAP_W, capH = BOW_CAP_H;
+    if (!_headless && _hasLiveSet) {
+        ed_settings_resolve_res(_liveSet.internal_res, dw, dh, &capW, &capH);
+        if (_liveSet.internal_res == ED_RES_NATIVE) {
+            *ow = dw;
+            *oh = dh;
+            return;
+        }
+    }
+    if (dw <= capW && dh <= capH) {
+        *ow = dw;
+        *oh = dh;
+        return;
+    }
+    double sx = (double)capW / (double)dw;
+    double sy = (double)capH / (double)dh;
     double s = sx < sy ? sx : sy;
     *ow = MAX(1u, (uint32_t)llround((double)dw * s));
     *oh = MAX(1u, (uint32_t)llround((double)dh * s));
@@ -2321,33 +2408,7 @@ static uint32_t bow_filter_monument_props(BowProp *props, uint32_t count) {
         if (!_heroWbVB) return NO;
     }
 
-    // Optional environmental storytelling ruins (assets/props_ruins/*.pjson).
-    static NSString *const kRuinFiles[BOW_RUIN_KIND_COUNT] = {
-        @"assets/props_ruins/fourth_ring.pjson",
-        @"assets/props_ruins/watcher_statue.pjson",
-        @"assets/props_ruins/ruin_arch_broken.pjson",
-        @"assets/props_ruins/ancient_brazier.pjson",
-        @"assets/props_ruins/fallen_colossus_skull.pjson",
-        @"assets/props_ruins/watcher_banner.pjson",
-        @"assets/props_ruins/stone_lantern.pjson",
-        @"assets/props_ruins/rift_obelisk.pjson",
-        @"assets/props_ruins/golden_waygate.pjson",
-        @"assets/props_ruins/watcher_cairn.pjson",
-        @"assets/props_ruins/obsidian_spire_cluster.pjson",
-        @"assets/props_ruins/ancient_sundial.pjson",
-        @"assets/props_ruins/dawn_ballista.pjson",
-        @"assets/props_ruins/fallen_orrery_gear.pjson",
-        @"assets/props_ruins/watcher_bell_frame.pjson",
-        @"assets/props_ruins/magma_fissure_vent.pjson",
-        @"assets/props_ruins/titan_sun_arrow.pjson",
-        @"assets/props_ruins/rift_ribcage_arch.pjson",
-        @"assets/props_ruins/ruined_colonnade.pjson",
-        @"assets/props_ruins/sun_altar_dais.pjson",
-        @"assets/props_ruins/oathwood_bow_shrine.pjson",
-        @"assets/props_ruins/dawn_war_tent.pjson",
-        @"assets/props_ruins/ancient_bridge_pylon.pjson",
-        @"assets/props_ruins/eclipse_monolith_gate.pjson",
-    };
+    // Optional environmental storytelling ruins (assets/props_ruins/*.pjson; see kRuinFiles).
     WbHeroPropVert *rv[BOW_RUIN_KIND_COUNT] = {0};
     uint32_t *ri[BOW_RUIN_KIND_COUNT] = {0};
     uint32_t rnv[BOW_RUIN_KIND_COUNT] = {0}, rni[BOW_RUIN_KIND_COUNT] = {0};
@@ -2804,6 +2865,14 @@ static uint32_t bow_filter_monument_props(BowProp *props, uint32_t count) {
         };
     }
     _ruinInstCount[RUIN_ECLIPSE_MONOLITH_GATE] = 2u;
+    for (uint32_t k = 0u; k < BOW_RUIN_KIND_COUNT; k++) {
+        uint32_t cnt = _ruinInstCount[k];
+        if (cnt > 0u && _dev) {
+            _ruinInstBuf[k] = [_dev newBufferWithBytes:_ruinInst[k]
+                                                length:sizeof(WbHeroPropInst) * (size_t)cnt
+                                               options:MTLResourceStorageModeShared];
+        }
+    }
     return YES;
 }
 
@@ -2934,8 +3003,10 @@ static uint32_t bow_filter_monument_props(BowProp *props, uint32_t count) {
     if (!isfinite(sx) || !isfinite(sz) || (sx == 0.0f && sz == 0.0f)) {
         sx = 0.0f; sz = 34.0f; syaw = 0.0f; spitch = -4.0f * (BOW_PI / 180.0f);
     }
-    if (_cfg.god_mode != 0u) {
-        (void)bow_v3_set_pose3(_world, sx, bow_terrain_height(sx, sz), sz, syaw, spitch, 1u);
+    float th = bow_terrain_height(sx, sz);
+    float sy = (isfinite(_valley.spawn_y) && _valley.spawn_y > th + 0.05f) ? _valley.spawn_y : th;
+    if (_cfg.god_mode != 0u || sy > th + 0.05f) {
+        (void)bow_v3_set_pose3(_world, sx, sy, sz, syaw, spitch, (_cfg.god_mode != 0u) ? 1u : 0u);
     } else {
         (void)bow_v3_set_pose(_world, sx, sz, syaw, spitch);
     }
@@ -3669,12 +3740,23 @@ static void ed_cb_apply_settings(const EdSettings *s, uint32_t act_mask, void *u
     if (r->_layer && (act_mask & (ED_SET_ACT_GRAPHICS | ED_SET_ACT_RELOADED | ED_SET_ACT_RESET)) != 0u) {
         r->_layer.displaySyncEnabled = s->vsync ? YES : NO;
     }
-    if (r->_world && (act_mask & (ED_SET_ACT_CONTROLS | ED_SET_ACT_RELOADED | ED_SET_ACT_RESET)) != 0u) {
-        uint32_t want = (s->difficulty < ED_DIFF_COUNT) ? s->difficulty : ED_DIFF_WATCHER;
-        if (bow_v6_get_difficulty(r->_world) != want) {
-            (void)bow_v6_set_difficulty(r->_world, want);
+    if (!r->_headless && (act_mask & (ED_SET_ACT_RES_CHANGED | ED_SET_ACT_GRAPHICS | ED_SET_ACT_RELOADED | ED_SET_ACT_RESET)) != 0u) {
+        if ((act_mask & ED_SET_ACT_RES_CHANGED) != 0u) r->_cfg.native_res = 0u;
+        r->_pendingResResize = YES;
+    }
+    if (r->_sp && !r->_headless && r->_cfg.no_hot_reload == 0u &&
+        (act_mask & (ED_SET_ACT_EDITOR | ED_SET_ACT_RELOADED | ED_SET_ACT_RESET)) != 0u) {
+        sp_set_hot_reload(r->_sp, s->shader_hot_reload);
+    }
+    if ((act_mask & (ED_SET_ACT_CONTROLS | ED_SET_ACT_RELOADED | ED_SET_ACT_RESET)) != 0u) {
+        r->_pendingMagnetSync = YES;
+        if (r->_world) {
+            uint32_t want = (s->difficulty < ED_DIFF_COUNT) ? s->difficulty : ED_DIFF_WATCHER;
+            if (bow_v6_get_difficulty(r->_world) != want) {
+                (void)bow_v6_set_difficulty(r->_world, want);
+            }
+            r->_liveSet.difficulty = bow_v6_get_difficulty(r->_world);
         }
-        r->_liveSet.difficulty = bow_v6_get_difficulty(r->_world);
     }
 }
 
@@ -3726,6 +3808,103 @@ static void ed_cb_apply_bow_tuning(const EdBowTuningSet *tuning,
                                       scales[i][0], scales[i][1], scales[i][2],
                                       scales[i][3], scales[i][4], scales[i][5]);
     }
+}
+
+static BOOL convert_ppm_p6_to_png(NSString *ppmPath, NSString *pngPath) {
+    NSData *d = [NSData dataWithContentsOfFile:ppmPath];
+    if (!d || d.length < 12u) return NO;
+    const uint8_t *b = (const uint8_t *)d.bytes;
+    size_t len = (size_t)d.length, i = 0u;
+    if (b[0] != 'P' || b[1] != '6') return NO;
+    i = 2u;
+    uint32_t vals[3] = {0, 0, 0};
+    for (int vi = 0; vi < 3; vi++) {
+        while (i < len) {
+            if (b[i] == '#') { while (i < len && b[i] != '\n') i++; }
+            else if (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') i++;
+            else break;
+        }
+        uint64_t acc = 0u;
+        BOOL got = NO;
+        while (i < len && b[i] >= '0' && b[i] <= '9') {
+            acc = acc * 10u + (uint64_t)(b[i] - '0');
+            if (acc > 16384u) return NO;
+            got = YES;
+            i++;
+        }
+        if (!got) return NO;
+        vals[vi] = (uint32_t)acc;
+    }
+    if (i >= len || vals[0] == 0u || vals[1] == 0u || vals[2] != 255u) return NO;
+    i++; /* single whitespace byte after maxval */
+    uint32_t w = vals[0], h = vals[1];
+    size_t rgbBytes = (size_t)w * (size_t)h * 3u;
+    if (len - i < rgbBytes) return NO;
+    size_t bpr = (size_t)w * 4u;
+    uint8_t *bgra = (uint8_t *)malloc(bpr * (size_t)h);
+    if (!bgra) return NO;
+    const uint8_t *src = b + i;
+    size_t npx = (size_t)w * (size_t)h;
+    for (size_t px = 0u; px < npx; px++) {
+        bgra[px * 4u + 0u] = src[px * 3u + 2u];
+        bgra[px * 4u + 1u] = src[px * 3u + 1u];
+        bgra[px * 4u + 2u] = src[px * 3u + 0u];
+        bgra[px * 4u + 3u] = 255u;
+    }
+    BOOL ok = write_bgra_png(pngPath, bgra, w, h, bpr);
+    free(bgra);
+    return ok;
+}
+
+static void ed_cb_mat_rebake(void *u) {
+    BowRunner *r = ed_runner(u);
+    if (!r || !r->_dev || !r->_queue) return;
+    id<MTLCommandBuffer> cb = [r->_queue commandBuffer];
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (r->_sp) {
+        id<MTLLibrary> fresh = sp_get_library(r->_sp, "pbr");
+        if (fresh) r->_pbrLib = fresh;
+    }
+    if (!r->_pbrLib) {
+        ed_ui_toast(ED_TOAST_ERR, "PBR re-bake failed: missing pbr library");
+        return;
+    }
+    PbrTexBank nb = {0};
+    if (!pbr_textures_bake(r->_dev, r->_queue, r->_pbrLib, BOW_SUN_X, BOW_SUN_Y, BOW_SUN_Z, &nb)) {
+        ed_ui_toast(ED_TOAST_ERR, "PBR re-bake failed");
+        return;
+    }
+    pbr_textures_release(&r->_pbr);
+    r->_pbr = nb;
+    ed_ui_toast(ED_TOAST_OK, "PBR re-baked (%.1f ms)", nb.bakeWallMs);
+}
+
+static void ed_cb_mat_export_sheet(void *u, const char *png_path) {
+    BowRunner *r = ed_runner(u);
+    if (!r || !r->_dev || !r->_queue) return;
+    BOOL inApp = [[NSBundle mainBundle].bundlePath hasSuffix:@".app"];
+    NSString *outPath = nil;
+    if (inApp) {
+        outPath = [@"~/Desktop/sunstring_pbr_sheet.png" stringByExpandingTildeInPath];
+    } else if (png_path && png_path[0] == '/') {
+        outPath = [NSString stringWithUTF8String:png_path];
+    } else {
+        outPath = @"build/pbr_contact_sheet.png";
+    }
+    if ([outPath.pathExtension.lowercaseString isEqualToString:@"ppm"]) {
+        BOOL ok = pbr_textures_dump_sheet(r->_dev, r->_queue, &r->_pbr, outPath.UTF8String);
+        ed_ui_toast(ok ? ED_TOAST_OK : ED_TOAST_ERR,
+                    ok ? "Exported %s" : "Export failed: %s", outPath.UTF8String);
+        return;
+    }
+    NSString *tmpPpm = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                        [NSString stringWithFormat:@"sunstring_pbr_sheet_%d.ppm", (int)getpid()]];
+    BOOL ok = pbr_textures_dump_sheet(r->_dev, r->_queue, &r->_pbr, tmpPpm.UTF8String);
+    if (ok) ok = convert_ppm_p6_to_png(tmpPpm, outPath);
+    [[NSFileManager defaultManager] removeItemAtPath:tmpPpm error:nil];
+    ed_ui_toast(ok ? ED_TOAST_OK : ED_TOAST_ERR,
+                ok ? "Exported %s" : "Export failed: %s", outPath.UTF8String);
 }
 
 static void ed_story_teleport_player(void *u, const float pos[4], float yaw_rad) {
@@ -3954,7 +4133,144 @@ static void ed_cb_upload_splat(void *u, const uint8_t *rgba, uint32_t dim, uint3
     }
 }
 static void ed_cb_upload_scatter(void *u, const EdScatterInstGpu *insts, uint32_t count) {
-    (void)u; (void)insts; (void)count;
+    BowRunner *r = ed_runner(u);
+    if (!r || !r->_dev) return;
+    uint32_t n = (insts && count > 0u) ? MIN(count, ED_MAX_SCATTER) : 0u;
+    if (n == 0u) {
+        id<MTLResource> oldP[PROP_KIND_COUNT] = {nil};
+        uint32_t oldPC = 0u;
+        for (uint32_t kd = 0u; kd < PROP_KIND_COUNT; kd++) {
+            if (r->_edScatterPropBuf[kd]) oldP[oldPC++] = r->_edScatterPropBuf[kd];
+            r->_edScatterPropBuf[kd] = nil;
+            r->_edScatterPropCount[kd] = 0u;
+        }
+        if (oldPC > 0u) (void)ed_retire_push(&r->_edRetire, r->_edFrameCounter, oldP, oldPC);
+        id<MTLResource> oldX[2] = {nil, nil};
+        uint32_t oldXC = 0u;
+        if (r->_edScatterWfBuf) { oldX[oldXC++] = r->_edScatterWfBuf; r->_edScatterWfBuf = nil; }
+        if (r->_edScatterLanternBuf) { oldX[oldXC++] = r->_edScatterLanternBuf; r->_edScatterLanternBuf = nil; }
+        r->_edScatterWfCount = 0u;
+        r->_edScatterLanternCount = 0u;
+        if (oldXC > 0u) (void)ed_retire_push(&r->_edRetire, r->_edFrameCounter, oldX, oldXC);
+        return;
+    }
+    BowProp *buckets = (BowProp *)malloc(sizeof(BowProp) * (size_t)PROP_KIND_COUNT * (size_t)n);
+    BowProp *wf = (BowProp *)malloc(sizeof(BowProp) * (size_t)n);
+    WbHeroPropInst *lan = (WbHeroPropInst *)malloc(sizeof(WbHeroPropInst) * (size_t)n);
+    if (!buckets || !wf || !lan) { free(buckets); free(wf); free(lan); return; }
+    uint32_t bcnt[PROP_KIND_COUNT] = {0};
+    uint32_t wfCnt = 0u, lanCnt = 0u;
+    BOOL hasLanternMesh = (r->_ruinVB && r->_ruinIB && r->_ruinSlice[RUIN_STONE_LANTERN].indexCount > 0u);
+    for (uint32_t i = 0u; i < n; i++) {
+        const EdScatterInstGpu *si = &insts[i];
+        uint32_t preset = si->kind_tint & 0xFFu;
+        uint32_t seed8  = (si->kind_tint >> 8u) & 0xFFu;
+        float tint      = (float)((si->kind_tint >> 16u) & 0xFFu) / 255.0f;
+        float sc        = (isfinite(si->pos_scale[3]) && si->pos_scale[3] > 0.01f) ? si->pos_scale[3] : 1.0f;
+        if (preset == ED_SCAT_WILDFLOWER) {
+            wf[wfCnt++] = (BowProp){
+                .x = si->pos_scale[0], .y = si->pos_scale[1], .z = si->pos_scale[2],
+                .scale = sc, .yaw = si->yaw_rad, .kind = PROP_AUTUMN, .tint = tint, .radius = 0.35f * sc,
+            };
+        } else if (preset == ED_SCAT_LANTERN && hasLanternMesh) {
+            lan[lanCnt++] = (WbHeroPropInst){
+                .px = si->pos_scale[0], .py = si->pos_scale[1], .pz = si->pos_scale[2], .scale = sc,
+                .yaw = si->yaw_rad, .purity = 0.90f, .pulse = 0.20f, .pivot_y = 0.0f,
+                .kind = WB_PROP_KIND_MONOLITH, .flags = WB_PROP_FLAG_ACTIVE, .seed = 9000u + seed8 + i, .pad0 = 0u,
+            };
+        } else {
+            uint32_t kd = PROP_STONE;
+            switch (preset) {
+                case ED_SCAT_PINE:    kd = PROP_PINE;    break;
+                case ED_SCAT_BIRCH:   kd = PROP_AUTUMN;  break;
+                case ED_SCAT_BOULDER: kd = PROP_BOULDER; break;
+                case ED_SCAT_STONE:   kd = PROP_STONE;   break;
+                case ED_SCAT_TARGET:  kd = PROP_TARGET;  break;
+                default:              kd = PROP_STONE;   break;
+            }
+            buckets[(size_t)kd * (size_t)n + bcnt[kd]++] = (BowProp){
+                .x = si->pos_scale[0], .y = si->pos_scale[1], .z = si->pos_scale[2],
+                .scale = sc, .yaw = si->yaw_rad, .kind = kd, .tint = tint, .radius = 0.5f * sc,
+            };
+        }
+    }
+    id<MTLResource> oldP[PROP_KIND_COUNT] = {nil};
+    uint32_t oldPC = 0u;
+    for (uint32_t kd = 0u; kd < PROP_KIND_COUNT; kd++) {
+        if (r->_edScatterPropBuf[kd]) oldP[oldPC++] = r->_edScatterPropBuf[kd];
+        r->_edScatterPropCount[kd] = bcnt[kd];
+        r->_edScatterPropBuf[kd] = (bcnt[kd] > 0u)
+            ? [r->_dev newBufferWithBytes:&buckets[(size_t)kd * (size_t)n]
+                                   length:sizeof(BowProp) * (size_t)bcnt[kd]
+                                  options:MTLResourceStorageModeShared]
+            : nil;
+    }
+    if (oldPC > 0u) (void)ed_retire_push(&r->_edRetire, r->_edFrameCounter, oldP, oldPC);
+    id<MTLResource> oldX[2] = {nil, nil};
+    uint32_t oldXC = 0u;
+    if (r->_edScatterWfBuf) oldX[oldXC++] = r->_edScatterWfBuf;
+    if (r->_edScatterLanternBuf) oldX[oldXC++] = r->_edScatterLanternBuf;
+    r->_edScatterWfCount = wfCnt;
+    r->_edScatterWfBuf = (wfCnt > 0u)
+        ? [r->_dev newBufferWithBytes:wf length:sizeof(BowProp) * (size_t)wfCnt options:MTLResourceStorageModeShared]
+        : nil;
+    r->_edScatterLanternCount = lanCnt;
+    r->_edScatterLanternBuf = (lanCnt > 0u)
+        ? [r->_dev newBufferWithBytes:lan length:sizeof(WbHeroPropInst) * (size_t)lanCnt options:MTLResourceStorageModeShared]
+        : nil;
+    if (oldXC > 0u) (void)ed_retire_push(&r->_edRetire, r->_edFrameCounter, oldX, oldXC);
+    free(buckets); free(wf); free(lan);
+}
+static void ed_cb_spawn_ruin(void *u, const char *name, float x, float y, float z, float yaw, float scale) {
+    BowRunner *r = ed_runner(u);
+    if (!r || !r->_dev || !name || !name[0] || !isfinite(x) || !isfinite(z)) return;
+    NSString *req = [[NSString stringWithUTF8String:name] lastPathComponent];
+    NSString *reqStem = [req stringByDeletingPathExtension].lowercaseString;
+    if (!reqStem.length) return;
+    int32_t matchK = -1;
+    for (uint32_t k = 0u; k < BOW_RUIN_KIND_COUNT; k++) {
+        NSString *stem = [[kRuinFiles[k] lastPathComponent] stringByDeletingPathExtension].lowercaseString;
+        if ([stem isEqualToString:reqStem]) { matchK = (int32_t)k; break; }
+    }
+    if (matchK < 0) {
+        ed_ui_toast(ED_TOAST_WARN, "Unknown ruin: %s", name);
+        return;
+    }
+    uint32_t k = (uint32_t)matchK;
+    if (r->_ruinSlice[k].indexCount == 0u) {
+        ed_ui_toast(ED_TOAST_WARN, "Ruin mesh not loaded: %s", reqStem.UTF8String);
+        return;
+    }
+    uint32_t cnt = r->_ruinInstCount[k];
+    if (cnt >= BOW_RUIN_MAX_INST) {
+        ed_ui_toast(ED_TOAST_WARN, "Ruin cap (%u) reached for %s", BOW_RUIN_MAX_INST, reqStem.UTF8String);
+        return;
+    }
+    float ty = bow_terrain_height(x, z);
+    float py = (!isfinite(y) || (y == 0.0f && fabsf(ty) > 0.25f) || fabsf(y - ty) < 0.05f)
+        ? (ty - 0.08f) : y;
+    float sc = (isfinite(scale) && scale > 0.05f) ? clampf_bow(scale, 0.05f, 20.0f) : 1.0f;
+    float yw = isfinite(yaw) ? yaw : 0.0f;
+    WbHeroPropInst inst = (cnt > 0u) ? r->_ruinInst[k][0] : (WbHeroPropInst){
+        .purity = 0.50f, .pulse = 0.0f, .pivot_y = 0.0f,
+        .kind = WB_PROP_KIND_MONOLITH, .flags = 0u,
+    };
+    inst.px = x; inst.py = py; inst.pz = z;
+    inst.scale = sc; inst.yaw = yw;
+    inst.seed = 10000u + k * BOW_RUIN_MAX_INST + cnt;
+    inst.pad0 = 0u;
+    r->_ruinInst[k][cnt] = inst;
+    r->_ruinInstCount[k] = cnt + 1u;
+    id<MTLBuffer> nb = [r->_dev newBufferWithBytes:r->_ruinInst[k]
+                                            length:sizeof(WbHeroPropInst) * (size_t)(cnt + 1u)
+                                           options:MTLResourceStorageModeShared];
+    if (nb) {
+        if (r->_ruinInstBuf[k]) {
+            id<MTLResource> oldRes[1] = { r->_ruinInstBuf[k] };
+            (void)ed_retire_push(&r->_edRetire, r->_edFrameCounter, oldRes, 1u);
+        }
+        r->_ruinInstBuf[k] = nb;
+    }
 }
 static void ed_cb_upload_props(void *u, const BowProp *props, uint32_t count) {
     BowRunner *r = ed_runner(u);
@@ -4503,6 +4819,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     _edBridge.upload_scatter = ed_cb_upload_scatter;
     _edBridge.upload_props = ed_cb_upload_props;
     _edBridge.upload_platforms = ed_cb_upload_platforms;
+    _edBridge.spawn_ruin = ed_cb_spawn_ruin;
     _edBridge.sample_depth_cpu = ed_cb_sample_depth_cpu;
     _edBridge.push_horde_delta = ed_cb_push_horde_delta;
     _edBridge.upload_arch_specs = ed_cb_upload_arch_specs;
@@ -4540,6 +4857,22 @@ static bool ed_con_stats(void *u, EdConsole *con) {
         EdBowTuner *bt = ed_ws_lab_get_bow_tuner();
         if (bt) {
             ed_bow_tuner_set_apply_cb(bt, ed_cb_apply_bow_tuning, u);
+            EdBowTuningSet defTuning;
+            memset(&defTuning, 0, sizeof(defTuning));
+            ed_bow_tuning_fill_preset(&defTuning, ED_BOW_PRESET_BALANCED);
+            if (memcmp(&bt->tuning, &defTuning, sizeof(EdBowTuningSet)) != 0) {
+                ed_cb_apply_bow_tuning(&bt->tuning, BOW_ARROW_MASK_ALL, u);
+            }
+        }
+        EdMatStudio *ms = ed_ws_vfx_get_mat_studio();
+        if (ms) {
+            EdMatStudioCallbacks mcb = {
+                .on_rebake = ed_cb_mat_rebake,
+                .on_export_sheet = ed_cb_mat_export_sheet,
+                .on_override_changed = NULL,
+                .user = u,
+            };
+            ed_mat_studio_set_callbacks(ms, mcb);
         }
         EdFeats *ft = ed_core_feats();
         if (ft) {
@@ -4614,6 +4947,73 @@ static bool ed_con_stats(void *u, EdConsole *con) {
                                                     MTLPixelFormatBGRA8Unorm_sRGB,
                                                     MTLPixelFormatDepth32Float) ? YES : NO;
         ed_profiler_set_metal_target(ed_core_profiler(), _dev, _queue);
+    }
+
+    /* Optional CLI --level <path> */
+    if (_levelPath.length > 0u) {
+        NSString *lp = [_levelPath stringByExpandingTildeInPath];
+        BOOL loaded = (doc && ed_ws_world_load_file(&_edBridge, doc, lp.UTF8String)) ? YES : NO;
+        NSString *jsonPath = [[NSFileManager defaultManager] fileExistsAtPath:lp]
+            ? lp
+            : find_asset_file([@"assets/levels" stringByAppendingPathComponent:lp.lastPathComponent]);
+        if (jsonPath.length > 0u) {
+            NSData *jdata = [NSData dataWithContentsOfFile:jsonPath];
+            id jobj = jdata ? [NSJSONSerialization JSONObjectWithData:jdata options:0 error:nil] : nil;
+            if ([jobj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *jroot = (NSDictionary *)jobj;
+                if (!loaded && [jroot[@"platforms"] isKindOfClass:[NSArray class]]) {
+                    NSArray *pa = (NSArray *)jroot[@"platforms"];
+                    BowPlatform tmp[BOW_MAX_PLATFORMS];
+                    uint32_t pn = 0u;
+                    for (id it in pa) {
+                        if (![it isKindOfClass:[NSDictionary class]] || pn >= BOW_MAX_PLATFORMS) continue;
+                        NSDictionary *pd = (NSDictionary *)it;
+                        tmp[pn++] = (BowPlatform){
+                            .cx = [pd[@"cx"] floatValue], .top_y = [pd[@"top_y"] floatValue],
+                            .cz = [pd[@"cz"] floatValue], .base_y = [pd[@"base_y"] floatValue],
+                            .hx = [pd[@"hx"] floatValue], .hz = [pd[@"hz"] floatValue],
+                            .deck_thick = [pd[@"deck_thick"] floatValue],
+                            .kind = [pd[@"kind"] unsignedIntValue],
+                            .launch_vy = [pd[@"launch_vy"] floatValue],
+                            .nudge_x = [pd[@"nudge_x"] floatValue],
+                            .nudge_z = [pd[@"nudge_z"] floatValue],
+                            .flags = [pd[@"flags"] unsignedIntValue],
+                        };
+                    }
+                    ed_cb_upload_platforms(u, tmp, pn);
+                    if (doc) {
+                        doc->platform_count = pn;
+                        if (pn > 0u) memcpy(doc->platforms, tmp, sizeof(BowPlatform) * (size_t)pn);
+                    }
+                    loaded = YES;
+                }
+                if (_world && _cfg.mood_override < 0 && [jroot[@"mood"] isKindOfClass:[NSNumber class]]) {
+                    int32_t mi = [(NSNumber *)jroot[@"mood"] intValue];
+                    if (mi >= 0 && mi <= 4) (void)bow_v6_set_mood_override(_world, mi);
+                }
+                if ([jroot[@"spawn"] isKindOfClass:[NSDictionary class]]) {
+                    NSDictionary *sp = (NSDictionary *)jroot[@"spawn"];
+                    if ([sp[@"x"] isKindOfClass:[NSNumber class]]) _valley.spawn_x = [sp[@"x"] floatValue];
+                    if ([sp[@"y"] isKindOfClass:[NSNumber class]]) _valley.spawn_y = [sp[@"y"] floatValue];
+                    if ([sp[@"z"] isKindOfClass:[NSNumber class]]) _valley.spawn_z = [sp[@"z"] floatValue];
+                    if ([sp[@"yaw_deg"] isKindOfClass:[NSNumber class]])
+                        _valley.spawn_yaw = [sp[@"yaw_deg"] floatValue] * (BOW_PI / 180.0f);
+                    if ([sp[@"pitch_deg"] isKindOfClass:[NSNumber class]])
+                        _valley.spawn_pitch = [sp[@"pitch_deg"] floatValue] * (BOW_PI / 180.0f);
+                    if (_world && !_cfg.has_cam && !_cfg.has_cam3 &&
+                        _cfg.demo_shrine < 0 && _cfg.demo_clash == 0u && _cfg.demo_finale == 0u) {
+                        [self resetPoseToSpawn];
+                    }
+                }
+            }
+        }
+        if (_world && _cfg.mood_override >= 0) {
+            (void)bow_v6_set_mood_override(_world, _cfg.mood_override);
+        }
+        _edBridge.tmap_platform_count = _platCount;
+        if (!loaded) {
+            fprintf(stderr, "bow: --level failed to load %s\n", _levelPath.UTF8String);
+        }
     }
 
     /* Optional CLI --replay / --record-keys */
@@ -4919,6 +5319,17 @@ static bool ed_con_stats(void *u, EdConsole *con) {
         stepIn.buttons |= BTN_RESET;
         _pendingReset = NO;
     }
+    BOOL injectedMagnet = NO;
+    if (_pendingMagnetSync && _hasLiveSet && _hasSeenMagnet) {
+        BOOL wantMag = _liveSet.weakpoint_magnetism ? YES : NO;
+        if (wantMag == _prevMagnetOn) {
+            _pendingMagnetSync = NO;
+        } else if (!is_menu_mode(_curMode) && !_sentMagnetEdge && (stepIn.buttons & BTN_MAGNET) == 0u) {
+            stepIn.buttons |= BTN_MAGNET;
+            injectedMagnet = YES;
+        }
+    }
+    _sentMagnetEdge = injectedMagnet;
     if ((stepIn.buttons & BTN_WIND_GUIDE) != 0u) {
         _windPulseAge = 0.0f;
         _windPulseSeed++;
@@ -4942,6 +5353,20 @@ static bool ed_con_stats(void *u, EdConsole *con) {
                       vfxBatch,
                       hordeBatch);
 
+    {
+        BOOL curMag = (frame->magnet_on != 0u) ? YES : NO;
+        if (_pendingMagnetSync && _hasLiveSet && curMag == (_liveSet.weakpoint_magnetism ? YES : NO)) {
+            _pendingMagnetSync = NO;
+        } else if (!_pendingMagnetSync && _hasSeenMagnet && curMag != _prevMagnetOn && _edReady) {
+            EdSettingsState *sst = ed_core_settings();
+            if (sst) {
+                sst->cur.weakpoint_magnetism = (curMag ? true : false);
+                _liveSet.weakpoint_magnetism = sst->cur.weakpoint_magnetism;
+            }
+        }
+        _prevMagnetOn = curMag;
+        _hasSeenMagnet = YES;
+    }
     if (photoActive && photoScale <= 0.0f) {
         frame->sim_dt = 0.0f;
         if (hordeBatch) hordeBatch->header.flags |= HORDE_BATCH_PAUSE_SIM;
@@ -5059,6 +5484,24 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     BOOL edStudio = edInEdit && _pLabSky && _pLabDisc &&
                     ((edWs == ED_WS_PLAYGROUND && _edLabActive && _edLabStudio) || (edWs == ED_WS_ANIMATE));
     _slotEdStudio[slot] = edStudio;
+    if (vfxBatch && _edReady && vfxBatch->header.light_count < VFX_MAX_LIGHTS) {
+        const EdLightRig *rig = ed_ws_world_get_light_rig();
+        if (rig) {
+            uint32_t room = VFX_MAX_LIGHTS - vfxBatch->header.light_count;
+            if (edStudio && rig->studio.enabled) {
+                const float targetWs[4] = { 0.0f, 1.2f, 0.0f, 1.0f };
+                uint32_t added = ed_light_rig_eval_studio_proxy(
+                    rig, targetWs, 0.0f,
+                    &vfxBatch->lights[vfxBatch->header.light_count], room);
+                vfxBatch->header.light_count += MIN(added, room);
+            } else if (rig->enabled && rig->count > 0u) {
+                uint32_t added = ed_light_rig_eval(
+                    rig, frame->time,
+                    &vfxBatch->lights[vfxBatch->header.light_count], room);
+                vfxBatch->header.light_count += MIN(added, room);
+            }
+        }
+    }
     if (edInEdit && !edJumpIn) {
         EdCam *ec = ed_core_get_cam();
         if (ec) {
@@ -5593,11 +6036,27 @@ static bool ed_con_stats(void *u, EdConsole *con) {
             WorldMeshSliceV5 sl = _ruinSlice[k];
             uint32_t cnt = _ruinInstCount[k];
             if (sl.indexCount == 0u || cnt == 0u) continue;
-            [enc setVertexBytes:_ruinInst[k] length:sizeof(WbHeroPropInst) * cnt atIndex:2];
+            if (_ruinInstBuf[k]) {
+                [enc setVertexBuffer:_ruinInstBuf[k] offset:0 atIndex:2];
+            } else if (sizeof(WbHeroPropInst) * (size_t)cnt <= 4096u) {
+                [enc setVertexBytes:_ruinInst[k] length:sizeof(WbHeroPropInst) * cnt atIndex:2];
+            } else {
+                continue;
+            }
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:sl.indexCount
                              indexType:MTLIndexTypeUInt32 indexBuffer:_ruinIB
                      indexBufferOffset:(NSUInteger)sl.indexOffset * sizeof(uint32_t)
                          instanceCount:cnt baseVertex:(NSInteger)sl.baseVertex baseInstance:0];
+        }
+        if (_edScatterLanternBuf && _edScatterLanternCount > 0u) {
+            WorldMeshSliceV5 slL = _ruinSlice[RUIN_STONE_LANTERN];
+            if (slL.indexCount > 0u) {
+                [enc setVertexBuffer:_edScatterLanternBuf offset:0 atIndex:2];
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:slL.indexCount
+                                 indexType:MTLIndexTypeUInt32 indexBuffer:_ruinIB
+                         indexBufferOffset:(NSUInteger)slL.indexOffset * sizeof(uint32_t)
+                             instanceCount:_edScatterLanternCount baseVertex:(NSInteger)slL.baseVertex baseInstance:0];
+            }
         }
     }
 }
@@ -5815,6 +6274,9 @@ static bool ed_con_stats(void *u, EdConsole *con) {
             [enc setVertexBuffer:_worldMesh.vb offset:0 atIndex:1];
             for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
                 draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.opaque[kd], _propInst[kd], _propInstCount[kd]);
+                if (_edScatterPropCount[kd] > 0u) {
+                    draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.opaque[kd], _edScatterPropBuf[kd], _edScatterPropCount[kd]);
+                }
             }
 
             // Alpha-cutout v5 foliage card shadows (double-sided).
@@ -5825,6 +6287,9 @@ static bool ed_con_stats(void *u, EdConsole *con) {
             [enc setFragmentSamplerState:_pbr.clampSampler atIndex:3];
             for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
                 draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.foliage[kd], _propInst[kd], _propInstCount[kd]);
+                if (_edScatterPropCount[kd] > 0u) {
+                    draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.foliage[kd], _edScatterPropBuf[kd], _edScatterPropCount[kd]);
+                }
             }
             [self encodeHeroProps:enc slot:slot shadow:YES];
             [enc setVertexBuffer:_frameRing offset:foff atIndex:0];
@@ -5941,6 +6406,9 @@ static bool ed_con_stats(void *u, EdConsole *con) {
         [enc setVertexBuffer:_worldMesh.vb offset:0 atIndex:1];
         for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
             draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.opaque[kd], _propInst[kd], _propInstCount[kd]);
+            if (_edScatterPropCount[kd] > 0u) {
+                draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.opaque[kd], _edScatterPropBuf[kd], _edScatterPropCount[kd]);
+            }
         }
 
         // v6 sculpted hero props (shrines, monoliths, pylons) & environmental ruins.
@@ -5982,9 +6450,15 @@ static bool ed_con_stats(void *u, EdConsole *con) {
         [enc setVertexBuffer:_worldMesh.vb offset:0 atIndex:1];
         for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
             draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.foliage[kd], _propInst[kd], _propInstCount[kd]);
+            if (_edScatterPropCount[kd] > 0u) {
+                draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.foliage[kd], _edScatterPropBuf[kd], _edScatterPropCount[kd]);
+            }
         }
         draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.wildflower,
                        _scatterInst[WV5_SCATTER_WILDFLOWER], _scatterCount[WV5_SCATTER_WILDFLOWER]);
+        if (_edScatterWfCount > 0u) {
+            draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.wildflower, _edScatterWfBuf, _edScatterWfCount);
+        }
         draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.reed,
                        _scatterInst[WV5_SCATTER_REED], _scatterCount[WV5_SCATTER_REED]);
 
@@ -6332,13 +6806,21 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     if (_quit) return;
     const double cpuT0 = CACurrentMediaTime();
     CGFloat scale = _window.backingScaleFactor > 0.0 ? _window.backingScaleFactor : 1.0;
-    float dpr = (float)scale;
-    float wPt = (float)MAX(1.0, _view.bounds.size.width);
-    float hPt = (float)MAX(1.0, _view.bounds.size.height);
+    float uiScale = _hasLiveSet ? clampf_bow(_liveSet.ui_scale, 0.85f, 1.25f) : 1.0f;
+    float dpr = (float)scale * uiScale;
+    float wPt = (float)MAX(1.0, _view.bounds.size.width) / uiScale;
+    float hPt = (float)MAX(1.0, _view.bounds.size.height) / uiScale;
     uint32_t dw = (uint32_t)MAX(1.0, round(_view.bounds.size.width * scale));
     uint32_t dh = (uint32_t)MAX(1.0, round(_view.bounds.size.height * scale));
     BOOL dprChanged = fabsf(dpr - _edLastDpr) > 0.01f;
-    if (dw != _drawW || dh != _drawH || dprChanged) {
+    BOOL resChanged = NO;
+    if (_pendingResResize) {
+        uint32_t wantRW = _renderW, wantRH = _renderH;
+        [self computeRenderSizeForDrawW:dw h:dh outW:&wantRW outH:&wantRH];
+        resChanged = (wantRW != _renderW || wantRH != _renderH);
+        _pendingResResize = NO;
+    }
+    if (dw != _drawW || dh != _drawH || dprChanged || resChanged) {
         // Drain in-flight work before resizing shared VFX/horde targets or rebuilding SDF atlas.
         for (int i = 0; i < 3; i++) dispatch_semaphore_wait(_sem, DISPATCH_TIME_FOREVER);
         for (int i = 0; i < 3; i++) dispatch_semaphore_signal(_sem);
@@ -6377,6 +6859,11 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     if (_edReady) {
         EdInput edIn;
         [_view consumeEdInput:&edIn];
+        if (uiScale != 1.0f) {
+            float invS = 1.0f / uiScale;
+            edIn.mx *= invS; edIn.my *= invS;
+            edIn.dx *= invS; edIn.dy *= invS;
+        }
         _edBridge.world_handle = _world;
         _edBridge.frame_idx = _edFrameCounter++;
         _edBridge.frame = &_edLastFrame;
@@ -6436,6 +6923,10 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     if ([_view consumeToggleMute]) {
         _muted = !_muted;
         if (_audio) audio_mac_set_muted(_audio, _muted ? true : false);
+        if (_edReady) {
+            EdSettingsState *sst = ed_core_settings();
+            if (sst) { sst->cur.audio_muted = (_muted ? true : false); _liveSet.audio_muted = sst->cur.audio_muted; }
+        }
     }
     if ([_view consumeWindPulse]) {
         _windPulseAge = 0.0f;
@@ -6813,6 +7304,10 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     if (_hudReady) { bow_hud_release(&_hud); _hudReady = NO; }
     hero_props_release(&_heroProps);
     _heroWbVB = nil; _ruinVB = nil; _ruinIB = nil;
+    for (uint32_t k = 0u; k < BOW_RUIN_KIND_COUNT; k++) _ruinInstBuf[k] = nil;
+    for (uint32_t kd = 0u; kd < PROP_KIND_COUNT; kd++) { _edScatterPropBuf[kd] = nil; _edScatterPropCount[kd] = 0u; }
+    _edScatterWfBuf = nil; _edScatterWfCount = 0u;
+    _edScatterLanternBuf = nil; _edScatterLanternCount = 0u;
     platform_mesh_release(&_platMesh);
     world_meshes_v5_release(&_worldMesh);
     pbr_textures_release(&_pbr);

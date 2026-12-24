@@ -659,10 +659,16 @@ static float bt_dict_f32(NSDictionary *d, NSString *key, float fallback) {
     return fallback;
 }
 
+extern void ed_core_resolve_write_path(const char *rel_or_dev, char *out, size_t cap);
+extern void ed_core_resolve_read_path(const char *rel_or_dev, char *out, size_t cap);
+
 bool ed_bow_tuner_save(EdBowTuner *t, const char *path) {
     if (!t) return false;
-    const char *dst = (path && path[0] != '\0') ? path : t->file_path;
-    if (!dst || dst[0] == '\0') dst = ED_BOW_DEFAULT_PATH;
+    const char *raw_dst = (path && path[0] != '\0') ? path : t->file_path;
+    if (!raw_dst || raw_dst[0] == '\0') raw_dst = ED_BOW_DEFAULT_PATH;
+    char dst_buf[1024];
+    ed_core_resolve_write_path(raw_dst, dst_buf, sizeof(dst_buf));
+    const char *dst = dst_buf;
 
     @autoreleasepool {
         NSString *nsPath = [NSString stringWithUTF8String:dst];
@@ -749,8 +755,11 @@ bool ed_bow_tuner_save(EdBowTuner *t, const char *path) {
 
 bool ed_bow_tuner_load(EdBowTuner *t, const char *path) {
     if (!t) return false;
-    const char *src = (path && path[0] != '\0') ? path : t->file_path;
-    if (!src || src[0] == '\0') src = ED_BOW_DEFAULT_PATH;
+    const char *raw_src = (path && path[0] != '\0') ? path : t->file_path;
+    if (!raw_src || raw_src[0] == '\0') raw_src = ED_BOW_DEFAULT_PATH;
+    char src_buf[1024];
+    ed_core_resolve_read_path(raw_src, src_buf, sizeof(src_buf));
+    const char *src = src_buf;
 
     @autoreleasepool {
         NSString *nsPath = [NSString stringWithUTF8String:src];
@@ -1257,11 +1266,6 @@ EdBowTunerAction ed_bow_tuner_draw_contents(EdBowTuner *t) {
     /* Ballistics & Feel sliders */
     bool changed = false;
     if (ed_ui_section("Ballistics & Draw", true)) {
-        if (ed_ui_slider_f32("Min Speed", &a->min_speed_mps, 5.0f, 160.0f, "%.1f m/s",
-                             def->min_speed_mps) & ED_EDIT_CHANGED) {
-            if (a->max_speed_mps < a->min_speed_mps) a->max_speed_mps = a->min_speed_mps;
-            changed = true;
-        }
         if (ed_ui_slider_f32("Max Speed", &a->max_speed_mps, 15.0f, 240.0f, "%.1f m/s",
                              def->max_speed_mps) & ED_EDIT_CHANGED) {
             if (a->min_speed_mps > a->max_speed_mps) a->min_speed_mps = a->max_speed_mps;
@@ -1271,6 +1275,14 @@ EdBowTunerAction ed_bow_tuner_draw_contents(EdBowTuner *t) {
                              def->gravity_scale) & ED_EDIT_CHANGED) changed = true;
         if (ed_ui_slider_f32("Draw Time", &a->draw_time_s, 0.10f, 2.50f, "%.2f s",
                              def->draw_time_s) & ED_EDIT_CHANGED) changed = true;
+    }
+
+    if (ed_ui_section("Arc & Sweet Spot (preview)", true)) {
+        if (ed_ui_slider_f32("Min Speed", &a->min_speed_mps, 5.0f, 160.0f, "%.1f m/s",
+                             def->min_speed_mps) & ED_EDIT_CHANGED) {
+            if (a->max_speed_mps < a->min_speed_mps) a->max_speed_mps = a->min_speed_mps;
+            changed = true;
+        }
         if (ed_ui_slider_f32("Sweet Start", &a->perfect_start, 0.65f, 1.00f, "%.2f",
                              def->perfect_start) & ED_EDIT_CHANGED) changed = true;
         if (ed_ui_slider_f32("Sweet Window", &a->perfect_window_s, 0.03f, 0.60f, "%.2f s",
@@ -1292,6 +1304,7 @@ EdBowTunerAction ed_bow_tuner_draw_contents(EdBowTuner *t) {
                              def->cooldown_s) & ED_EDIT_CHANGED) changed = true;
         if (ed_ui_slider_f32("Knockback", &a->knockback, 0.0f, 60.0f, "%.1f",
                              def->knockback) & ED_EDIT_CHANGED) changed = true;
+        ed_ui_label("Weakpoint & Knockback (preview)", ED_FONT_UI_SM, ED_COL_TEXT_MUTED);
 
         float crit = a->base_damage * a->weakpoint_mult;
         float pcrit = crit * a->perfect_dmg_mult;
@@ -1301,7 +1314,7 @@ EdBowTunerAction ed_bow_tuner_draw_contents(EdBowTuner *t) {
                         (double)crit, (double)pcrit, (double)(a->base_damage / cycle));
     }
 
-    if (ed_ui_section("Draw-Tension Curve", true)) {
+    if (ed_ui_section("Draw-Tension Curve (preview)", true)) {
         ed_ui_row_begin(3, NULL);
         for (uint32_t c = 0u; c < ED_BOW_CURVE_COUNT; ++c) {
             if (ed_ui_chip(k_curve_names[c], a->curve == (EdBowTensionCurve)c)) {

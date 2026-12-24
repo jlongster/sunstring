@@ -67,6 +67,7 @@ pub struct BowConfig {
     pub shot_out: std.ffi.Ptr<u8>,
     pub replay_path: std.ffi.Ptr<u8>,
     pub record_keys_path: std.ffi.Ptr<u8>,
+    pub level_path: std.ffi.Ptr<u8>,
 }
 
 pub extern service BowHost {
@@ -136,6 +137,7 @@ struct CliOptions {
     shot_out: Option<str>,
     replay_path: Option<str>,
     record_keys_path: Option<str>,
+    level_path: Option<str>,
 }
 
 struct ShotSize {
@@ -145,7 +147,7 @@ struct ShotSize {
 }
 
 fn usage() -> str {
-    "usage: bow_mac [--story | --sandbox | --no-title] [--editor | --anim-editor | --playground]\n               [--editor-shot <target>] [--shot-size <WxH@dpr>] [--shot-out <path_or_dir>] [--force-render-cap]\n               [--replay <path.keys>] [--record-keys <path.keys>]\n               [--shot <path>] [--bench] [--bench-horde <csv>]\n               [--record <out.mp4>] [--record-fps <30|60>] [--script <path.json>] [--frames <n>]\n               [--width <n>] [--height <n>] [--native-res] [--hide-hud] [--hide-bow]\n               [--horde <N|1k|5k|20k|50k|100k>] [--allies <N|Nk>] [--no-horde] [--no-vfx] [--vfx-showcase]\n               [--mood <0..4>] [--arrow <1..6>] [--trailer-intensity <0..1>]\n               [--no-audio] [--dump-wav <path>]\n               [--cam <x> <z> <yaw_deg> <pitch_deg>] [--cam3 <x> <y> <z> <yaw_deg> <pitch_deg>]\n               [--god] [--draw <0..1>]\n               [--demo-title] [--demo-clash] [--demo-shrine <0..3>] [--demo-finale <1|2|3|4>]\n               [--demo-shoot] [--demo-orrery] [--demo-blast]\n               [--debug-view <0..10>] [--no-gtao] [--no-vol] [--no-hot-reload] [--dump-pbr <path>]\n               [--seed <n>] [--shader <path>] [--creatures <path>]\n"
+    "usage: bow_mac [--story | --sandbox | --no-title] [--editor | --anim-editor | --playground]\n               [--editor-shot <target>] [--shot-size <WxH@dpr>] [--shot-out <path_or_dir>] [--force-render-cap]\n               [--replay <path.keys>] [--record-keys <path.keys>]\n               [--shot <path>] [--bench] [--bench-horde <csv>]\n               [--record <out.mp4>] [--record-fps <30|60>] [--script <path.json>] [--frames <n>]\n               [--width <n>] [--height <n>] [--native-res] [--hide-hud] [--hide-bow]\n               [--horde <N|1k|5k|20k|50k|100k>] [--allies <N|Nk>] [--no-horde] [--no-vfx] [--vfx-showcase]\n               [--mood <0..4>] [--arrow <1..6>] [--trailer-intensity <0..1>]\n               [--no-audio] [--dump-wav <path>]\n               [--cam <x> <z> <yaw_deg> <pitch_deg>] [--cam3 <x> <y> <z> <yaw_deg> <pitch_deg>]\n               [--god] [--draw <0..1>]\n               [--demo-title] [--demo-clash] [--demo-shrine <0..3>] [--demo-finale <1|2|3|4>]\n               [--demo-shoot] [--demo-orrery] [--demo-blast]\n               [--debug-view <0..10>] [--no-gtao] [--no-vol] [--no-hot-reload] [--dump-pbr <path>]\n               [--seed <n>] [--shader <path>] [--creatures <path>] [--level <path>]\n"
 }
 
 fn parse_shot_size(s: str) -> Option<ShotSize> {
@@ -311,6 +313,7 @@ fn parse_args(args: Vec<str>) -> Option<CliOptions> {
         shot_w_pt: 0u32, shot_h_pt: 0u32, shot_dpr: 0.0f32, demo_mode: 0u32,
         editor_shot: Option.None, shot_out: Option.None,
         replay_path: Option.None, record_keys_path: Option.None,
+        level_path: Option.None,
     }
     let has_horde: bool = false
     let i: u64 = 0u64
@@ -564,6 +567,12 @@ fn parse_args(args: Vec<str>) -> Option<CliOptions> {
             if i + 1u64 >= args.len() { return Option.None }
             o.record_keys_path = Option.Some(args[i + 1u64].clone())
             i += 2u64
+        } else if a == "--level" {
+            if i + 1u64 >= args.len() { return Option.None }
+            let lp: str = args[i + 1u64]
+            if lp.len == 0u64 { return Option.None }
+            o.level_path = Option.Some(lp.clone())
+            i += 2u64
         } else {
             return Option.None
         }
@@ -651,6 +660,10 @@ pub fn main() -> u8 {
                         Option.None => std.ffi.Ptr.null<u8>(),
                         Option.Some(p) => make_cstr_ptr(p),
                     }
+                    let level_ptr: std.ffi.Ptr<u8> = match o.level_path {
+                        Option.None => std.ffi.Ptr.null<u8>(),
+                        Option.Some(p) => make_cstr_ptr(p),
+                    }
                     let cfg: BowConfig = BowConfig {
                         width: o.width, height: o.height, seed: o.seed, frames: o.frames,
                         headless: o.headless, bench: o.bench, has_cam: o.has_cam, demo_shoot: o.demo_shoot,
@@ -691,6 +704,7 @@ pub fn main() -> u8 {
                         shot_out: shot_out_ptr,
                         replay_path: replay_ptr,
                         record_keys_path: record_keys_ptr,
+                        level_path: level_ptr,
                     }
                     let rc: i32 = BowHost.bow_mac_run(cfg)
                     if rc == 0i32 { 0u8 } else { 1u8 }

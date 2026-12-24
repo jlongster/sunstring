@@ -881,11 +881,17 @@ static void atm_ns_to_mood(NSDictionary *d, BowMood *m) {
     atm_ns_to_f4(d[@"foliage_tint_swirl"], m->foliage_tint_swirl);
 }
 
+extern void ed_core_resolve_write_path(const char *rel_or_dev, char *out, size_t cap);
+extern void ed_core_resolve_read_path(const char *rel_or_dev, char *out, size_t cap);
+
 bool ed_atmos_save(EdAtmosState *st, const char *path_or_null) {
     if (!st) return false;
-    const char *dst = (path_or_null && path_or_null[0])
-                          ? path_or_null
-                          : (st->json_path[0] ? st->json_path : ED_ATMOS_DEFAULT_PATH);
+    const char *raw_dst = (path_or_null && path_or_null[0])
+                              ? path_or_null
+                              : (st->json_path[0] ? st->json_path : ED_ATMOS_DEFAULT_PATH);
+    char dst_buf[1024];
+    ed_core_resolve_write_path(raw_dst, dst_buf, sizeof(dst_buf));
+    const char *dst = dst_buf;
     @autoreleasepool {
         NSMutableArray *moods = [NSMutableArray arrayWithCapacity:ED_ATMOS_PRESET_COUNT];
         for (uint32_t i = 0u; i < ED_ATMOS_PRESET_COUNT; ++i) {
@@ -997,9 +1003,12 @@ bool ed_atmos_save(EdAtmosState *st, const char *path_or_null) {
 
 bool ed_atmos_load(EdAtmosState *st, const char *path_or_null) {
     if (!st) return false;
-    const char *src = (path_or_null && path_or_null[0])
-                          ? path_or_null
-                          : (st->json_path[0] ? st->json_path : ED_ATMOS_DEFAULT_PATH);
+    const char *raw_src = (path_or_null && path_or_null[0])
+                              ? path_or_null
+                              : (st->json_path[0] ? st->json_path : ED_ATMOS_DEFAULT_PATH);
+    char src_buf[1024];
+    ed_core_resolve_read_path(raw_src, src_buf, sizeof(src_buf));
+    const char *src = src_buf;
     @autoreleasepool {
         NSString *nsPath = [NSString stringWithUTF8String:src];
         if (!nsPath) return false;

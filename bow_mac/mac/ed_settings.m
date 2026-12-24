@@ -76,9 +76,9 @@ static const BindMeta k_bind_meta[ED_BIND_COUNT] = {
     [ED_BIND_JUMP]       = { "jump",       "Jump / Ascend",       ED_KEY_SPACE, 0 },
     [ED_BIND_DASH]       = { "dash",       "Gale-Dash",           ED_KEY_Q,     0 },
     [ED_BIND_WIND_GUIDE] = { "wind_guide", "Guiding Wind",        ED_KEY_Z,     0 },
-    [ED_BIND_PAUSE]      = { "pause",      "Pause",               ED_KEY_P,     0 },
-    [ED_BIND_MAP]        = { "map",        "Tactical Map",        ED_KEY_TAB,   0 },
-    [ED_BIND_MAGNET]     = { "magnet",     "Weakpoint Magnetism", ED_KEY_M,     0 },
+    [ED_BIND_PAUSE]      = { "pause",      "Pause",                    ED_KEY_ESC, 0 },
+    [ED_BIND_MAP]        = { "map",        "Tactical Map",             ED_KEY_M,   0 },
+    [ED_BIND_MAGNET]     = { "magnet",     "Weakpoint Magnetism (⇧M)", ED_KEY_M,   0 },
     [ED_BIND_VFX_TOGGLE] = { "vfx_toggle", "Toggle VFX",          ED_KEY_V,     0 },
     [ED_BIND_GOD_MODE]   = { "god_mode",   "God Mode Free-Fly",   ED_KEY_G,     0 },
     [ED_BIND_ARMY_CLASH] = { "army_clash", "Dawn vs Rift Clash",  ED_KEY_K,     0 },
@@ -493,6 +493,35 @@ static void st_ensure_keybinds(const EdSettingsState *st, bool load_now) {
     } else {
         g_kb.auto_persist = ap;
     }
+}
+
+const struct EdKeybindsState *ed_settings_get_keybinds(void) {
+    if (!g_kb_inited) {
+        st_ensure_keybinds(NULL, false);
+    }
+    return &g_kb;
+}
+
+bool ed_settings_is_rebinding(const EdSettingsState *st) {
+    return (st && st->rebinding_idx >= 0) ||
+           (g_kb_inited && ed_keybinds_is_rebinding(&g_kb));
+}
+
+bool ed_settings_flush_dirty(EdSettingsState *st) {
+    if (!st) return false;
+    bool saved = false;
+    st->rebinding_idx = -1;
+    if (g_kb_inited) {
+        ed_keybinds_cancel_rebind(&g_kb);
+        g_kb.auto_persist = st->auto_persist;
+        if (st->auto_persist && g_kb.dirty && ed_keybinds_save(&g_kb, NULL)) {
+            saved = true;
+        }
+    }
+    if (st->auto_persist && st->dirty && ed_settings_save(st, NULL)) {
+        saved = true;
+    }
+    return saved;
 }
 
 void ed_settings_state_init(EdSettingsState *st, const char *path_or_null, bool load_now) {
@@ -1204,15 +1233,7 @@ uint32_t ed_settings_draw_modal(EdSettingsState *st, bool *open,
     *open = modal_open;
 
     if (was_open && !(*open)) {
-        st->rebinding_idx = -1;
-        if (g_kb_inited) {
-            ed_keybinds_cancel_rebind(&g_kb);
-            g_kb.auto_persist = st->auto_persist;
-            if (st->auto_persist && g_kb.dirty && ed_keybinds_save(&g_kb, NULL)) {
-                act |= ED_SET_ACT_SAVED;
-            }
-        }
-        if (st->auto_persist && st->dirty && ed_settings_save(st, NULL)) {
+        if (ed_settings_flush_dirty(st)) {
             act |= ED_SET_ACT_SAVED;
         }
         act |= ED_SET_ACT_CLOSED;

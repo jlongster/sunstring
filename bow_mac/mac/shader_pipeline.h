@@ -151,6 +151,9 @@ void        sp_flush_archives(ShaderPipeline *sp, bool sync);
  */
 uint32_t    sp_poll_reload(ShaderPipeline *sp, double now_s);
 
+/* Enables/disables live file-mtime hot-reload polling (no-op if tools/shader_build.py is absent). */
+void        sp_set_hot_reload(ShaderPipeline *sp, bool enabled);
+
 /* Forces an immediate background reload of `lib_or_null` (or all loaded libs if NULL). */
 void        sp_trigger_reload(ShaderPipeline *sp, const char *lib_or_null);
 

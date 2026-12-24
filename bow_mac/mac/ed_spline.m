@@ -1129,8 +1129,14 @@ static bool sp_json_bool(NSDictionary *d, NSString *key, bool def) {
     return [(NSNumber *)v boolValue] ? true : false;
 }
 
+extern void ed_core_resolve_write_path(const char *rel_or_dev, char *out, size_t cap);
+extern void ed_core_resolve_read_path(const char *rel_or_dev, char *out, size_t cap);
+
 bool ed_spline_save_json(const EdSplineTool *tool, const char *path) {
     if (!tool || !path || path[0] == '\0') return false;
+    char resolved[1024];
+    ed_core_resolve_write_path(path, resolved, sizeof(resolved));
+    path = resolved;
     @autoreleasepool {
         NSMutableArray *arr = [NSMutableArray arrayWithCapacity:tool->count];
         for (uint32_t i = 0u; i < tool->count && i < ED_SPLINE_MAX_SPLINES; ++i) {
@@ -1198,6 +1204,9 @@ bool ed_spline_save_json(const EdSplineTool *tool, const char *path) {
 
 bool ed_spline_load_json(EdSplineTool *tool, const char *path) {
     if (!tool || !path || path[0] == '\0') return false;
+    char resolved[1024];
+    ed_core_resolve_read_path(path, resolved, sizeof(resolved));
+    path = resolved;
     @autoreleasepool {
         NSString *nsPath = [NSString stringWithUTF8String:path];
         if (!nsPath) return false;

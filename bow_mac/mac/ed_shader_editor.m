@@ -867,6 +867,9 @@ static bool sed_write_all(int fd, const char *buf, size_t len) {
     return true;
 }
 
+extern bool ed_core_in_app_bundle(void);
+extern void ed_core_resolve_write_path(const char *rel_or_dev, char *out, size_t cap);
+
 static bool sed_doc_save_atomic(EdShaderEditor *ed, EdShaderDoc *d) {
     if (!ed || !d || !d->loaded) return false;
 
@@ -892,13 +895,25 @@ static bool sed_doc_save_atomic(EdShaderEditor *ed, EdShaderDoc *d) {
         }
     }
 
+    bool in_app = ed_core_in_app_bundle();
+    char dst_path[1024];
+    if (in_app) {
+        char rel_buf[ED_SED_PATH_MAX + 16];
+        const char *rel = d->rel_path[0] ? d->rel_path : "user.metal";
+        snprintf(rel_buf, sizeof(rel_buf), "shaders/%s", rel);
+        ed_core_resolve_write_path(rel_buf, dst_path, sizeof(dst_path));
+    } else {
+        snprintf(dst_path, sizeof(dst_path), "%s", d->abs_path);
+    }
+
     mode_t mode = 0644;
     struct stat st;
-    if (stat(d->abs_path, &st) == 0) mode = st.st_mode & 0777;
+    if (stat(dst_path, &st) == 0) mode = st.st_mode & 0777;
+    else if (stat(d->abs_path, &st) == 0) mode = (st.st_mode & 0777) | 0600;
 
-    char tmp_path[ED_SED_PATH_MAX + 64];
+    char tmp_path[1024 + 64];
     int nfmt = snprintf(tmp_path, sizeof(tmp_path), "%s.sedtmp.%d.%u",
-                        d->abs_path, (int)getpid(), ++ed->save_seq);
+                        dst_path, (int)getpid(), ++ed->save_seq);
     if (nfmt <= 0 || (size_t)nfmt >= sizeof(tmp_path)) {
         free(out);
         return false;
@@ -918,7 +933,7 @@ static bool sed_doc_save_atomic(EdShaderEditor *ed, EdShaderDoc *d) {
     }
     if (close(fd) != 0) ok = false;
 
-    if (ok && rename(tmp_path, d->abs_path) != 0) ok = false;
+    if (ok && rename(tmp_path, dst_path) != 0) ok = false;
     if (!ok) {
         (void)unlink(tmp_path);
         return false;
@@ -926,8 +941,13 @@ static bool sed_doc_save_atomic(EdShaderEditor *ed, EdShaderDoc *d) {
 
     d->saved_rev = d->rev;
     d->disk_lines = d->line_count;
+    if (in_app) {
+        ed_ui_toast(ED_TOAST_INFO,
+                    "Saved shader copy to ~/Library/Application Support/bow/shaders/%s",
+                    d->rel_path[0] ? d->rel_path : "user.metal");
+    }
     if (ed->on_save) {
-        ed->on_save(ed->on_save_user, d->abs_path, d->rel_path);
+        ed->on_save(ed->on_save_user, dst_path, d->rel_path);
     }
     return true;
 }

@@ -620,11 +620,16 @@ static void st_on_wave_spawn(const EdWavePreset *preset, uint32_t preset_idx, vo
     }
 }
 
+extern void ed_sfx_lab_set_volume(float vol);
+
 static void st_ensure_wave_designer(EdHostBridge *host) {
     if (g_wave_designer_inited) return;
-    char wp[ST_PATH_CAP];
-    st_make_asset_path(host, "levels/waves.json", wp, sizeof(wp));
-    ed_wave_designer_init(&g_wave_designer, wp);
+    char raw_wp[ST_PATH_CAP], read_wp[1024], write_wp[1024];
+    st_make_asset_path(host, "levels/waves.json", raw_wp, sizeof(raw_wp));
+    ed_core_resolve_read_path(raw_wp, read_wp, sizeof(read_wp));
+    ed_core_resolve_write_path(raw_wp, write_wp, sizeof(write_wp));
+    ed_wave_designer_init(&g_wave_designer, read_wp);
+    snprintf(g_wave_designer.file_path, sizeof(g_wave_designer.file_path), "%s", write_wp);
     ed_wave_designer_set_spawn_cb(&g_wave_designer, st_on_wave_spawn, NULL);
     g_wave_designer_inited = true;
 }
@@ -1821,9 +1826,18 @@ static void st_draw_bottom_dock(EdWsCtx *ctx) {
             }
         } else if (g_st.bottom_tab == 5) {
             st_ensure_sfx_lab(ctx->host);
-            if (g_sfx_lab_inited && ed_ui_panel_begin("##st_sfx_lab", body, true)) {
-                (void)ed_sfx_lab_draw_contents(&g_sfx_lab);
-                ed_ui_panel_end();
+            if (g_sfx_lab_inited) {
+                const EdSettingsState *sst = ed_core_settings();
+                if (sst) {
+                    float vol = sst->cur.audio_muted
+                        ? 0.0f
+                        : (sst->cur.audio_master * sst->cur.audio_sfx);
+                    ed_sfx_lab_set_volume(vol);
+                }
+                if (ed_ui_panel_begin("##st_sfx_lab", body, true)) {
+                    (void)ed_sfx_lab_draw_contents(&g_sfx_lab);
+                    ed_ui_panel_end();
+                }
             }
         } else if (g_st.bottom_tab == 6) {
             st_ensure_lore_editor(ctx->host);

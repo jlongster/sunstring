@@ -1,6 +1,14 @@
-# SUNSTRING (`bow` v12)
+# SUNSTRING (`bow` v13)
 
 A native 120 FPS first-person alpine-valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
+
+## What's in v13 (Every Button & Slider Live, 100% `.app` Write-Safe, `--level` 4 Maps, 24 Spawnable Ruins, 100/100 Blood Tests)
+
+- **100% Signed-`.app` Write-Safety & Read Overlay:** `ed_core_resolve_write_path` / `ed_core_resolve_read_path` route all 12 editor save sites (layout, domain saves, backups, autosave, levels/hmap/splat/prefabs, atmosphere, materials, bow tuner, wave designer, replays, shader editor, anim rigs, splines) plus `hud_atlas.bin` cache writes to `~/Library/Application Support/bow` when running from a bundled `.app`. Verified from `cwd="/"` for both `--story` and `--editor-shot world`: bundle file list identical and `codesign --verify --deep --strict` stays valid before & after.
+- **Every Button, Slider & Keybind Live:** `setKey:down:` queries `ed_core_keybinds()` for all Play actions; `sp_set_hot_reload`, windowed `internal_res`, bidirectional `weakpoint_magnetism`, and windowed `ui_scale` are wired live; `ed_ws_world_get_light_rig()` feeds `vfxBatch->lights[]` (capped at `VFX_MAX_LIGHTS`); Material Studio callbacks and `EdHostBridge.spawn_ruin` (all 24 ruin props) are live.
+- **`--level <path>` Across All 4 Maps (with Elevated Spawn):** Loads `valley.json`, `eclipse_caldera.json` (Blood Eclipse `mood: 3`), `dawn_citadel.json` (`mood: 0`), and `autumn_sanctuary.json` (Amber Dusk `mood: 1`), applying platforms, mood, and the level's `spawn` (`x/y/z/yaw_deg/pitch_deg`) via `bow_v3_set_pose3` in `resetPoseToSpawn` so elevated-bastion maps spawn cleanly atop their deck.
+- **100/100 Blood Tests (`ed_ffi_tests.blood`):** Added 7 new `bow_core` editor-FFI tests (`vfx_core` 12 + `ecs_core` 21 + `bow_core` 67 = **100/100**).
+- **v13 QA & 1080p Horde Bench:** `shader_abi_check.py`: **PASS** (23 TUs, 215 entries, 0 errors); `blood check bow_mac`: `ok`; `build-mac.sh`: **0 warnings, 0 errors**; `validate_all_assets.py`: **123/123 PASS** (0 blue verts); `test_glb_roundtrip.py`: **35/35 PASS**; `e2e_playtest.py --with-editor`: **26/26 PASS** (25.0 s); `verify_editor.sh --require-shots`: **PASS** (11/11 shots, 8/8 BCR1 `max|dM|=0`); `MTL_DEBUG_LAYER=1` on `world`, `lights`, `shader_graph`, `keybinds`, `settings`, and `--level assets/levels/eclipse_caldera.json`: **0 Metal errors, 0 overlaps/clips**. 1080p `--bench-horde` (30f, load `15.70 21.86 25.67`): `0` **132.0 fps** (7.575 ms), `5k` **116.1 fps** (8.613 ms), `20k` **103.2 fps** (9.688 ms), `50k` **86.3 fps** (11.594 ms), `100k` **67.6 fps** (14.798 ms, 352.2 MB VRAM).
 
 ## What's in v12 (50 Editor Modules: SFX Lab, 2D Blendspace, Light Rig, Lore Writer, Shader-Graph Titles & Monument Clearance)
 
@@ -184,6 +192,7 @@ Target rings score **10** (gold bullseye), **8** (crimson), **6** (slate), and *
 | `--cam3 <x> <y> <z> <yaw> <pitch>` | Initial 3D camera pose (degrees; auto-enables God Mode if `--god` or `y > terrain + 3`) |
 | `--god` | Start in God Mode free-fly |
 | `--creatures <path>` | Override path to packed `creatures.bcr` (auto-discovers `assets/creatures.bcr`) |
+| `--level <path>` | Load a level JSON (e.g. `assets/levels/eclipse_caldera.json`, `dawn_citadel.json`, `autumn_sanctuary.json`, `valley.json`), applying platforms, mood, and elevated `spawn` |
 | `--draw <0..1>` | Headless bow-draw pose capture |
 | `--demo-shoot` | Headless archery target bullseye demo |
 | `--demo-orrery` | Headless Helion Orrery core-hit detonation capture |
@@ -201,8 +210,8 @@ Target rings score **10** (gold bullseye), **8** (crimson), **6** (slate), and *
 ## Headless & Tests
 
 ```bash
-blood test --release vfx_core && blood test --release ecs_core && blood test --release bow_core  # 8 + 16 + 51 = 75
-python3 tools/e2e_playtest.py --with-editor --json /tmp/qa_v8.json
+blood test --release vfx_core && blood test --release ecs_core && blood test --release bow_core  # 12 + 21 + 67 = 100
+python3 tools/e2e_playtest.py --with-editor --json /tmp/qa_v13.json
 bash tools/verify_editor.sh --require-shots
 bash tools/package_app.sh
 ./build/bow_mac --shot out.ppm --width 1920 --height 1080 --cam 0 34 0 -4
@@ -212,6 +221,18 @@ bash tools/package_app.sh
 ```
 
 ## Benchmarks (Apple M1 Pro, 16-core GPU, 1920×1080)
+
+### v13 (99 Sculpted Ruins, 35 Blender Assets, 50 Editor Modules, 100/100 Tests, Full PBR/GTAO/Volumetrics/VFX)
+
+Measured headless on **v13** with `./build/bow_mac --bench-horde 0,5k,20k,50k,100k --frames 30 --width 1920 --height 1080 --no-audio` (8/8 `creatures.bcr` at 1,561.9 KiB, VFX on, Metal 3.2; load averages `15.70 21.86 25.67`):
+
+| Config | Alive | VFX | p50 (ms) | p95 (ms) | p99 (ms) | Implied FPS | `budget_q` | `lod_bias` | VRAM (MB) |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `0` | 0 | on | 7.575 | 7.814 | 7.846 | 132.0 | 0.150 | 0.650 | 352.2 |
+| `5k` | 5,000 | on | 8.613 | 8.736 | 8.840 | 116.1 | 0.150 | 0.650 | 352.2 |
+| `20k` | 20,000 | on | 9.688 | 9.839 | 9.922 | 103.2 | 0.150 | 0.650 | 352.2 |
+| `50k` | 50,000 | on | 11.594 | 11.714 | 11.793 | 86.3 | 0.150 | 0.650 | 352.2 |
+| `100k` | 100,000 | on | 14.798 | 14.913 | 14.945 | 67.6 | 0.150 | 0.650 | 352.2 |
 
 ### v12 (99 Sculpted Ruins, 35 Blender Assets, 50 Editor Modules, 93/93 Tests, Full PBR/GTAO/Volumetrics/VFX)
 

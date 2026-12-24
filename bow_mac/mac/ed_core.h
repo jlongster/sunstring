@@ -472,6 +472,7 @@ typedef struct EdHostBridge {
     void (*upload_scatter)(void *user, const EdScatterInstGpu *insts, uint32_t count);
     void (*upload_props)(void *user, const BowProp *props, uint32_t count);
     void (*upload_platforms)(void *user, const BowPlatform *plats, uint32_t count);
+    void (*spawn_ruin)(void *user, const char *name, float x, float y, float z, float yaw, float scale);
     bool (*sample_depth_cpu)(void *user, float u, float v, float *out_d_buf);
 
     /* Horde, Playground & 4-frame-safe BCR1 live hot-reload */
@@ -610,10 +611,18 @@ bool                  ed_core_is_tactical_map_open(void);
 void                  ed_core_fill_tmap_scene(EdTMapScene *out);
 
 /* Persistent Settings Modal (Cmd+, / Cmd+K / Pause menu) */
-EdSettingsState      *ed_core_settings(void);
-void                  ed_core_toggle_settings(void);
-void                  ed_core_open_settings(bool open);
-bool                  ed_core_is_settings_open(void);
+struct EdKeybindsState;
+EdSettingsState              *ed_core_settings(void);
+const struct EdKeybindsState *ed_core_keybinds(void);
+void                          ed_core_toggle_settings(void);
+void                          ed_core_open_settings(bool open);
+bool                          ed_core_is_settings_open(void);
+
+/* Signed .app bundle write-safety & user-dir overlay (~/Library/Application Support/bow) */
+bool        ed_core_in_app_bundle(void);
+const char *ed_core_user_write_dir(void);
+void        ed_core_resolve_write_path(const char *rel_or_dev, char *out, size_t cap);
+void        ed_core_resolve_read_path(const char *rel_or_dev, char *out, size_t cap);
 
 /* In-game Lore Codex, Quiver/Combo Compendium & Bestiary (J in Play mode, or Cmd+K) */
 EdCodex              *ed_core_codex(void);
@@ -695,6 +704,7 @@ bool ed_ws_world_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods);
 bool ed_ws_world_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync);
 bool ed_ws_world_load(EdHostBridge *host, EdDocument *doc);
 bool ed_ws_world_load_file(EdHostBridge *host, EdDocument *doc, const char *filename);
+bool ed_ws_world_load_level_path(const char *path);
 void ed_ws_world_get_brush_gpu(EdTerrainBrushGpu *out);
 void ed_ws_world_set_brush_active(bool active);
 void ed_ws_world_set_left_tab(int tab); /* 0=Outliner, 1=Prefabs, 2=Assets, 3=Map */

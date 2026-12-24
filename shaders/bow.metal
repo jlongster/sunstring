@@ -41,7 +41,7 @@ struct BowFrame {
     float aim_blend;          // 456
     float tremor;             // 460
     // v3 tail (64 B: 464..527)
-    uint arrow_kind;          // 464: 0=Pierce, 1=Solar, 2=Vortex, 3=Volley
+    uint arrow_kind;          // 464: 0=Starlight, 1=Solar, 2=Vortex, 3=Gale, 4=Storm, 5=Rime
     uint horde_target;        // 468
     uint horde_alive;         // 472
     uint kills;               // 476
@@ -3191,7 +3191,8 @@ fragment float4 viewmodel_fs(
     float draw = fr.bow_state.x;
     float charge = (draw > 0.05f) ? smoothstep(0.05f, 0.95f, draw) : 0.0f;
     bool perf_on = ((fr.flags & FLAG_PERFECT_DRAW) != 0u) || (fr.perfect_draw > 0.5f);
-    float perf = perf_on ? 1.0f : 0.0f;
+    float perf_pulse = 0.5f + 0.5f * sin(fr.cam_time.w * 26.0f);
+    float perf = perf_on ? (0.35f + 1.15f * perf_pulse) : 0.0f;
     float3 elem_col = bow_arrow_kind_color(fr.arrow_kind);
     float shimmer = 0.88f + 0.12f * sin(fr.cam_time.w * 9.5f + in.local_pos.z * 18.0f);
 
@@ -3265,11 +3266,14 @@ fragment float4 viewmodel_fs(
         metallic  = 0.94f;
         ao        = s.ao;
         n_ws      = pbr_apply_tbn(pbr_scale_normal_ts(s.normal_ts, 0.55f), pbr_cotangent_tbn(wp, geom_n, uv));
+        float tip_t = smoothstep(-0.54f, -0.62f, in.local_pos.z);
+        float fres  = pow(1.0f - saturate(dot(n_ws, V)), 1.8f);
+        // Subtle idle affinity edge/broadhead glow so pressing 1-6 reads immediately at charge == 0.
+        albedo   = saturate(mix(albedo, elem_col, 0.12f * (0.4f + 0.6f * tip_t)));
+        emissive = 0.18f * elem_col * (0.45f + 0.55f * max(tip_t, fres));
         if (charge > 0.001f) {
-            float tip_t = smoothstep(-0.54f, -0.62f, in.local_pos.z);
-            float fres  = pow(1.0f - saturate(dot(n_ws, V)), 1.8f);
             float g = (charge * charge * (1.25f + 2.65f * tip_t + 1.15f * fres) + perf * 2.4f) * shimmer;
-            emissive = elem_col * g;
+            emissive += elem_col * g;
         }
     }
 

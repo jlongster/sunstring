@@ -302,6 +302,15 @@ bool ed_persist_write_atomic(const char *path, const void *data, size_t len,
         return false;
     }
 
+    char resolved_path[1024];
+    char resolved_bak[1024];
+    ed_core_resolve_write_path(path, resolved_path, sizeof(resolved_path));
+    path = resolved_path;
+    if (backup_dir_or_null && backup_dir_or_null[0]) {
+        ed_core_resolve_write_path(backup_dir_or_null, resolved_bak, sizeof(resolved_bak));
+        backup_dir_or_null = resolved_bak;
+    }
+
     char dir[1024];
     const char *slash = strrchr(path, '/');
     const char *base = slash ? (slash + 1) : path;
@@ -593,6 +602,9 @@ static bool write_json_dict(const char *path, NSDictionary *dict,
 
 static NSDictionary *read_json_dict(const char *path, bool *out_missing) {
     if (out_missing) *out_missing = false;
+    char resolved[1024];
+    ed_core_resolve_read_path(path, resolved, sizeof(resolved));
+    path = resolved;
     if (!file_exists(path)) {
         if (out_missing) *out_missing = true;
         return nil;
@@ -1497,6 +1509,8 @@ bool ed_persist_save_domain(EdHostBridge *host, EdDocument *doc, EdDomain dom, b
     if (!resolve_assets_dir(host, assets_dir, sizeof(assets_dir))) return false;
     if (!resolve_build_dir(host, build_dir, sizeof(build_dir))) return false;
     snprintf(backup_dir, sizeof(backup_dir), "%s/.backups", build_dir);
+    ed_core_resolve_write_path(assets_dir, assets_dir, sizeof(assets_dir));
+    ed_core_resolve_write_path(backup_dir, backup_dir, sizeof(backup_dir));
 
     bool ok = false;
     switch (dom) {
@@ -1554,6 +1568,7 @@ bool ed_persist_autosave(EdHostBridge *host, const EdDocument *doc) {
     char build_dir[768], auto_dir[900];
     if (!resolve_build_dir(host, build_dir, sizeof(build_dir))) return false;
     snprintf(auto_dir, sizeof(auto_dir), "%s/.autosave", build_dir);
+    ed_core_resolve_write_path(auto_dir, auto_dir, sizeof(auto_dir));
 
     /* Autosave uses F_BARRIERFSYNC (full_fsync=false), no backup rotation,
      * and intentionally leaves saved_seq dirty dots untouched. */
@@ -1694,8 +1709,12 @@ bool ed_persist_save_layout(const EdHostBridge *host,
     if (!docks) return false;
     @autoreleasepool {
         char build_dir[768], path[1024];
-        if (!resolve_build_dir(host, build_dir, sizeof(build_dir))) return false;
-        snprintf(path, sizeof(path), "%s/ed_layout.json", build_dir);
+        if (ed_core_in_app_bundle()) {
+            ed_core_resolve_write_path("ed_layout.json", path, sizeof(path));
+        } else {
+            if (!resolve_build_dir(host, build_dir, sizeof(build_dir))) return false;
+            snprintf(path, sizeof(path), "%s/ed_layout.json", build_dir);
+        }
 
         NSMutableArray *da = [NSMutableArray arrayWithCapacity:ED_WS_COUNT];
         for (uint32_t i = 0u; i < ED_WS_COUNT; ++i) {
@@ -1742,8 +1761,12 @@ bool ed_persist_load_layout(const EdHostBridge *host,
                             bool *out_keep_pie) {
     @autoreleasepool {
         char build_dir[768], path[1024];
-        if (!resolve_build_dir(host, build_dir, sizeof(build_dir))) return false;
-        snprintf(path, sizeof(path), "%s/ed_layout.json", build_dir);
+        if (ed_core_in_app_bundle()) {
+            ed_core_resolve_read_path("ed_layout.json", path, sizeof(path));
+        } else {
+            if (!resolve_build_dir(host, build_dir, sizeof(build_dir))) return false;
+            snprintf(path, sizeof(path), "%s/ed_layout.json", build_dir);
+        }
 
         bool missing = false;
         NSDictionary *root = read_json_dict(path, &missing);

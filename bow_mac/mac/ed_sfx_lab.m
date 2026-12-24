@@ -52,6 +52,18 @@
 #define SFX_COL_TE_ORANGE 0xFFEB6B2Du /* subtle TE accent dot */
 
 static NSSound *g_sfx_audition_sound = nil;
+static float    g_sfx_audition_volume = 1.0f;
+
+void ed_sfx_lab_set_volume(float vol);
+void ed_sfx_lab_set_volume(float vol) {
+    if (!isfinite(vol)) vol = 1.0f;
+    if (vol < 0.0f) vol = 0.0f;
+    if (vol > 1.0f) vol = 1.0f;
+    g_sfx_audition_volume = vol;
+    if (g_sfx_audition_sound != nil) {
+        g_sfx_audition_sound.volume = vol;
+    }
+}
 
 static const char *const k_wave_names[ED_SFX_WAVE_COUNT] = {
     "Sine", "Tri", "Saw", "Square", "FM-Bell", "Karplus-Pluck"
@@ -1366,6 +1378,7 @@ bool ed_sfx_lab_audition(EdSfxLab *lab) {
             g_sfx_audition_sound = nil;
         }
         NSSound *snd = [[NSSound alloc] initWithContentsOfFile:tmpPath byReference:NO];
+        if (snd) snd.volume = g_sfx_audition_volume;
         if (!snd || ![snd play]) {
             sfx_set_status(lab, true, "Audition failed: NSSound unavailable");
             return false;

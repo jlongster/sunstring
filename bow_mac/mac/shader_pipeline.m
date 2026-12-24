@@ -2268,6 +2268,25 @@ id<MTLLibrary> sp_get_library(const ShaderPipeline *sp, const char *lib) {
     return le ? le.library : nil;
 }
 
+void sp_set_hot_reload(ShaderPipeline *sp, bool enabled) {
+    SpImpl *im = sp_impl(sp);
+    if (!im) return;
+    if (enabled) {
+        NSString *script = sp_resolve_path(im->rootDir, @"tools/shader_build.py");
+        if (!script || ![[NSFileManager defaultManager] fileExistsAtPath:script]) {
+            return;
+        }
+        if (!im->enableHotReload) {
+            im->enableHotReload = true;
+            sp_snapshot_tracked_files(im);
+        }
+    } else {
+        im->enableHotReload = false;
+        [im->dirtyLibs removeAllObjects];
+        im->abiDirtyPath = nil;
+    }
+}
+
 uint32_t sp_poll_reload(ShaderPipeline *sp, double now_s) {
     SpImpl *im = sp_impl(sp);
     if (!im) return 0u;

@@ -1,0 +1,933 @@
+/// Pure-Blood v13 `ed_ffi` & gameplay-invariant test suite (7 tests: 60 -> 67 in bow_core).
+/// Pure Blood 0.0.21, caps: [], zero std.Unsafe.
+namespace bow_core;
+
+/// Local C-ABI mirror of bow_core's own `@export("bow_*")` pointer-taking entry points so
+/// tests pass real non-null `@repr(C)` buffers across the exact exported C ABI without `std.Unsafe`.
+/// Each test also calls the corresponding `@export` directly with `h = 0` so `blood test` roots
+/// and emits its C symbol in that test's binary.
+priv extern service EdFfiTestAbi {
+    fn get_ctrl(h: u64, mut out: BowEdCtrl) -> u32 = "bow_ed_get_ctrl";
+    fn entity_list(h: u64, start_slot: u32, @ptr mut out: [BowEdEntityInfo], max_n: u32) -> u32 = "bow_ed_entity_list";
+    fn entity_spawn(
+        h: u64,
+        arch: u32,
+        tier: u32,
+        parent_bits: u64,
+        trs: ecs_core.Trs32,
+        mut out_id: ecs_core.EntityId,
+    ) -> u32 = "bow_ed_entity_spawn_u64";
+    fn entity_get_trs(
+        h: u64,
+        id_bits: u64,
+        mut out_local: ecs_core.Trs32,
+        mut out_world: ecs_core.Trs32,
+    ) -> u32 = "bow_ed_entity_get_trs_u64";
+    fn entity_set_trs(
+        h: u64,
+        id_bits: u64,
+        local: ecs_core.Trs32,
+        parent_bits: u64,
+    ) -> u32 = "bow_ed_entity_set_trs_u64";
+    fn entity_tags(
+        h: u64,
+        id_bits: u64,
+        set_mask: u32,
+        clr_mask: u32,
+        @ptr mut out_mask: [u32],
+    ) -> u32 = "bow_ed_entity_tags_u64";
+    fn props_replace(h: u64, @ptr items: [BowProp], count: u32) -> u32 = "bow_ed_props_replace";
+    fn prop_set(h: u64, idx: u32, item: BowProp) -> u32 = "bow_ed_prop_set";
+    fn fill_props(h: u64, @ptr mut out: [BowProp], max_props: u32) -> u32 = "bow_v3_fill_props";
+    fn platforms_replace(h: u64, @ptr items: [BowPlatform], count: u32) -> u32 = "bow_ed_platforms_replace";
+    fn platform_set(h: u64, idx: u32, item: BowPlatform) -> u32 = "bow_ed_platform_set";
+    fn fill_platforms(h: u64, @ptr mut out: [BowPlatform], max_count: u32) -> u32 = "bow_v3_fill_platforms";
+    fn shrines_replace(h: u64, @ptr items: [BowEdShrine], count: u32) -> u32 = "bow_ed_shrines_replace";
+    fn shrine_set(h: u64, idx: u32, item: BowEdShrine) -> u32 = "bow_ed_shrine_set";
+    fn terrain_patch(h: u64, tx: u32, tz: u32, @ptr delta_256: [f32]) -> u32 = "bow_ed_terrain_patch";
+}
+
+priv fn edt_pack_eid(id: ecs_core.EntityId) -> u64 {
+    id.index.to_u64() | (id.gen.to_u64() << 32u64)
+}
+
+priv fn edt_zero_entity_info() -> BowEdEntityInfo {
+    BowEdEntityInfo {
+        id: ecs_core.EntityId.nil(),
+        parent: ecs_core.EntityId.nil(),
+        loc: ecs_core.SlotLoc.empty(),
+        tags: 0u32,
+        pad0: 0u32,
+    }
+}
+
+priv fn edt_is_finite(v: f32) -> bool {
+    (v.to_bits() & 0x7F80_0000u32) != 0x7F80_0000u32
+}
+
+priv fn edt_near(a: f32, b: f32, eps: f32) -> bool {
+    edt_is_finite(a) && edt_is_finite(b) && (a - b).abs() <= eps
+}
+
+@overflow(wrap)
+priv fn edt_next_u64(mut s: u64) -> u64 {
+    let x: u64 = s
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    s = x
+    x * 0x2545_F491_4F6C_DD1Du64
+}
+
+priv fn edt_next_u32(mut s: u64) -> u32 {
+    (edt_next_u64(mut s) >> 32u64).to_u32()
+}
+
+priv fn edt_popcount(v: u32) -> u32 {
+    let x: u32 = v
+    let c: u32 = 0u32
+    while x != 0u32 {
+        c += x & 1u32
+        x = x >> 1u32
+    }
+    c
+}
+
+priv fn edt_mk_in(buttons: u32, dt: f32) -> BowInput {
+    BowInput {
+        dt_raw: dt,
+        look_dx: 0.0f32,
+        look_dy: 0.0f32,
+        reserved0: 0.0f32,
+        buttons: buttons,
+        width: 1920u32,
+        height: 1080u32,
+        reserved1: 0u32,
+    }
+}
+
+priv fn edt_step(mut w: WorldV3, buttons: u32, dt: f32, mut fr: BowFrame) -> u32 {
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    WorldV3.step_buffered(mut w, edt_mk_in(buttons, dt), st, false, rb, 1.0f32, 0.0f32, mut fr)
+}
+
+priv fn edt_step_dmg(mut w: WorldV3, frame_tick: u32, dmg: u32, mut fr: BowFrame) -> u32 {
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    rb.frame_tick = frame_tick
+    rb.player_dmg_u32 = dmg
+    WorldV3.step_buffered(mut w, edt_mk_in(0u32, FIXED_DT), st, true, rb, 1.0f32, 0.0f32, mut fr)
+}
+
+priv fn edt_mk_prop(i: u32, kind: u32) -> BowProp {
+    let fi: f32 = i.to_f32()
+    BowProp {
+        x: -80.0f32 + (i % 20u32).to_f32() * 8.0f32,
+        y: 1.5f32 + (i % 5u32).to_f32() * 0.25f32,
+        z: -80.0f32 + (i / 20u32).to_f32() * 8.0f32,
+        scale: 0.8f32 + (i % 4u32).to_f32() * 0.2f32,
+        yaw: fi * 0.13f32,
+        kind: kind,
+        tint: 0.2f32 + (i % 7u32).to_f32() * 0.1f32,
+        radius: 1.0f32 + (i % 3u32).to_f32() * 0.5f32,
+    }
+}
+
+priv fn edt_prop_eq(a: BowProp, b: BowProp) -> bool {
+    a.x.to_bits() == b.x.to_bits()
+        && a.y.to_bits() == b.y.to_bits()
+        && a.z.to_bits() == b.z.to_bits()
+        && a.scale.to_bits() == b.scale.to_bits()
+        && a.yaw.to_bits() == b.yaw.to_bits()
+        && a.kind == b.kind
+        && a.tint.to_bits() == b.tint.to_bits()
+        && a.radius.to_bits() == b.radius.to_bits()
+}
+
+priv fn edt_plat_eq(a: BowPlatform, b: BowPlatform) -> bool {
+    a.cx.to_bits() == b.cx.to_bits()
+        && a.top_y.to_bits() == b.top_y.to_bits()
+        && a.cz.to_bits() == b.cz.to_bits()
+        && a.base_y.to_bits() == b.base_y.to_bits()
+        && a.hx.to_bits() == b.hx.to_bits()
+        && a.hz.to_bits() == b.hz.to_bits()
+        && a.deck_thick.to_bits() == b.deck_thick.to_bits()
+        && a.kind == b.kind
+        && a.launch_vy.to_bits() == b.launch_vy.to_bits()
+        && a.nudge_x.to_bits() == b.nudge_x.to_bits()
+        && a.nudge_z.to_bits() == b.nudge_z.to_bits()
+        && a.flags == b.flags
+}
+
+priv fn edt_tune_eq(a: ArrowTuningScale, b: ArrowTuningScale) -> bool {
+    a.speed_scale.to_bits() == b.speed_scale.to_bits()
+        && a.grav_scale.to_bits() == b.grav_scale.to_bits()
+        && a.dmg_scale.to_bits() == b.dmg_scale.to_bits()
+        && a.aoe_scale.to_bits() == b.aoe_scale.to_bits()
+        && a.cd_scale.to_bits() == b.cd_scale.to_bits()
+        && a.draw_scale.to_bits() == b.draw_scale.to_bits()
+}
+
+priv fn edt_play_to_victory(mut w: WorldV3) -> (f32, u32, u32, u32) {
+    let fr: BowFrame = zero_frame()
+    w.story.onb_beat = ONB_BEAT_SKIRMISH
+    assert StoryState.damage_allowed(w.story)
+    assert edt_near(w.rpg.hp, 100.0f32, 0.001f32)
+
+    // 1. Identical non-lethal 40-dmg hit.
+    let _d1: u32 = edt_step_dmg(mut w, 1u32, 40u32, mut fr)
+    let dmg_taken: f32 = 100.0f32 - w.rpg.hp
+    assert dmg_taken > 0.0f32 && w.rpg.hp > 1.0f32
+
+    // 2. Identical lethal 300-dmg hit from full 100 HP (165 even on Story 0.55x): OSP must save at 1 HP.
+    w.rpg.hp = 100.0f32
+    w.rpg.iframe_s = 0.0f32
+    w.rpg.osp_cd_s = 0.0f32
+    let _d2: u32 = edt_step_dmg(mut w, 2u32, 300u32, mut fr)
+    assert edt_near(w.rpg.hp, 1.0f32, 0.001f32)
+    assert w.rpg.osp_triggers == 1u32
+    assert w.story.mode == BOW_MODE_STORY
+    let osp_cnt: u32 = w.rpg.osp_triggers
+
+    // 3. Identical scoring hits before purifying all 4 shrines.
+    let oh: u32 = 0u32
+    while oh < 10u32 {
+        WorldV3.trigger_orrery_hit(mut w, 1u32)
+        oh += 1u32
+    }
+
+    // 4. Purify all 4 shrines -> Eclipse prologue -> P1 -> P2 -> P3 -> Final Shot -> VICTORY.
+    let si: u32 = 0u32
+    while si < BOW_MAX_SHRINES {
+        assert WorldV3.purify_shrine(mut w, si) == 1u32
+        let _ms: u32 = edt_step(mut w, 0u32, 0.05f32, mut fr)
+        si += 1u32
+    }
+    assert w.boss.phase == BOSS_PHASE_ECLIPSE
+
+    let ep: u32 = 0u32
+    while ep < 200u32 && w.boss.phase == BOSS_PHASE_ECLIPSE {
+        let _n: u32 = edt_step(mut w, 0u32, 0.05f32, mut fr)
+        ep += 1u32
+    }
+    assert w.boss.phase == BOSS_PHASE_P1_VAEL
+
+    let _sp0: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SPIRE, 0u32, 500.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    let _sp1: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SPIRE, 1u32, 500.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    let _sp2: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SPIRE, 2u32, 500.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    let _p1a: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_VAEL_STERNUM, 0u32, 1200.0f32, ARROW_SOLAR, false, 1.0f32)
+    let _p1b: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_VAEL_BODY, 0u32, 20000.0f32, ARROW_SOLAR, false, 1.0f32)
+    assert w.boss.phase == BOSS_PHASE_P2_SEALS
+    let _p1s: u32 = edt_step(mut w, 0u32, 0.05f32, mut fr)
+
+    let _k0: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SEAL, BOSS_SEAL_KEEP, 2000.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    let _k1: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SEAL, BOSS_SEAL_NAME, 2000.0f32, ARROW_STARLIGHT, true, 1.0f32)
+    let _k2: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SEAL, BOSS_SEAL_STAY, 2000.0f32, ARROW_SOLAR, false, 1.0f32)
+    assert w.boss.phase == BOSS_PHASE_P3_HEART
+    let _p2s: u32 = edt_step(mut w, 0u32, 0.05f32, mut fr)
+
+    let ak: u32 = 0u32
+    while ak < ARROW_KIND_COUNT_V6 {
+        let _ha: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_HEART, 0u32, 60.0f32, ak, false, 1.0f32)
+        ak += 1u32
+    }
+    let _p3k: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_HEART, 0u32, 20000.0f32, ARROW_SOLAR, false, 1.0f32)
+    assert w.boss.phase == BOSS_PHASE_FINAL_SHOT && w.boss.hp == 1.0f32
+
+    let wt: u32 = 0u32
+    while wt < 40u32 {
+        let b: u32 = if wt == 0u32 { BTN_ARROW1 } else { 0u32 }
+        let _n: u32 = edt_step(mut w, b, FIXED_DT, mut fr)
+        wt += 1u32
+    }
+    let dr: u32 = 0u32
+    while dr < 120u32 {
+        let _n: u32 = edt_step(mut w, BTN_DRAW, FIXED_DT, mut fr)
+        dr += 1u32
+    }
+    let _fs: u32 = edt_step(mut w, 0u32, FIXED_DT, mut fr)
+    assert w.boss.phase == BOSS_PHASE_DAWN
+
+    let dn: u32 = 0u32
+    while dn < 360u32 && w.story.mode != BOW_MODE_VICTORY {
+        let _n: u32 = edt_step(mut w, 0u32, 0.05f32, mut fr)
+        dn += 1u32
+    }
+    assert w.story.mode == BOW_MODE_VICTORY
+    assert w.boss.phase == BOSS_PHASE_PEACE
+    assert w.mood.target_id == BOW_MOOD_RADIANT_DAWN
+    assert w.hud.grade >= BOW_GRADE_C && w.hud.grade <= BOW_GRADE_S
+    (dmg_taken, w.sim.score, w.hud.grade, osp_cnt)
+}
+
+// 1. Entity spawn / reparent / tag / transform / despawn + stale & invalid u64 rejection.
+test "ed_ffi_entity_spawn_reparent_tag_despawn" {
+    // Root the @export C symbols referenced by EdFfiTestAbi in this test binary.
+    assert bow_ed_entity_list(0u64, 0u32, Option.None, 1u32) == 0u32
+    assert bow_ed_entity_spawn(0u64, 0u32, 0u32, 0u64, Option.None, Option.None) == 0u32
+    assert bow_ed_entity_get_trs(0u64, 0u64, Option.None, Option.None) == 0u32
+    assert bow_ed_entity_set_trs(0u64, 0u64, Option.None, 0u64) == 0u32
+    assert bow_ed_entity_tags(0u64, 0u64, 0u32, 0u32, Option.None) == 0u32
+
+    let h: u64 = bow_v3_create(0xED11u32, 0u32, 0u32)
+    assert h != 0u64
+
+    provide { EdFfiTestAbi } {
+        let p1_trs: ecs_core.Trs32 = ecs_core.Trs32.from_pos_yaw(10.0f32, 2.0f32, -5.0f32, 0.0f32)
+        let p2_trs: ecs_core.Trs32 = ecs_core.Trs32.from_pos_yaw(-20.0f32, 4.0f32, 8.0f32, 0.0f32)
+        let c_trs0: ecs_core.Trs32 = ecs_core.Trs32.from_pos_yaw(1.0f32, 3.0f32, 2.0f32, 0.0f32)
+        let p1: ecs_core.EntityId = ecs_core.EntityId.nil()
+        let p2: ecs_core.EntityId = ecs_core.EntityId.nil()
+        let c: ecs_core.EntityId = ecs_core.EntityId.nil()
+        let tier3: u32 = ecs_core.SCENE_TIER_T3.to_u32()
+
+        assert EdFfiTestAbi.entity_spawn(h, 1u32, tier3, 0u64, p1_trs, mut p1) == 1u32
+        assert EdFfiTestAbi.entity_spawn(h, 2u32, tier3, 0u64, p2_trs, mut p2) == 1u32
+        let p1_bits: u64 = edt_pack_eid(p1)
+        let p2_bits: u64 = edt_pack_eid(p2)
+        assert !ecs_core.EntityId.is_nil(p1) && !ecs_core.EntityId.is_nil(p2) && p1_bits != p2_bits
+
+        assert EdFfiTestAbi.entity_spawn(h, 3u32, tier3, p1_bits, c_trs0, mut c) == 1u32
+        let c_bits: u64 = edt_pack_eid(c)
+        assert !ecs_core.EntityId.is_nil(c) && c.index < ED_ENTITY_CAP
+
+        // Verify local + propagated world TRS under p1.
+        let loc: ecs_core.Trs32 = ecs_core.Trs32.identity()
+        let wld: ecs_core.Trs32 = ecs_core.Trs32.identity()
+        assert EdFfiTestAbi.entity_get_trs(h, c_bits, mut loc, mut wld) == 1u32
+        assert edt_near(loc.px, 1.0f32, 1.0e-4f32) && edt_near(loc.py, 3.0f32, 1.0e-4f32) && edt_near(loc.pz, 2.0f32, 1.0e-4f32)
+        assert edt_near(wld.px, 11.0f32, 1.0e-4f32) && edt_near(wld.py, 5.0f32, 1.0e-4f32) && edt_near(wld.pz, -3.0f32, 1.0e-4f32)
+
+        // Reparent c -> p2 with updated local TRS.
+        let c_trs1: ecs_core.Trs32 = ecs_core.Trs32.from_pos_yaw(2.0f32, 0.5f32, -1.0f32, 0.0f32)
+        assert EdFfiTestAbi.entity_set_trs(h, c_bits, c_trs1, p2_bits) == 1u32
+        assert EdFfiTestAbi.entity_get_trs(h, c_bits, mut loc, mut wld) == 1u32
+        assert edt_near(wld.px, -18.0f32, 1.0e-4f32) && edt_near(wld.py, 4.5f32, 1.0e-4f32) && edt_near(wld.pz, 7.0f32, 1.0e-4f32)
+
+        // Self-parenting is ignored (remains under p2, no cycle/crash).
+        assert EdFfiTestAbi.entity_set_trs(h, c_bits, c_trs1, c_bits) == 1u32
+        assert EdFfiTestAbi.entity_get_trs(h, c_bits, mut loc, mut wld) == 1u32
+        assert edt_near(wld.px, -18.0f32, 1.0e-4f32) && edt_near(wld.py, 4.5f32, 1.0e-4f32) && edt_near(wld.pz, 7.0f32, 1.0e-4f32)
+
+        // Detach (local = None, parent = nil) -> HierarchyTable.detach promotes to root, preserving world as local.
+        assert bow_ed_entity_set_trs(h, c_bits, Option.None, 0u64) == 1u32
+        assert EdFfiTestAbi.entity_get_trs(h, c_bits, mut loc, mut wld) == 1u32
+        assert edt_near(loc.px, -18.0f32, 1.0e-4f32) && edt_near(loc.py, 4.5f32, 1.0e-4f32) && edt_near(loc.pz, 7.0f32, 1.0e-4f32)
+        assert edt_near(wld.px, -18.0f32, 1.0e-4f32) && edt_near(wld.py, 4.5f32, 1.0e-4f32) && edt_near(wld.pz, 7.0f32, 1.0e-4f32)
+
+        // Updating local TRS on the detached root updates both local and world directly.
+        assert EdFfiTestAbi.entity_set_trs(h, c_bits, c_trs1, 0u64) == 1u32
+        assert EdFfiTestAbi.entity_get_trs(h, c_bits, mut loc, mut wld) == 1u32
+        assert edt_near(loc.px, 2.0f32, 1.0e-4f32) && edt_near(loc.py, 0.5f32, 1.0e-4f32) && edt_near(loc.pz, -1.0f32, 1.0e-4f32)
+        assert edt_near(wld.px, 2.0f32, 1.0e-4f32) && edt_near(wld.py, 0.5f32, 1.0e-4f32) && edt_near(wld.pz, -1.0f32, 1.0e-4f32)
+
+        // Reparent back to p1 & exercise tag bitmask set/clear semantics.
+        assert EdFfiTestAbi.entity_set_trs(h, c_bits, c_trs1, p1_bits) == 1u32
+        let tag_out: [u32; 1] = [0u32; 1]
+        assert EdFfiTestAbi.entity_tags(h, c_bits, 0x05u32, 0u32, mut tag_out) == 1u32
+        assert tag_out[0u64] == 0x05u32
+        assert EdFfiTestAbi.entity_tags(h, c_bits, 0x0Au32, 0x01u32, mut tag_out) == 1u32
+        assert tag_out[0u64] == 0x0Eu32
+        assert EdFfiTestAbi.entity_tags(h, c_bits, 0x1234_0000u32, 0x0000_000Eu32, mut tag_out) == 1u32
+        assert tag_out[0u64] == 0x1234_0000u32
+
+        // Confirm entity_list reports c with parent == p1 and exact tags.
+        let infos: [BowEdEntityInfo; 64] = [edt_zero_entity_info(); 64]
+        let n_list: u32 = EdFfiTestAbi.entity_list(h, 0u32, mut infos, 64u32)
+        assert n_list >= 3u32
+        let found_c: bool = false
+        let li: u32 = 0u32
+        while li < n_list {
+            let inf: BowEdEntityInfo = infos[li.to_u64()]
+            if edt_pack_eid(inf.id) == c_bits {
+                assert edt_pack_eid(inf.parent) == p1_bits
+                assert inf.tags == 0x1234_0000u32
+                found_c = true
+            }
+            li += 1u32
+        }
+        assert found_c
+
+        // Core Orrery root is protected from despawn.
+        let orr_bits: u64 = match std.hot.try_with_box<WorldV3, u64>(h, |w: WorldV3| -> u64 {
+            edt_pack_eid(w.orrery_root)
+        }) {
+            Option.Some(v) => v,
+            Option.None => 0u64,
+        }
+        assert orr_bits != 0u64 && bow_ed_entity_despawn(h, orr_bits) == 0u32
+
+        // Despawn p1 -> c is orphaned (still alive); stale p1 is rejected everywhere.
+        assert bow_ed_entity_despawn(h, p1_bits) == 1u32
+        assert bow_ed_entity_despawn(h, p1_bits) == 0u32
+        assert EdFfiTestAbi.entity_get_trs(h, p1_bits, mut loc, mut wld) == 0u32
+        assert EdFfiTestAbi.entity_set_trs(h, p1_bits, p1_trs, 0u64) == 0u32
+        assert EdFfiTestAbi.entity_tags(h, p1_bits, 1u32, 0u32, mut tag_out) == 0u32
+        assert EdFfiTestAbi.entity_get_trs(h, c_bits, mut loc, mut wld) == 1u32
+
+        // Despawn c & p2 -> stale c rejected and tag slot cleared.
+        assert bow_ed_entity_despawn(h, c_bits) == 1u32
+        assert bow_ed_entity_despawn(h, c_bits) == 0u32
+        assert bow_ed_entity_despawn(h, p2_bits) == 1u32
+        let cleared_tag: u32 = match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+            w.ed_tags[c.index.to_u64()]
+        }) {
+            Option.Some(v) => v,
+            Option.None => 0xFFFF_FFFFu32,
+        }
+        assert cleared_tag == 0u32
+
+        // Arbitrary invalid u64 entity handles: zero crash, clean 0 return.
+        let bad: [u64; 7] = [
+            0u64,
+            0x0000_0000_FFFF_FFFFu64,
+            0xFFFF_FFFF_0000_0000u64,
+            0xFFFF_FFFF_FFFF_FFFFu64,
+            0x0000_0001_8000_0000u64,
+            0x0000_0001_0000_FFFFu64,
+            0xDEAD_BEEF_CAFE_BABEu64,
+        ]
+        let bi: u64 = 0u64
+        while bi < 7u64 {
+            let b: u64 = bad[bi]
+            assert bow_ed_entity_despawn(h, b) == 0u32
+            assert EdFfiTestAbi.entity_get_trs(h, b, mut loc, mut wld) == 0u32
+            assert EdFfiTestAbi.entity_set_trs(h, b, c_trs0, 0u64) == 0u32
+            assert EdFfiTestAbi.entity_tags(h, b, 0xFFu32, 0u32, mut tag_out) == 0u32
+            bi += 1u64
+        }
+
+        // Spawning with an invalid/stale parent_bits succeeds safely as a detached root.
+        let orphan: ecs_core.EntityId = ecs_core.EntityId.nil()
+        assert EdFfiTestAbi.entity_spawn(h, 1u32, tier3, 0xDEAD_BEEF_CAFE_BABEu64, c_trs0, mut orphan) == 1u32
+        let o_bits: u64 = edt_pack_eid(orphan)
+        assert EdFfiTestAbi.entity_get_trs(h, o_bits, mut loc, mut wld) == 1u32
+        assert edt_near(wld.px, 1.0f32, 1.0e-4f32) && edt_near(wld.py, 3.0f32, 1.0e-4f32) && edt_near(wld.pz, 2.0f32, 1.0e-4f32)
+        assert bow_ed_entity_despawn(h, o_bits) == 1u32
+    }
+
+    bow_v3_destroy(h)
+}
+
+// 2. Props replace bounds (0, 10, MAX_PROPS, > MAX_PROPS clamp) + prop_set & readback.
+test "ed_ffi_props_replace_bounds_and_cap" {
+    // Root the @export C symbols referenced by EdFfiTestAbi in this test binary.
+    assert bow_ed_get_ctrl(0u64, Option.None) == 0u32
+    assert bow_v3_fill_props(0u64, std.ffi.MutPtr.null<BowProp>(), 0u32) == 0u32
+
+    let h: u64 = bow_v3_create(0xED12u32, 0u32, 0u32)
+    assert h != 0u64
+    let want_dirty: u32 = ED_REBUILD_BVH | ED_REBUILD_OBSTACLES | ED_REBUILD_FLOW | ED_REBUILD_TARGETS | ED_REBUILD_SDF
+
+    provide { EdFfiTestAbi } {
+        let buf: [BowProp; 400] = [zero_prop(); 400]
+        let out: [BowProp; 384] = [zero_prop(); 384]
+        let i: u32 = 0u32
+        while i < 400u32 {
+            let k: u32 = if i == 2u32 || i == 7u32 { PROP_TARGET }
+                else if i == 4u32 { PROP_ARCH }
+                else { i % 3u32 }
+            buf[i.to_u64()] = edt_mk_prop(i, k)
+            i += 1u32
+        }
+
+        // (a) count = 0 with None clears all props and marks dirty bits.
+        assert bow_ed_props_replace(h, Option.None, 0u32) == 0u32
+        assert EdFfiTestAbi.fill_props(h, mut out, MAX_PROPS) == 0u32
+        let ctrl: BowEdCtrl = default_ed_ctrl()
+        assert EdFfiTestAbi.get_ctrl(h, mut ctrl) == 1u32
+        assert (ctrl.dirty_flags & want_dirty) == want_dirty
+
+        // (b) count = 10 with None is rejected without modifying prop_count.
+        assert bow_ed_props_replace(h, Option.None, 10u32) == 0u32
+        assert EdFfiTestAbi.fill_props(h, mut out, MAX_PROPS) == 0u32
+
+        // (c) count = 10 valid replace + exact readback.
+        assert EdFfiTestAbi.props_replace(h, buf, 10u32) == 10u32
+        assert EdFfiTestAbi.fill_props(h, mut out, MAX_PROPS) == 10u32
+        let j: u32 = 0u32
+        while j < 10u32 {
+            assert edt_prop_eq(out[j.to_u64()], buf[j.to_u64()])
+            j += 1u32
+        }
+
+        // Rebuild dirty updates target_count (indices 2 and 7) and clears dirty flags.
+        let done: u32 = bow_ed_rebuild_dirty(h, 0u32)
+        assert (done & want_dirty) == want_dirty
+        assert EdFfiTestAbi.get_ctrl(h, mut ctrl) == 1u32
+        assert ctrl.dirty_flags == 0u32
+        let tc: u32 = match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 { w.target_count }) {
+            Option.Some(v) => v,
+            Option.None => 99u32,
+        }
+        assert tc == 2u32
+
+        // (d) bow_ed_prop_set: overwrite, append, OOB reject, swap-remove via None.
+        let custom: BowProp = edt_mk_prop(333u32, PROP_BOULDER)
+        let appended: BowProp = edt_mk_prop(350u32, PROP_STONE)
+        assert EdFfiTestAbi.prop_set(h, 3u32, custom) == 1u32
+        assert EdFfiTestAbi.prop_set(h, 11u32, appended) == 0u32 // gap beyond prop_count
+        assert EdFfiTestAbi.prop_set(h, 10u32, appended) == 1u32 // append -> 11
+        assert EdFfiTestAbi.fill_props(h, mut out, MAX_PROPS) == 11u32
+        assert edt_prop_eq(out[3u64], custom) && edt_prop_eq(out[10u64], appended)
+        assert bow_ed_prop_set(h, 11u32, Option.None) == 0u32 // OOB swap-remove
+        assert bow_ed_prop_set(h, 1u32, Option.None) == 1u32  // swap-remove -> 10, idx 10 moves to idx 1
+        assert EdFfiTestAbi.fill_props(h, mut out, MAX_PROPS) == 10u32
+        assert edt_prop_eq(out[1u64], appended)
+
+        // (e) Exact MAX_PROPS (384) + append-at-cap rejected.
+        assert EdFfiTestAbi.props_replace(h, buf, MAX_PROPS) == MAX_PROPS
+        assert EdFfiTestAbi.fill_props(h, mut out, MAX_PROPS) == MAX_PROPS
+        assert edt_prop_eq(out[0u64], buf[0u64])
+        assert edt_prop_eq(out[191u64], buf[191u64])
+        assert edt_prop_eq(out[(MAX_PROPS - 1u32).to_u64()], buf[(MAX_PROPS - 1u32).to_u64()])
+        assert EdFfiTestAbi.prop_set(h, MAX_PROPS, custom) == 0u32
+
+        // (f) > MAX_PROPS clamps safely to MAX_PROPS (400 and u32::MAX, no OOB read).
+        buf[0u64] = edt_mk_prop(399u32, PROP_PINE)
+        assert EdFfiTestAbi.props_replace(h, buf, MAX_PROPS + 16u32) == MAX_PROPS
+        assert EdFfiTestAbi.fill_props(h, mut out, MAX_PROPS) == MAX_PROPS
+        assert edt_prop_eq(out[0u64], buf[0u64])
+        assert edt_prop_eq(out[(MAX_PROPS - 1u32).to_u64()], buf[(MAX_PROPS - 1u32).to_u64()])
+        assert EdFfiTestAbi.props_replace(h, buf, 0xFFFF_FFFFu32) == MAX_PROPS
+        assert EdFfiTestAbi.fill_props(h, mut out, MAX_PROPS) == MAX_PROPS
+    }
+
+    bow_v3_destroy(h)
+}
+
+// 3. Platforms replace, cap clamp, platform_set, and live player standing collision on new deck.
+test "ed_ffi_platforms_replace_and_collision" {
+    // Root the @export C symbol referenced by EdFfiTestAbi in this test binary.
+    assert bow_v3_fill_platforms(0u64, std.ffi.MutPtr.null<BowPlatform>(), 0u32) == 0u32
+
+    let h: u64 = bow_v3_create(0xED13u32, 0u32, 0u32)
+    assert h != 0u64
+
+    provide { EdFfiTestAbi } {
+        let out: [BowPlatform; 48] = [zero_platform(); 48]
+
+        // Clear all platforms and verify null-pointer rejection for count > 0.
+        assert bow_ed_platforms_replace(h, Option.None, 0u32) == 0u32
+        assert EdFfiTestAbi.fill_platforms(h, mut out, BOW_MAX_PLATFORMS) == 0u32
+        assert bow_ed_platforms_replace(h, Option.None, 2u32) == 0u32
+
+        // Place a brand-new elevated deck 8 m above terrain at (0, 20).
+        let dx: f32 = 0.0f32
+        let dz: f32 = 20.0f32
+        let th: f32 = terrain_height(dx, dz)
+        let deck_y: f32 = th + 8.0f32
+        let deck: BowPlatform = BowPlatform {
+            cx: dx,
+            top_y: deck_y,
+            cz: dz,
+            base_y: platform_min_terrain_y(dx, dz, 4.0f32, 4.0f32) - PLAT_FOUNDATION_SINK,
+            hx: 4.0f32,
+            hz: 4.0f32,
+            deck_thick: 0.0f32,
+            kind: PLAT_TOWER,
+            launch_vy: 0.0f32,
+            nudge_x: 0.0f32,
+            nudge_z: 0.0f32,
+            flags: PLAT_FLAG_BLOCK_CREATURES | PLAT_FLAG_HAS_BRAZIERS,
+        }
+        let bridge: BowPlatform = BowPlatform {
+            cx: 12.0f32,
+            top_y: deck_y,
+            cz: dz,
+            base_y: platform_min_terrain_y(12.0f32, dz, 3.0f32, 2.0f32) - PLAT_FOUNDATION_SINK,
+            hx: 3.0f32,
+            hz: 2.0f32,
+            deck_thick: 0.75f32,
+            kind: PLAT_BRIDGE,
+            launch_vy: 0.0f32,
+            nudge_x: 0.0f32,
+            nudge_z: 0.0f32,
+            flags: 0u32,
+        }
+        let items: [BowPlatform; 2] = [deck, bridge]
+        assert EdFfiTestAbi.platforms_replace(h, items, 2u32) == 2u32
+        assert EdFfiTestAbi.fill_platforms(h, mut out, BOW_MAX_PLATFORMS) == 2u32
+        assert edt_plat_eq(out[0u64], deck) && edt_plat_eq(out[1u64], bridge)
+
+        let done: u32 = bow_ed_rebuild_dirty(h, 0u32)
+        assert (done & (ED_REBUILD_FLOW | ED_REBUILD_SDF)) == (ED_REBUILD_FLOW | ED_REBUILD_SDF)
+
+        // Drop player 1.5 m above the newly replaced deck and confirm landing & standing on it.
+        let stood: bool = match std.hot.try_with_box_mut<WorldV3, bool>(h, |mut w: WorldV3| -> bool {
+            let fr: BowFrame = zero_frame()
+            WorldV3.set_pose3(mut w, dx, deck_y + 1.5f32, dz, 0.0f32, 0.0f32, 0u32)
+            w.sim.vx = 0.0f32
+            w.sim.vy = 0.0f32
+            w.sim.vz = 0.0f32
+            let t: u32 = 0u32
+            while t < 150u32 {
+                let _n: u32 = edt_step(mut w, 0u32, FIXED_DT, mut fr)
+                t += 1u32
+            }
+            let on_plat: bool = (fr.flags & FLAG_ON_PLATFORM) != 0u32
+            let grounded: bool = (fr.flags & FLAG_GROUNDED) != 0u32
+            on_plat && grounded && edt_near(w.sim.py, deck_y, 0.05f32) && w.sim.py > th + 7.5f32
+        }) {
+            Option.Some(v) => v,
+            Option.None => false,
+        }
+        assert stood
+
+        // Swap-remove bridge, verify OOB rejection, then remove deck -> player falls below deck_y.
+        assert EdFfiTestAbi.platform_set(h, 3u32, bridge) == 0u32
+        assert bow_ed_platform_set(h, 1u32, Option.None) == 1u32
+        assert bow_ed_platforms_replace(h, Option.None, 0u32) == 0u32
+        let fell: bool = match std.hot.try_with_box_mut<WorldV3, bool>(h, |mut w: WorldV3| -> bool {
+            let fr: BowFrame = zero_frame()
+            let t: u32 = 0u32
+            while t < 90u32 {
+                let _n: u32 = edt_step(mut w, 0u32, FIXED_DT, mut fr)
+                t += 1u32
+            }
+            w.sim.py < deck_y - 1.5f32 && (fr.flags & FLAG_ON_PLATFORM) == 0u32
+        }) {
+            Option.Some(v) => v,
+            Option.None => false,
+        }
+        assert fell
+
+        // > BOW_MAX_PLATFORMS clamps safely to BOW_MAX_PLATFORMS (48).
+        let big: [BowPlatform; 56] = [deck; 56]
+        assert EdFfiTestAbi.platforms_replace(h, big, BOW_MAX_PLATFORMS + 8u32) == BOW_MAX_PLATFORMS
+        assert EdFfiTestAbi.fill_platforms(h, mut out, BOW_MAX_PLATFORMS) == BOW_MAX_PLATFORMS
+        assert EdFfiTestAbi.platform_set(h, BOW_MAX_PLATFORMS, bridge) == 0u32
+    }
+
+    bow_v3_destroy(h)
+}
+
+// 4. All 6 arrow kinds tuning matrix + OOB + extreme/NaN/Inf clamps + exact reset.
+test "ed_ffi_all_6_arrows_tuning_matrix" {
+    let h: u64 = bow_v3_create(0xED14u32, 0u32, 0u32)
+    assert h != 0u64
+
+    let base: ArrowTuningScale = default_arrow_tuning()
+    let qnan: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let snan: f32 = std.f32.from_bits(0x7F80_0001u32)
+    let nnan: f32 = std.f32.from_bits(0xFFC0_0000u32)
+    let pinf: f32 = std.f32.from_bits(0x7F80_0000u32)
+    let ninf: f32 = std.f32.from_bits(0xFF80_0000u32)
+
+    let want: [ArrowTuningScale; 6] = [base; 6]
+    let k: u32 = 0u32
+    while k < ARROW_KIND_COUNT_V6 {
+        let fk: f32 = k.to_f32()
+        // Extreme low/high clamps (both directions).
+        assert bow_ed_set_arrow_tuning(h, k, -100.0f32, 0.0f32, 0.05f32, 5.01f32, 99.0f32, 1.0e9f32) == 1u32
+        let c1: ArrowTuningScale = match std.hot.try_with_box<WorldV3, ArrowTuningScale>(h, |w: WorldV3| -> ArrowTuningScale {
+            w.arrow_tuning[k.to_u64()]
+        }) { Option.Some(v) => v, Option.None => base }
+        assert c1.speed_scale == ARROW_TUNE_MIN && c1.grav_scale == ARROW_TUNE_MIN && c1.dmg_scale == ARROW_TUNE_MIN
+        assert c1.aoe_scale == ARROW_TUNE_MAX && c1.cd_scale == ARROW_TUNE_MAX && c1.draw_scale == ARROW_TUNE_MAX
+
+        assert bow_ed_set_arrow_tuning(h, k, 1.0e9f32, 42.0f32, 7.5f32, -0.0f32, -5.0f32, -1.0e9f32) == 1u32
+        let c2: ArrowTuningScale = match std.hot.try_with_box<WorldV3, ArrowTuningScale>(h, |w: WorldV3| -> ArrowTuningScale {
+            w.arrow_tuning[k.to_u64()]
+        }) { Option.Some(v) => v, Option.None => base }
+        assert c2.speed_scale == ARROW_TUNE_MAX && c2.grav_scale == ARROW_TUNE_MAX && c2.dmg_scale == ARROW_TUNE_MAX
+        assert c2.aoe_scale == ARROW_TUNE_MIN && c2.cd_scale == ARROW_TUNE_MIN && c2.draw_scale == ARROW_TUNE_MIN
+
+        // Distinct valid in-range tuning per arrow kind.
+        let tgt: ArrowTuningScale = ArrowTuningScale {
+            speed_scale: 0.5f32 + fk * 0.4f32,
+            grav_scale: 0.25f32 + fk * 0.3f32,
+            dmg_scale: 1.1f32 + fk * 0.5f32,
+            aoe_scale: 0.8f32 + fk * 0.25f32,
+            cd_scale: 0.4f32 + fk * 0.2f32,
+            draw_scale: 0.6f32 + fk * 0.35f32,
+        }
+        assert bow_ed_set_arrow_tuning(
+            h, k, tgt.speed_scale, tgt.grav_scale, tgt.dmg_scale, tgt.aoe_scale, tgt.cd_scale, tgt.draw_scale,
+        ) == 1u32
+
+        // NaN / sNaN / -NaN / +Inf / -Inf must be ignored and keep prior finite values.
+        assert bow_ed_set_arrow_tuning(h, k, qnan, snan, nnan, pinf, ninf, qnan) == 1u32
+        let after_nan: ArrowTuningScale = match std.hot.try_with_box<WorldV3, ArrowTuningScale>(h, |w: WorldV3| -> ArrowTuningScale {
+            w.arrow_tuning[k.to_u64()]
+        }) { Option.Some(v) => v, Option.None => base }
+        assert edt_tune_eq(after_nan, tgt)
+
+        // Mixed call: only the finite field updates.
+        let new_dmg: f32 = 2.0f32 + fk * 0.1f32
+        assert bow_ed_set_arrow_tuning(h, k, pinf, qnan, new_dmg, ninf, snan, nnan) == 1u32
+        tgt.dmg_scale = new_dmg
+        want[k.to_u64()] = tgt
+        k += 1u32
+    }
+
+    // OOB arrow kinds must return 0 and leave all 6 kinds intact.
+    assert bow_ed_set_arrow_tuning(h, 6u32, 2.0f32, 2.0f32, 2.0f32, 2.0f32, 2.0f32, 2.0f32) == 0u32
+    assert bow_ed_set_arrow_tuning(h, 99u32, 2.0f32, 2.0f32, 2.0f32, 2.0f32, 2.0f32, 2.0f32) == 0u32
+    assert bow_ed_set_arrow_tuning(h, 0xFFFF_FFFFu32, 2.0f32, 2.0f32, 2.0f32, 2.0f32, 2.0f32, 2.0f32) == 0u32
+
+    let all_ok: bool = match std.hot.try_with_box<WorldV3, bool>(h, |w: WorldV3| -> bool {
+        let i: u32 = 0u32
+        while i < ARROW_KIND_COUNT_V6 {
+            if !edt_tune_eq(w.arrow_tuning[i.to_u64()], want[i.to_u64()]) { return false }
+            i += 1u32
+        }
+        true
+    }) { Option.Some(v) => v, Option.None => false }
+    assert all_ok
+
+    // Reset restores exact bit-identical 1.0 baseline on all 6 arrow kinds.
+    assert bow_ed_reset_arrow_tuning(h) == 1u32
+    let reset_ok: bool = match std.hot.try_with_box<WorldV3, bool>(h, |w: WorldV3| -> bool {
+        let i: u32 = 0u32
+        while i < ARROW_KIND_COUNT_V6 {
+            if !edt_tune_eq(w.arrow_tuning[i.to_u64()], base) { return false }
+            i += 1u32
+        }
+        true
+    }) { Option.Some(v) => v, Option.None => false }
+    assert reset_ok
+
+    bow_v3_destroy(h)
+}
+
+// 5. 200 seeded random shrine-lit & relic-found toggles checked against reference bitmasks.
+test "ed_ffi_shrine_rebind_and_relic_toggle_fuzz" {
+    let h: u64 = bow_v3_create(0xED15u32, 0u32, 0u32)
+    assert h != 0u64
+    assert bow_v6_set_mode(h, BOW_MODE_STORY) == 1u32
+
+    let want_allies: [u32; 5] = [0u32, 60u32, 180u32, 500u32, 2500u32]
+    let want_mood: [u32; 5] = [
+        BOW_MOOD_GOLDEN_HOUR,
+        BOW_MOOD_AMBER_DUSK,
+        BOW_MOOD_STORM_TWILIGHT,
+        BOW_MOOD_BLOOD_ECLIPSE,
+        BOW_MOOD_BLOOD_ECLIPSE,
+    ]
+
+    let rng: u64 = 0x9E37_79B9_7F4A_7C15u64
+    let ref_shrines: u32 = 0u32
+    let ref_relics: u32 = 0u32
+
+    let step: u32 = 0u32
+    while step < 200u32 {
+        let pick: u32 = edt_next_u32(mut rng) & 1u32
+        let val: u32 = edt_next_u32(mut rng) & 1u32
+        if pick == 0u32 {
+            let idx: u32 = edt_next_u32(mut rng) % BOW_MAX_SHRINES
+            assert bow_v6_set_shrine_lit(h, idx, val) == 1u32
+            let bit: u32 = 1u32 << idx
+            ref_shrines = if val == 1u32 { ref_shrines | bit } else { ref_shrines & (~bit) }
+        } else {
+            let idx: u32 = edt_next_u32(mut rng) % BOW_MAX_RELICS
+            assert bow_v6_set_relic_found(h, idx, val) == 1u32
+            let bit: u32 = 1u32 << idx
+            ref_relics = if val == 1u32 { ref_relics | bit } else { ref_relics & (~bit) }
+        }
+
+        let lit_cnt: u32 = edt_popcount(ref_shrines)
+        let rel_cnt: u32 = edt_popcount(ref_relics)
+        let exp_ally: u32 = want_allies[lit_cnt.to_u64()]
+        let exp_mood: u32 = want_mood[lit_cnt.to_u64()]
+
+        let ok: bool = match std.hot.try_with_box<WorldV3, bool>(h, |w: WorldV3| -> bool {
+            assert w.shrines.shrines_lit_mask == ref_shrines
+            assert w.story.shrines_lit_mask == ref_shrines
+            assert w.hud.shrines_lit_mask == ref_shrines
+            assert w.story.shrines_lit_count == lit_cnt
+            assert w.shrines.relics_mask == ref_relics
+            assert w.story.relics_mask == ref_relics
+            assert w.hud.relics_mask == ref_relics
+            assert ShrineSystem.relic_count(w.shrines) == rel_cnt
+            assert w.director.ally_target == exp_ally
+            assert w.story.target_mood == exp_mood
+            assert w.mood.target_id == exp_mood
+            if lit_cnt < BOW_MAX_SHRINES {
+                assert w.boss.phase == BOSS_PHASE_IDLE
+            } else {
+                assert w.boss.phase == BOSS_PHASE_ECLIPSE
+            }
+            let exp_secret: u32 = if rel_cnt == BOW_MAX_RELICS { 1u32 } else { 0u32 }
+            assert w.story.secret_ending_ready == exp_secret
+            assert w.rpg.max_hp >= 100.0f32 && w.rpg.hp >= 0.0f32 && w.rpg.hp <= w.rpg.max_hp
+            true
+        }) { Option.Some(v) => v, Option.None => false }
+        assert ok
+
+        step += 1u32
+    }
+
+    bow_v3_destroy(h)
+}
+
+// 6. Story (0) / Watcher (1) / Eclipse (2) damage scaling, OSP, score multiplier, and VICTORY grades.
+test "ed_ffi_difficulty_full_victory_scoring" {
+    let diffs: [u32; 3] = [BOW_DIFF_STORY, BOW_DIFF_WATCHER, BOW_DIFF_ECLIPSE]
+    let dmgs: [f32; 3] = [0.0f32; 3]
+    let scores: [u32; 3] = [0u32; 3]
+    let grades: [u32; 3] = [0u32; 3]
+    let osps: [u32; 3] = [0u32; 3]
+
+    let di: u64 = 0u64
+    while di < 3u64 {
+        let diff: u32 = diffs[di]
+        let h: u64 = bow_v3_create(0xED16u32, 0u32, 1u32)
+        assert h != 0u64
+        assert bow_v6_set_mode(h, BOW_MODE_STORY) == 1u32
+        assert bow_v6_set_difficulty(h, diff) == 1u32
+        assert bow_v6_get_difficulty(h) == diff
+        let r: (f32, u32, u32, u32) = match std.hot.try_with_box_mut<WorldV3, (f32, u32, u32, u32)>(
+            h,
+            |mut w: WorldV3| -> (f32, u32, u32, u32) { edt_play_to_victory(mut w) },
+        ) {
+            Option.Some(v) => v,
+            Option.None => (0.0f32, 0u32, 0u32, 0u32),
+        }
+        bow_v3_destroy(h)
+        dmgs[di] = r.0
+        scores[di] = r.1
+        grades[di] = r.2
+        osps[di] = r.3
+        di += 1u64
+    }
+
+    // Damage taken ordering: Story < Watcher < Eclipse.
+    assert dmgs[0u64] < dmgs[1u64] && dmgs[1u64] < dmgs[2u64]
+    assert edt_near(dmgs[0u64], 40.0f32 * DIFF_STORY_DMG_MULT, 0.05f32)
+    assert edt_near(dmgs[1u64], 40.0f32, 0.05f32)
+    assert edt_near(dmgs[2u64], 40.0f32 * DIFF_ECLIPSE_DMG_MULT, 0.05f32)
+
+    // Eclipse yields strictly higher score (1.5x multiplier) than Watcher.
+    assert scores[1u64] > 0u32
+    assert scores[0u64] == scores[1u64]
+    assert scores[2u64] > scores[1u64]
+    assert scores[2u64] >= scores[1u64] + (scores[1u64] / 2u32) - 1u32
+
+    // All 3 reached valid VICTORY grades with OSP intact.
+    assert grades[0u64] >= BOW_GRADE_C && grades[0u64] <= BOW_GRADE_S
+    assert grades[1u64] >= BOW_GRADE_C && grades[1u64] <= BOW_GRADE_S
+    assert grades[2u64] >= BOW_GRADE_C && grades[2u64] <= BOW_GRADE_S
+    assert osps[0u64] == 1u32 && osps[1u64] == 1u32 && osps[2u64] == 1u32
+}
+
+// 7. Null, invalid, and destroyed handle safety + OOB index rejection across all bow_ed_* & bow_v6_set_*.
+test "ed_ffi_null_and_invalid_handle_safety" {
+    let stale: u64 = bow_v3_create(0xED17u32, 0u32, 0u32)
+    assert stale != 0u64
+    bow_v3_destroy(stale)
+
+    let bad_handles: [u64; 4] = [0u64, 0xDEAD_BEEF_CAFE_BABEu64, 0xFFFF_FFFF_FFFF_FFFFu64, stale]
+    let hi: u64 = 0u64
+    while hi < 4u64 {
+        let bh: u64 = bad_handles[hi]
+        // All 20 exported bow_ed_* functions.
+        assert bow_ed_set_ctrl(bh, 0xFFFF_FFFFu32, 1.0f32, 1u32) == 0u32
+        assert bow_ed_get_ctrl(bh, Option.None) == 0u32
+        assert bow_ed_get_ctrl(bh, Option.Some(std.ffi.MutPtr.null<BowEdCtrl>())) == 0u32
+        assert bow_ed_entity_list(bh, 0u32, Option.None, 16u32) == 0u32
+        assert bow_ed_entity_list(bh, 0xFFFF_FFFFu32, Option.Some(std.ffi.MutPtr.null<BowEdEntityInfo>()), 16u32) == 0u32
+        assert bow_ed_entity_spawn(bh, 1u32, 3u32, 0u64, Option.None, Option.None) == 0u32
+        assert bow_ed_entity_despawn(bh, 0x0000_0001_0000_0000u64) == 0u32
+        assert bow_ed_entity_get_trs(bh, 0x0000_0001_0000_0000u64, Option.None, Option.None) == 0u32
+        assert bow_ed_entity_set_trs(bh, 0x0000_0001_0000_0000u64, Option.None, 0u64) == 0u32
+        assert bow_ed_entity_tags(bh, 0x0000_0001_0000_0000u64, 0xFFu32, 0u32, Option.None) == 0u32
+        assert bow_ed_props_replace(bh, Option.None, 0u32) == 0u32
+        assert bow_ed_props_replace(bh, Option.None, 10u32) == 0u32
+        assert bow_ed_prop_set(bh, 0u32, Option.None) == 0u32
+        assert bow_ed_platforms_replace(bh, Option.None, 0u32) == 0u32
+        assert bow_ed_platforms_replace(bh, Option.None, 4u32) == 0u32
+        assert bow_ed_platform_set(bh, 0u32, Option.None) == 0u32
+        assert bow_ed_shrines_replace(bh, Option.None, 0u32) == 0u32
+        assert bow_ed_shrines_replace(bh, Option.None, 4u32) == 0u32
+        assert bow_ed_shrine_set(bh, 0u32, Option.None) == 0u32
+        assert bow_ed_terrain_patch(bh, 0u32, 0u32, Option.None) == 0u32
+        let ts: f32 = bow_ed_terrain_sample(bh, 0.0f32, 0.0f32)
+        assert edt_is_finite(ts) && ts.to_bits() == terrain_height(0.0f32, 0.0f32).to_bits()
+        assert bow_ed_vfx_set_desc(bh, 0u32, Option.None, 1u32) == 0u32
+        assert bow_ed_rebuild_dirty(bh, ED_REBUILD_ALL) == 0u32
+        assert bow_ed_set_arrow_tuning(bh, 0u32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32) == 0u32
+        assert bow_ed_reset_arrow_tuning(bh) == 0u32
+
+        // All 6 exported bow_v6_set_* functions.
+        assert bow_v6_set_mode(bh, BOW_MODE_STORY) == 0u32
+        assert bow_v6_set_mood_override(bh, 0i32) == 0u32
+        assert bow_v6_set_mood_override(bh, -1i32) == 0u32
+        assert bow_v6_set_ally_target(bh, 100u32) == 0u32
+        assert bow_v6_set_relic_found(bh, 0u32, 1u32) == 0u32
+        assert bow_v6_set_shrine_lit(bh, 0u32, 1u32) == 0u32
+        assert bow_v6_set_difficulty(bh, BOW_DIFF_STORY) == 0u32
+        hi += 1u64
+    }
+
+    // Valid handle with null pointers and out-of-range indices.
+    let h: u64 = bow_v3_create(0xED18u32, 0u32, 0u32)
+    assert h != 0u64
+
+    assert bow_ed_get_ctrl(h, Option.None) == 0u32
+    assert bow_ed_get_ctrl(h, Option.Some(std.ffi.MutPtr.null<BowEdCtrl>())) == 0u32
+    assert bow_ed_entity_list(h, 0u32, Option.None, 8u32) == 0u32
+    assert bow_ed_entity_list(h, 0u32, Option.Some(std.ffi.MutPtr.null<BowEdEntityInfo>()), 8u32) == 0u32
+    assert bow_ed_entity_list(h, 0xFFFF_FFFFu32, Option.None, 0u32) == 0u32
+    assert bow_ed_entity_despawn(h, 0u64) == 0u32
+    assert bow_ed_entity_despawn(h, 0xFFFF_FFFF_FFFF_FFFFu64) == 0u32
+    assert bow_ed_entity_get_trs(h, 0xFFFF_FFFF_FFFF_FFFFu64, Option.None, Option.None) == 0u32
+    assert bow_ed_entity_set_trs(h, 0xFFFF_FFFF_FFFF_FFFFu64, Option.None, 0u64) == 0u32
+    assert bow_ed_entity_tags(h, 0xFFFF_FFFF_FFFF_FFFFu64, 1u32, 0u32, Option.None) == 0u32
+    assert bow_ed_props_replace(h, Option.None, 1u32) == 0u32
+    assert bow_ed_props_replace(h, Option.Some(std.ffi.Ptr.null<BowProp>()), 1u32) == 0u32
+    assert bow_ed_prop_set(h, MAX_PROPS, Option.None) == 0u32
+    assert bow_ed_prop_set(h, 0xFFFF_FFFFu32, Option.None) == 0u32
+    assert bow_ed_platforms_replace(h, Option.None, 1u32) == 0u32
+    assert bow_ed_platforms_replace(h, Option.Some(std.ffi.Ptr.null<BowPlatform>()), 1u32) == 0u32
+    assert bow_ed_platform_set(h, BOW_MAX_PLATFORMS, Option.None) == 0u32
+    assert bow_ed_platform_set(h, 0xFFFF_FFFFu32, Option.None) == 0u32
+    assert bow_ed_shrines_replace(h, Option.None, 1u32) == 0u32
+    assert bow_ed_shrines_replace(h, Option.Some(std.ffi.Ptr.null<BowEdShrine>()), 1u32) == 0u32
+    assert bow_ed_shrine_set(h, ED_MAX_SHRINES, Option.None) == 0u32
+    assert bow_ed_shrine_set(h, 0xFFFF_FFFFu32, Option.None) == 0u32
+    assert bow_ed_terrain_patch(h, ED_TERR_TILES_X, 0u32, Option.None) == 0u32
+    assert bow_ed_terrain_patch(h, 0u32, ED_TERR_TILES_Z, Option.None) == 0u32
+    assert bow_ed_terrain_patch(h, 0u32, 0u32, Option.None) == 0u32
+    assert bow_ed_terrain_patch(h, 0u32, 0u32, Option.Some(std.ffi.Ptr.null<f32>())) == 0u32
+    assert bow_ed_vfx_set_desc(h, VFX_MAX_EFFECTS, Option.None, 1u32) == 0u32
+    assert bow_ed_vfx_set_desc(h, 0xFFFF_FFFFu32, Option.None, 1u32) == 0u32
+    assert bow_ed_vfx_set_desc(h, 0u32, Option.None, 0u32) == 0u32
+    assert bow_ed_vfx_set_desc(h, 0u32, Option.None, 1u32) == 0u32
+    assert bow_ed_vfx_set_desc(h, 0u32, Option.Some(std.ffi.Ptr.null<vfx_core.VfxEffectDesc>()), 1u32) == 0u32
+    assert bow_ed_set_arrow_tuning(h, ARROW_KIND_COUNT_V6, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32) == 0u32
+    assert bow_ed_set_arrow_tuning(h, 0xFFFF_FFFFu32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32) == 0u32
+
+    assert bow_v6_set_mode(h, BOW_MODE_COUNT) == 0u32
+    assert bow_v6_set_mode(h, 0xFFFF_FFFFu32) == 0u32
+    assert bow_v6_set_mood_override(h, BOW_MOOD_COUNT.to_i32()) == 0u32
+    assert bow_v6_set_mood_override(h, 9999i32) == 0u32
+    assert bow_v6_set_relic_found(h, BOW_MAX_RELICS, 1u32) == 0u32
+    assert bow_v6_set_relic_found(h, 0xFFFF_FFFFu32, 0u32) == 0u32
+    assert bow_v6_set_shrine_lit(h, BOW_MAX_SHRINES, 1u32) == 0u32
+    assert bow_v6_set_shrine_lit(h, 0xFFFF_FFFFu32, 0u32) == 0u32
+    assert bow_v6_set_difficulty(h, BOW_DIFF_COUNT) == 0u32
+    assert bow_v6_set_difficulty(h, 0xFFFF_FFFFu32) == 0u32
+
+    // Also verify OOB indices with non-null buffers via the C ABI.
+    provide { EdFfiTestAbi } {
+        let infos: [BowEdEntityInfo; 4] = [edt_zero_entity_info(); 4]
+        assert EdFfiTestAbi.entity_list(h, 0xFFFF_FFFFu32, mut infos, 4u32) == 0u32
+        assert EdFfiTestAbi.entity_list(h, 0u32, mut infos, 0u32) == 0u32
+        let p: BowProp = zero_prop()
+        assert EdFfiTestAbi.prop_set(h, MAX_PROPS, p) == 0u32
+        assert EdFfiTestAbi.prop_set(h, 0xFFFF_FFFFu32, p) == 0u32
+        let pl: BowPlatform = zero_platform()
+        assert EdFfiTestAbi.platform_set(h, BOW_MAX_PLATFORMS, pl) == 0u32
+        let sh: BowEdShrine = zero_ed_shrine()
+        assert EdFfiTestAbi.shrine_set(h, ED_MAX_SHRINES, sh) == 0u32
+        let shs: [BowEdShrine; 20] = [sh; 20]
+        assert EdFfiTestAbi.shrines_replace(0u64, shs, 20u32) == 0u32
+        let delta: [f32; 256] = [0.0f32; 256]
+        assert EdFfiTestAbi.terrain_patch(h, ED_TERR_TILES_X, 0u32, delta) == 0u32
+        assert EdFfiTestAbi.terrain_patch(h, 0u32, ED_TERR_TILES_Z, delta) == 0u32
+    }
+
+    bow_v3_destroy(h)
+}

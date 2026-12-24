@@ -277,7 +277,9 @@ static void vx_ensure_atmos(const EdHostBridge *host) {
     }
     ed_atmos_init(&g_atmos, path_arg);
     if (g_atmos.json_path[0]) {
-        NSString *ns = [NSString stringWithUTF8String:g_atmos.json_path];
+        char rp[1024];
+        ed_core_resolve_read_path(g_atmos.json_path, rp, sizeof(rp));
+        NSString *ns = [NSString stringWithUTF8String:rp];
         if (ns && [[NSFileManager defaultManager] fileExistsAtPath:ns]) {
             (void)ed_atmos_load(&g_atmos, NULL);
         }
@@ -300,8 +302,10 @@ static void vx_ensure_mat_cpu(const EdHostBridge *host) {
     }
     ed_mat_studio_defaults(&g_mat_studio, ov_arg);
     if (host && host->build_dir && host->build_dir[0]) {
-        snprintf(g_mat_studio.sheet_path, sizeof(g_mat_studio.sheet_path),
-                 "%s/pbr_contact_sheet.png", host->build_dir);
+        char raw_sheet[512];
+        snprintf(raw_sheet, sizeof(raw_sheet), "%s/pbr_contact_sheet.png", host->build_dir);
+        ed_core_resolve_write_path(raw_sheet, g_mat_studio.sheet_path,
+                                   sizeof(g_mat_studio.sheet_path));
     }
     (void)ed_mat_studio_load_overrides(&g_mat_studio, NULL);
     g_mat_cpu_inited = true;
@@ -675,6 +679,23 @@ static void vx_seed_names(void) {
     g_vfx.names_seeded = true;
 }
 
+void ed_ws_vfx_seed_moods(EdDocument *doc);
+void ed_ws_vfx_seed_moods(EdDocument *doc) {
+    if (!doc) return;
+    if (doc->mood_count < VFX_MOOD_COUNT) {
+        bool was_empty = (doc->mood_count == 0u);
+        for (uint32_t i = doc->mood_count; i < VFX_MOOD_COUNT; ++i) {
+            doc->moods[i] = vx_make_default_mood(i);
+            snprintf(doc->mood_names[i], sizeof(doc->mood_names[i]), "%s", kMoodDefaultNames[i]);
+        }
+        doc->mood_count = VFX_MOOD_COUNT;
+        if (was_empty) doc->active_mood = 0u;
+    } else if (doc->mood_count > ED_MAX_MOODS) {
+        doc->mood_count = ED_MAX_MOODS;
+    }
+    if (doc->active_mood >= doc->mood_count) doc->active_mood = 0u;
+}
+
 static void vx_ensure_doc_defaults(EdDocument *doc) {
     vx_seed_names();
     if (!doc) return;
@@ -686,16 +707,7 @@ static void vx_ensure_doc_defaults(EdDocument *doc) {
     } else if (doc->vfx_count > VFX_MAX_EFFECTS) {
         doc->vfx_count = VFX_MAX_EFFECTS;
     }
-    if (doc->mood_count == 0u) {
-        for (uint32_t i = 0u; i < VFX_MOOD_COUNT; ++i) {
-            doc->moods[i] = vx_make_default_mood(i);
-            snprintf(doc->mood_names[i], sizeof(doc->mood_names[i]), "%s", kMoodDefaultNames[i]);
-        }
-        doc->mood_count = VFX_MOOD_COUNT;
-        doc->active_mood = 0u;
-    } else if (doc->mood_count > ED_MAX_MOODS) {
-        doc->mood_count = ED_MAX_MOODS;
-    }
+    ed_ws_vfx_seed_moods(doc);
     if (doc->active_mood >= doc->mood_count) doc->active_mood = 0u;
     if (g_vfx.mood_b >= doc->mood_count) g_vfx.mood_b = (doc->mood_count > 1u) ? 1u : 0u;
     if (g_vfx.sel_fx >= doc->vfx_count) g_vfx.sel_fx = 0u;
@@ -2532,6 +2544,10 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
                 live_ov = &g_mat_studio.overrides[g_mat_studio.selected];
             }
             uint32_t sg_act = ed_shader_graph_draw(&g_shader_graph, body, live_ov);
+            if ((sg_act & ED_SG_ACT_OVERRIDE_UPDATED) != 0u && g_mat_cpu_inited) {
+                g_mat_studio.override_gen++;
+                g_mat_studio.dirty = true;
+            }
             if ((sg_act & ED_SG_ACT_SAVED_METAL) != 0u && g_shader_ed_inited) {
                 (void)ed_shader_ed_refresh_files(&g_shader_ed);
             }

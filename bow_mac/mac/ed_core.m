@@ -15,6 +15,7 @@
 #import <Metal/Metal.h>
 
 #include "ed_core.h"
+#include "ed_keybinds.h"
 
 #include <assert.h>
 #include <math.h>
@@ -24,6 +25,7 @@
 #include <string.h>
 
 /* Internal cross-TU hooks defined in ed_undo.c and ed_persist.m */
+extern void     ed_ws_vfx_seed_moods(EdDocument *doc);
 extern void     ed_undo_pie_begin(void);
 extern uint32_t ed_undo_pie_end(bool keep_changes);
 extern bool     ed_persist_save_layout(const EdHostBridge *host,
@@ -699,24 +701,10 @@ static void run_action(EdActionId act) {
         case ED_ACT_WS_5: ed_core_set_workspace(ED_WS_VFX);        break;
         case ED_ACT_WS_6: ed_core_set_workspace(ED_WS_STORY);      break;
         case ED_ACT_PALETTE:
-            g_ed.palette_open = !g_ed.palette_open;
-            if (g_ed.palette_open) {
-                g_ed.shortcuts_open = false;
-                g_ed.settings_open = false;
-                if (g_tmap_inited) g_tmap.modal_open = false;
-                if (g_codex_inited) ed_codex_close(&g_codex);
-                if (g_feats_inited) ed_feats_close(&g_feats);
-            }
+            ed_core_open_palette(!g_ed.palette_open);
             break;
         case ED_ACT_SHORTCUTS:
-            g_ed.shortcuts_open = !g_ed.shortcuts_open;
-            if (g_ed.shortcuts_open) {
-                g_ed.palette_open = false;
-                g_ed.settings_open = false;
-                if (g_tmap_inited) g_tmap.modal_open = false;
-                if (g_codex_inited) ed_codex_close(&g_codex);
-                if (g_feats_inited) ed_feats_close(&g_feats);
-            }
+            ed_core_open_shortcuts(!g_ed.shortcuts_open);
             break;
         case ED_ACT_CONSOLE:
             ed_core_toggle_console(false);
@@ -757,7 +745,7 @@ static void run_action(EdActionId act) {
             } else if (g_ed.shortcuts_open) {
                 g_ed.shortcuts_open = false;
             } else if (g_ed.settings_open) {
-                g_ed.settings_open = false;
+                ed_core_open_settings(false);
             } else if (g_tmap_inited && g_tmap.modal_open) {
                 g_tmap.modal_open = false;
             } else if (g_codex_inited && g_codex.modal_open) {
@@ -1484,12 +1472,140 @@ bool ed_core_register_cmd(const EdCmdItem *item) {
 
 void ed_core_open_palette(bool open) {
     g_ed.palette_open = open;
-    if (open) g_ed.shortcuts_open = false;
+    if (open) {
+        g_ed.shortcuts_open = false;
+        if (g_ed.settings_open) ed_core_open_settings(false);
+        if (g_tmap_inited) g_tmap.modal_open = false;
+        if (g_codex_inited) ed_codex_close(&g_codex);
+        if (g_feats_inited) ed_feats_close(&g_feats);
+    }
 }
 
 void ed_core_open_shortcuts(bool open) {
     g_ed.shortcuts_open = open;
-    if (open) g_ed.palette_open = false;
+    if (open) {
+        g_ed.palette_open = false;
+        if (g_ed.settings_open) ed_core_open_settings(false);
+        if (g_tmap_inited) g_tmap.modal_open = false;
+        if (g_codex_inited) ed_codex_close(&g_codex);
+        if (g_feats_inited) ed_feats_close(&g_feats);
+    }
+}
+
+bool ed_core_in_app_bundle(void) {
+    @autoreleasepool {
+        NSString *bp = [NSBundle mainBundle].bundlePath;
+        return (bp != nil && [bp hasSuffix:@".app"]);
+    }
+}
+
+static NSString *ed_core_user_dir_ns(bool create_dir) {
+    if (!ed_core_in_app_bundle()) return nil;
+    NSArray<NSString *> *dirs =
+        NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
+    NSString *base = (dirs.count > 0)
+        ? dirs.firstObject
+        : [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support"];
+    if (!base.length) return nil;
+    NSString *bow = [base stringByAppendingPathComponent:@"bow"];
+    if (create_dir) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:bow
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+    }
+    return bow;
+}
+
+const char *ed_core_user_write_dir(void) {
+    static char s_user_dir[1024];
+    @autoreleasepool {
+        NSString *bow = ed_core_user_dir_ns(true);
+        if (!bow || !bow.UTF8String) return NULL;
+        snprintf(s_user_dir, sizeof(s_user_dir), "%s", bow.UTF8String);
+        return s_user_dir;
+    }
+}
+
+static NSString *ed_core_map_user_overlay(const char *rel_or_dev, NSString *user_dir) {
+    if (!rel_or_dev || !rel_or_dev[0] || !user_dir.length) return nil;
+    NSString *in_s = [NSString stringWithUTF8String:rel_or_dev];
+    if (!in_s.length) return nil;
+
+    NSString *rel = nil;
+    if ([in_s hasPrefix:@"/"]) {
+        NSString *std_in = [in_s stringByStandardizingPath];
+        NSString *std_ud = [user_dir stringByStandardizingPath];
+        if ([std_in isEqualToString:std_ud] ||
+            [std_in hasPrefix:[std_ud stringByAppendingString:@"/"]]) {
+            return std_in;
+        }
+        NSString *bp = [[NSBundle mainBundle].bundlePath stringByStandardizingPath];
+        NSString *res = [bp stringByAppendingPathComponent:@"Contents/Resources"];
+        if (res.length && [std_in hasPrefix:[res stringByAppendingString:@"/"]]) {
+            rel = [std_in substringFromIndex:res.length + 1u];
+        } else if (bp.length && [std_in hasPrefix:[bp stringByAppendingString:@"/"]]) {
+            rel = [std_in substringFromIndex:bp.length + 1u];
+        } else {
+            return nil; /* external absolute path (e.g. ~/Desktop, /tmp) */
+        }
+    } else {
+        rel = in_s;
+    }
+
+    while ([rel hasPrefix:@"./"]) {
+        rel = [rel substringFromIndex:2u];
+    }
+    while ([rel hasPrefix:@"/"]) {
+        rel = [rel substringFromIndex:1u];
+    }
+    if (!rel.length || [rel isEqualToString:@"."]) return user_dir;
+    if ([rel isEqualToString:@"build/ed_layout.json"]) {
+        rel = @"ed_layout.json";
+    }
+    return [user_dir stringByAppendingPathComponent:rel];
+}
+
+void ed_core_resolve_write_path(const char *rel_or_dev, char *out, size_t cap) {
+    if (!out || cap == 0u) return;
+    if (!rel_or_dev || !rel_or_dev[0]) { out[0] = '\0'; return; }
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", rel_or_dev);
+    @autoreleasepool {
+        NSString *ud = ed_core_user_dir_ns(true);
+        if (ud) {
+            NSString *mapped = ed_core_map_user_overlay(tmp, ud);
+            if (mapped.length && mapped.UTF8String) {
+                NSString *parent = [mapped stringByDeletingLastPathComponent];
+                if (parent.length) {
+                    [[NSFileManager defaultManager] createDirectoryAtPath:parent
+                                              withIntermediateDirectories:YES
+                                                               attributes:nil
+                                                                    error:nil];
+                }
+                snprintf(tmp, sizeof(tmp), "%s", mapped.UTF8String);
+            }
+        }
+    }
+    snprintf(out, cap, "%s", tmp);
+}
+
+void ed_core_resolve_read_path(const char *rel_or_dev, char *out, size_t cap) {
+    if (!out || cap == 0u) return;
+    if (!rel_or_dev || !rel_or_dev[0]) { out[0] = '\0'; return; }
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", rel_or_dev);
+    @autoreleasepool {
+        NSString *ud = ed_core_user_dir_ns(false);
+        if (ud) {
+            NSString *mapped = ed_core_map_user_overlay(tmp, ud);
+            if (mapped.length && mapped.UTF8String &&
+                [[NSFileManager defaultManager] fileExistsAtPath:mapped]) {
+                snprintf(tmp, sizeof(tmp), "%s", mapped.UTF8String);
+            }
+        }
+    }
+    snprintf(out, cap, "%s", tmp);
 }
 
 EdConsole *ed_core_console(void) {
@@ -1623,8 +1739,14 @@ EdSettingsState *ed_core_settings(void) {
     return &g_settings;
 }
 
+const struct EdKeybindsState *ed_core_keybinds(void) {
+    ensure_settings_init();
+    return ed_settings_get_keybinds();
+}
+
 void ed_core_open_settings(bool open) {
     ensure_settings_init();
+    bool was_open = g_ed.settings_open;
     g_ed.settings_open = open;
     if (open) {
         g_ed.palette_open = false;
@@ -1632,6 +1754,11 @@ void ed_core_open_settings(bool open) {
         if (g_tmap_inited) g_tmap.modal_open = false;
         if (g_codex_inited) ed_codex_close(&g_codex);
         if (g_feats_inited) ed_feats_close(&g_feats);
+    } else if (was_open) {
+        if (g_ed.shot_mode || (g_ed.host && g_ed.host->headless)) {
+            g_settings.auto_persist = false;
+        }
+        (void)ed_settings_flush_dirty(&g_settings);
     }
 }
 
@@ -1791,6 +1918,9 @@ static void draw_tmap_and_settings_modals(uint32_t draw_w, uint32_t draw_h,
         uint32_t sact = ed_settings_draw_modal(&g_settings, &g_ed.settings_open, &disp);
         if ((sact & ED_SET_ACT_EDITOR) != 0u) {
             g_ed.gizmo.snap_on = g_settings.cur.grid_snap;
+            if (g_settings.cur.grid_snap_m >= 0.05f) {
+                g_ed.gizmo.snap_move = g_settings.cur.grid_snap_m;
+            }
         }
     }
     if (g_codex_inited && g_codex.modal_open) {
@@ -1880,6 +2010,9 @@ bool ed_core_init(EdHostBridge *host) {
     ensure_settings_init();
     g_settings.auto_persist = (host && !host->headless);
     g_ed.gizmo.snap_on = g_settings.cur.grid_snap;
+    if (g_settings.cur.grid_snap_m >= 0.05f) {
+        g_ed.gizmo.snap_move = g_settings.cur.grid_snap_m;
+    }
     g_codex_inited = false;
     ensure_codex_init();
     g_feats_inited = false;
@@ -1894,7 +2027,9 @@ bool ed_core_init(EdHostBridge *host) {
     ed_ws_vfx_init(host);
     ed_ws_story_init(host);
 
+    ed_ws_vfx_seed_moods(g_ed.doc);
     (void)ed_persist_load_all(host, g_ed.doc);
+    ed_ws_vfx_seed_moods(g_ed.doc);
 
     g_ed.initialized = true;
     return true;
@@ -2145,19 +2280,57 @@ bool ed_pie_get_keep_changes(void) {
 /* 8. Main Per-Frame Tick & 4-Tier Input Firewall                             */
 /* -------------------------------------------------------------------------- */
 
+static int32_t action_to_kb(EdActionId act) {
+    switch (act) {
+        case ED_ACT_TOGGLE_PIE:    return (int32_t)ED_KB_PLAY_TOGGLE_EDITOR;
+        case ED_ACT_TOGGLE_PIE_F1: return (int32_t)ED_KB_PLAY_TOGGLE_EDITOR_ALT;
+        case ED_ACT_WS_1:          return (int32_t)ED_KB_ED_WS_1;
+        case ED_ACT_WS_2:          return (int32_t)ED_KB_ED_WS_2;
+        case ED_ACT_WS_3:          return (int32_t)ED_KB_ED_WS_3;
+        case ED_ACT_WS_4:          return (int32_t)ED_KB_ED_WS_4;
+        case ED_ACT_WS_5:          return (int32_t)ED_KB_ED_WS_5;
+        case ED_ACT_WS_6:          return (int32_t)ED_KB_ED_WS_6;
+        case ED_ACT_PALETTE:       return (int32_t)ED_KB_ED_PALETTE;
+        case ED_ACT_SETTINGS:      return (int32_t)ED_KB_ED_SETTINGS;
+        case ED_ACT_SHORTCUTS:     return (int32_t)ED_KB_ED_HELP;
+        case ED_ACT_CONSOLE:       return (int32_t)ED_KB_PLAY_CONSOLE;
+        case ED_ACT_UNDO:          return (int32_t)ED_KB_ED_UNDO;
+        case ED_ACT_REDO:          return (int32_t)ED_KB_ED_REDO;
+        case ED_ACT_SAVE:          return (int32_t)ED_KB_ED_SAVE;
+        case ED_ACT_TOOL_SELECT:   return (int32_t)ED_KB_ED_SELECT;
+        case ED_ACT_TOOL_MOVE:     return (int32_t)ED_KB_ED_MOVE;
+        case ED_ACT_TOOL_ROTATE:   return (int32_t)ED_KB_ED_ROTATE;
+        case ED_ACT_TOOL_SCALE:    return (int32_t)ED_KB_ED_SCALE;
+        case ED_ACT_FOCUS_SEL:     return (int32_t)ED_KB_ED_FOCUS;
+        default:                   return -1;
+    }
+}
+
 static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
                           bool text_active, bool modal_open, bool rmb_held) {
     uint8_t n = in->key_count > 8u ? 8u : in->key_count;
     uint32_t mods = in->mods & (ED_MOD_SHIFT | ED_MOD_CTRL | ED_MOD_OPT | ED_MOD_CMD);
+    const EdKeybindsState *kb = ed_core_keybinds();
 
     for (uint8_t i = 0u; i < n; ++i) {
         uint16_t key = in->key_down[i];
 
-        /* ` / Shift+` belongs to ed_console_tick_and_draw (unless typing in a text box). */
-        if (!text_active && !modal_open && key == ED_KEY_GRAVE &&
-            (mods == ED_MOD_NONE || mods == ED_MOD_SHIFT)) {
-            g_ed.consumed_key = true;
-            continue;
+        /* Console toggle: default ` / Shift+` belongs to ed_console_tick_and_draw;
+         * if rebound away from ` we toggle directly here. */
+        if (!text_active && !modal_open) {
+            bool con_match = ed_keybinds_matches(kb, ED_KB_PLAY_CONSOLE, key, mods);
+            if (con_match) {
+                if (!(key == ED_KEY_GRAVE && (mods == ED_MOD_NONE || mods == ED_MOD_SHIFT))) {
+                    ed_core_toggle_console(false);
+                }
+                g_ed.consumed_key = true;
+                continue;
+            }
+            if (key == ED_KEY_GRAVE && mods == ED_MOD_SHIFT &&
+                ed_keybinds_matches(kb, ED_KB_PLAY_CONSOLE, ED_KEY_GRAVE, ED_MOD_NONE)) {
+                g_ed.consumed_key = true;
+                continue;
+            }
         }
 
         /* Tier 1: Active text input (typing 'q', 'w', 'Tab', etc. NEVER leaks!). */
@@ -2166,9 +2339,9 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
             if (key == ED_KEY_ESC && mods == ED_MOD_NONE) {
                 if (g_ed.palette_open) g_ed.palette_open = false;
                 else ed_ui_clear_active();
-            } else if (mods == ED_MOD_CMD && key == ED_KEY_K) {
+            } else if (ed_keybinds_matches(kb, ED_KB_ED_PALETTE, key, mods)) {
                 run_action(ED_ACT_PALETTE);
-            } else if (mods == ED_MOD_CMD && key == ED_KEY_S) {
+            } else if (ed_keybinds_matches(kb, ED_KB_ED_SAVE, key, mods)) {
                 if (!(g_ed.ws == ED_WS_VFX && ed_ws_vfx_wants_text()) &&
                     !(g_ed.ws == ED_WS_STORY && ed_ws_story_wants_text())) {
                     run_action(ED_ACT_SAVE);
@@ -2182,7 +2355,7 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
         /* Tier 1b: Modal open (e.g. ? shortcut sheet, Settings, Tactical Map). */
         if (modal_open) {
             g_ed.consumed_key = true;
-            if (g_ed.settings_open && g_settings_inited && g_settings.rebinding_idx >= 0) {
+            if (g_ed.settings_open && g_settings_inited && ed_settings_is_rebinding(&g_settings)) {
                 continue; /* let ed_settings_draw_modal capture the rebind key (incl. Esc) */
             }
             if (key == ED_KEY_ESC && mods == ED_MOD_NONE) {
@@ -2191,7 +2364,7 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
                 } else if (g_ed.shortcuts_open) {
                     g_ed.shortcuts_open = false;
                 } else if (g_ed.settings_open) {
-                    g_ed.settings_open = false;
+                    ed_core_open_settings(false);
                 } else if (g_feats_inited && g_feats.modal_open) {
                     ed_feats_close(&g_feats);
                 } else if (g_codex_inited && g_codex.modal_open) {
@@ -2201,20 +2374,20 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
                 } else if (g_photo_inited && g_photo.active) {
                     ed_photo_set_active(&g_photo, false, g_photo.mood_idx);
                 }
-            } else if (mods == ED_MOD_CMD && key == ED_KEY_K) {
+            } else if (ed_keybinds_matches(kb, ED_KB_ED_PALETTE, key, mods)) {
                 run_action(ED_ACT_PALETTE);
-            } else if (mods == ED_MOD_CMD && key == ED_KEY_COMMA) {
+            } else if (ed_keybinds_matches(kb, ED_KB_ED_SETTINGS, key, mods)) {
                 run_action(ED_ACT_SETTINGS);
-            } else if (mods == ED_MOD_NONE && key == ED_KEY_M &&
+            } else if (ed_keybinds_matches(kb, ED_KB_PLAY_TACTICAL_MAP, key, mods) &&
                        g_tmap_inited && g_tmap.modal_open) {
                 g_tmap.modal_open = false;
-            } else if (mods == ED_MOD_NONE && key == ED_KEY_J &&
+            } else if (ed_keybinds_matches(kb, ED_KB_PLAY_LORE_CODEX, key, mods) &&
                        g_codex_inited && g_codex.modal_open) {
                 ed_codex_close(&g_codex);
             } else if (mods == ED_MOD_SHIFT && key == ED_KEY_J &&
                        g_feats_inited && g_feats.modal_open) {
                 ed_feats_close(&g_feats);
-            } else if (mods == ED_MOD_SHIFT && key == ED_KEY_SLASH) {
+            } else if (ed_keybinds_matches(kb, ED_KB_ED_HELP, key, mods)) {
                 g_ed.shortcuts_open = false;
             }
             continue;
@@ -2222,19 +2395,20 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
 
         /* PLAY mode: only intercept explicit editor toggle / Cmd chords / F3 / F8. */
         if (g_ed.mode == ED_MODE_PLAY) {
-            if ((key == ED_KEY_TAB || key == ED_KEY_F1) && mods == ED_MOD_NONE) {
+            if (ed_keybinds_matches(kb, ED_KB_PLAY_TOGGLE_EDITOR, key, mods) ||
+                ed_keybinds_matches(kb, ED_KB_PLAY_TOGGLE_EDITOR_ALT, key, mods)) {
                 g_ed.consumed_key = true;
                 run_action(ED_ACT_TOGGLE_PIE);
             } else if (key == ED_KEY_TAB && mods == ED_MOD_SHIFT) {
                 g_ed.consumed_key = true;
                 run_action(ED_ACT_PLAY_FROM_HERE);
-            } else if (key == ED_KEY_K && mods == ED_MOD_CMD) {
+            } else if (ed_keybinds_matches(kb, ED_KB_ED_PALETTE, key, mods)) {
                 g_ed.consumed_key = true;
                 run_action(ED_ACT_PALETTE);
-            } else if (key == ED_KEY_COMMA && mods == ED_MOD_CMD) {
+            } else if (ed_keybinds_matches(kb, ED_KB_ED_SETTINGS, key, mods)) {
                 g_ed.consumed_key = true;
                 run_action(ED_ACT_SETTINGS);
-            } else if (key == ED_KEY_S && mods == ED_MOD_CMD) {
+            } else if (ed_keybinds_matches(kb, ED_KB_ED_SAVE, key, mods)) {
                 g_ed.consumed_key = true;
                 run_action(ED_ACT_SAVE);
             } else if (key == ED_KEY_S && mods == (ED_MOD_CMD | ED_MOD_OPT)) {
@@ -2246,15 +2420,15 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
             } else if (key == ED_KEY_F8 && mods == ED_MOD_NONE) {
                 g_ed.consumed_key = true;
                 run_action(ED_ACT_SIM_EJECT);
-            } else if (key == ED_KEY_O && mods == ED_MOD_NONE &&
+            } else if (ed_keybinds_matches(kb, ED_KB_PLAY_PHOTO_MODE, key, mods) &&
                        !(g_ed.host && g_ed.host->in_game_menu)) {
                 g_ed.consumed_key = true;
                 ed_core_toggle_photo();
-            } else if (key == ED_KEY_M && mods == ED_MOD_NONE &&
+            } else if (ed_keybinds_matches(kb, ED_KB_PLAY_TACTICAL_MAP, key, mods) &&
                        !(g_ed.host && g_ed.host->in_game_menu)) {
                 g_ed.consumed_key = true;
                 ed_core_toggle_tactical_map();
-            } else if (key == ED_KEY_J && mods == ED_MOD_NONE &&
+            } else if (ed_keybinds_matches(kb, ED_KB_PLAY_LORE_CODEX, key, mods) &&
                        !(g_ed.host && g_ed.host->in_game_menu)) {
                 g_ed.consumed_key = true;
                 ed_core_toggle_codex();
@@ -2268,19 +2442,27 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
             continue;
         }
 
-        /* EDIT / SIM mode: match single-source kShortcuts[] first. */
+        /* EDIT / SIM mode: while RMB flycam is held, Q/W/E/R belong to camera navigation. */
+        if (rmb_held && mods == ED_MOD_NONE &&
+            (key == ED_KEY_Q || key == ED_KEY_W || key == ED_KEY_E || key == ED_KEY_R)) {
+            g_ed.consumed_key = true;
+            continue;
+        }
+
+        /* Match single-source kShortcuts[] (remappable actions query live ed_keybinds). */
         uint32_t ws_bit = CTX_WS(g_ed.ws);
         bool handled = false;
         for (uint32_t s = 0u; s < kShortcutCount; ++s) {
             const EdShortcutDesc *sc = &kShortcuts[s];
             if ((sc->ctx_mask & ws_bit) == 0u) continue;
-            if (sc->mods != mods || sc->key != key) continue;
-
-            /* While RMB flycam is held, Q/W/E/R belong to camera navigation. */
-            if (rmb_held && mods == ED_MOD_NONE &&
-                (key == ED_KEY_Q || key == ED_KEY_W || key == ED_KEY_E || key == ED_KEY_R)) {
-                handled = true;
-                break;
+            int32_t kba = action_to_kb((EdActionId)sc->action_id);
+            if (kba >= 0) {
+                if (!ed_keybinds_matches(kb, (EdKbAction)kba, key, mods)) continue;
+            } else if (sc->action_id == ED_ACT_WS_DELEGATE &&
+                       g_ed.ws == ED_WS_WORLD && sc->key == ED_KEY_B && sc->mods == ED_MOD_NONE) {
+                if (!ed_keybinds_matches(kb, ED_KB_ED_BRUSH, key, mods)) continue;
+            } else {
+                if (sc->mods != mods || sc->key != key) continue;
             }
 
             if (sc->action_id != ED_ACT_WS_DELEGATE) {
@@ -2388,13 +2570,20 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
         g_ed.drag_owner = ED_OWNER_NONE;
     }
 
-    /* Poll external file watcher & 60 s autosave in EDIT (never during PIE). */
+    /* Poll external file watcher & configurable autosave in EDIT (never during PIE/shot/headless). */
     if (g_ed.mode == ED_MODE_EDIT && !g_ed.pie_active && g_ed.doc) {
         (void)ed_persist_poll_watch(g_ed.host, g_ed.doc, now_s);
-        if (!g_ed.autosave_armed) {
+        bool allow_autosave = !g_ed.shot_mode && !(g_ed.host && g_ed.host->headless) &&
+                              (!g_settings_inited || g_settings.cur.auto_save);
+        double autosave_sec = (g_settings_inited && g_settings.cur.auto_save_sec >= 10)
+                                  ? (double)g_settings.cur.auto_save_sec
+                                  : ED_AUTOSAVE_SEC;
+        if (!allow_autosave) {
+            g_ed.autosave_armed = false;
+        } else if (!g_ed.autosave_armed) {
             g_ed.last_autosave_s = now_s;
             g_ed.autosave_armed = true;
-        } else if (now_s - g_ed.last_autosave_s >= ED_AUTOSAVE_SEC) {
+        } else if (now_s - g_ed.last_autosave_s >= autosave_sec) {
             g_ed.last_autosave_s = now_s;
             if (ed_undo_dirty_mask() != 0u) {
                 (void)ed_persist_autosave(g_ed.host, g_ed.doc);
@@ -2415,7 +2604,8 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
                     (g_ed.ws == ED_WS_STORY && ed_ws_story_wants_text()));
     bool other_text = ed_ui_is_text_active() || g_ed.prev_want_text || g_ed.palette_open || ws_text;
     bool allow_con_toggle = !other_modal && !other_text &&
-        ((in->mods & (ED_MOD_CMD | ED_MOD_CTRL | ED_MOD_OPT)) == 0u);
+        ((in->mods & (ED_MOD_CMD | ED_MOD_CTRL | ED_MOD_OPT)) == 0u) &&
+        ed_keybinds_matches(ed_core_keybinds(), ED_KB_PLAY_CONSOLE, ED_KEY_GRAVE, ED_MOD_NONE);
     bool modal_open = other_modal || con_was_open;
     bool text_active = other_text || con_was_open;
     bool jump_in = is_playground_jump_in();
@@ -2439,6 +2629,7 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
                 uint32_t pact = ed_photo_draw(&g_photo, photo_blocked ? NULL : in, w_pt, h_pt, dt);
                 if ((pact & ED_PHOTO_ACT_CLOSE) != 0u) {
                     ed_photo_set_active(&g_photo, false, g_photo.mood_idx);
+                    g_ed.consumed_key = true;
                 }
             } else {
                 draw_pie_border(w_pt, h_pt);

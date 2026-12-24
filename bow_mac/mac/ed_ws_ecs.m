@@ -1768,11 +1768,23 @@ static void ecs_draw_bottom_dock(EdWsCtx *ctx) {
     } else if (g_ecs.bottom_tab == 4) {
         /* Deterministic .keys input-tape recorder / player & divergence detector */
         if (!g_replay_inited) {
-            char rdir[512];
+            char raw_rdir[512], rdir[1024];
             if (ctx->host && ctx->host->assets_dir && ctx->host->assets_dir[0]) {
-                snprintf(rdir, sizeof(rdir), "%s/replays", ctx->host->assets_dir);
+                snprintf(raw_rdir, sizeof(raw_rdir), "%s/replays", ctx->host->assets_dir);
             } else {
-                snprintf(rdir, sizeof(rdir), "assets/replays");
+                snprintf(raw_rdir, sizeof(raw_rdir), "assets/replays");
+            }
+            ed_core_resolve_write_path(raw_rdir, rdir, sizeof(rdir));
+            if (ed_core_in_app_bundle()) {
+                @autoreleasepool {
+                    NSString *nd = [NSString stringWithUTF8String:rdir];
+                    if (nd.length) {
+                        [[NSFileManager defaultManager] createDirectoryAtPath:nd
+                                                  withIntermediateDirectories:YES
+                                                                   attributes:nil
+                                                                        error:nil];
+                    }
+                }
             }
             ed_replay_init(&g_replay, rdir);
             g_replay_inited = true;

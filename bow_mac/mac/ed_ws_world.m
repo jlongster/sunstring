@@ -18,6 +18,7 @@
 #import <Foundation/Foundation.h>
 
 #include "ed_core.h"
+#include "ed_keybinds.h"
 #include "ed_terrain.h"
 #include "ed_world_gen.h"
 #include "ed_level_doctor.h"
@@ -171,11 +172,19 @@ typedef struct EdWorldState {
     bool              insp_dragging;
     uint8_t           pad2, pad3;
 
-    /* Last save/load status */
+    /* Active level filename (default "valley.json") & last save/load status */
+    char              active_level_file[128];
     char              status_msg[96];
 } EdWorldState;
 
-static EdWorldState   g_ws;
+extern void ed_ws_vfx_seed_moods(EdDocument *doc);
+
+static EdWorldState        g_ws;
+static NSMutableDictionary *g_ws_loaded_root = nil;
+static BowPlatform         g_default_plats[BOW_MAX_PLATFORMS];
+static uint64_t            g_default_plat_uids[BOW_MAX_PLATFORMS];
+static uint32_t            g_default_plat_count = 0u;
+static bool                g_default_plats_captured = false;
 static EdPrefabLib    g_prefabs;
 static EdAssetBrowser g_assets;
 static bool           g_prefabs_inited;
@@ -313,8 +322,28 @@ static BowEdMood ws_default_golden_mood(void) {
     };
 }
 
+static void ws_capture_default_platforms(const EdHostBridge *host, const EdDocument *doc) {
+    if (g_default_plats_captured) return;
+    if (doc && doc->platform_count > 0u) {
+        uint32_t n = doc->platform_count > BOW_MAX_PLATFORMS ? BOW_MAX_PLATFORMS : doc->platform_count;
+        memcpy(g_default_plats, doc->platforms, sizeof(BowPlatform) * (size_t)n);
+        memcpy(g_default_plat_uids, doc->platform_uids, sizeof(uint64_t) * (size_t)n);
+        g_default_plat_count = n;
+        g_default_plats_captured = true;
+    } else if (host && host->tmap_platforms && host->tmap_platform_count > 0u) {
+        uint32_t n = host->tmap_platform_count > BOW_MAX_PLATFORMS ? BOW_MAX_PLATFORMS : host->tmap_platform_count;
+        memcpy(g_default_plats, host->tmap_platforms, sizeof(BowPlatform) * (size_t)n);
+        memset(g_default_plat_uids, 0, sizeof(uint64_t) * (size_t)n);
+        g_default_plat_count = n;
+        g_default_plats_captured = true;
+    }
+}
+
 static BowEdMood *ws_active_mood(EdDocument *doc) {
     if (!doc) return NULL;
+    if (doc->mood_count < 5u) {
+        ed_ws_vfx_seed_moods(doc);
+    }
     if (doc->mood_count == 0u) {
         doc->moods[0] = ws_default_golden_mood();
         snprintf(doc->mood_names[0], sizeof(doc->mood_names[0]), "Golden Hour");
@@ -1665,11 +1694,32 @@ static bool ws_on_prefab_stamp(void *user,
 
 static void ws_ensure_prefabs(const EdHostBridge *host) {
     if (!g_prefabs_inited) {
-        char dir[512];
+        char raw_dir[512], dir[1024];
         if (host && host->assets_dir && host->assets_dir[0]) {
-            snprintf(dir, sizeof(dir), "%s/prefabs", host->assets_dir);
+            snprintf(raw_dir, sizeof(raw_dir), "%s/prefabs", host->assets_dir);
         } else {
-            snprintf(dir, sizeof(dir), "assets/prefabs");
+            snprintf(raw_dir, sizeof(raw_dir), "assets/prefabs");
+        }
+        ed_core_resolve_write_path(raw_dir, dir, sizeof(dir));
+        if (ed_core_in_app_bundle()) {
+            @autoreleasepool {
+                NSFileManager *fm = [NSFileManager defaultManager];
+                NSString *src = [NSString stringWithUTF8String:raw_dir];
+                NSString *dst = [NSString stringWithUTF8String:dir];
+                if (dst.length) {
+                    [fm createDirectoryAtPath:dst withIntermediateDirectories:YES attributes:nil error:nil];
+                    if (src.length && ![src isEqualToString:dst]) {
+                        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:src error:nil];
+                        for (NSString *it in items) {
+                            if (![it hasSuffix:@".json"]) continue;
+                            NSString *dp = [dst stringByAppendingPathComponent:it];
+                            if (![fm fileExistsAtPath:dp]) {
+                                [fm copyItemAtPath:[src stringByAppendingPathComponent:it] toPath:dp error:nil];
+                            }
+                        }
+                    }
+                }
+            }
         }
         ed_prefabs_init(&g_prefabs, dir);
         g_prefabs_inited = true;
@@ -1768,6 +1818,18 @@ static void ws_asset_on_spawn(void *user, const EdAssetEntry *entry) {
         }
         ed_ui_toast(ED_TOAST_WARN, "No active world to spawn %s", entry->name);
         return;
+    }
+    if (entry->type == ED_ASSET_TYPE_PJSON &&
+        (ws_name_has_ci(entry->rel_path, "props_ruins") ||
+         ws_name_has_ci(entry->abs_path, "props_ruins"))) {
+        if (ctx->host && ctx->host->spawn_ruin) {
+            float sp[4];
+            ws_compute_spawn_pos(ctx, sp);
+            ctx->host->spawn_ruin(ctx->host->user, entry->name,
+                                  sp[0], sp[1], sp[2], 0.0f, 1.0f);
+            ed_ui_toast(ED_TOAST_OK, "Spawned ruin %s", entry->name);
+            return;
+        }
     }
     uint32_t kind = PROP_STONE;
     if (ws_name_has_ci(entry->name, "pine"))        kind = PROP_PINE;
@@ -2894,6 +2956,10 @@ void ed_ws_world_init(EdHostBridge *host) {
     g_ws.last_host  = host;
     g_ws.filter_cat = -1;
     g_ws.tod_hours  = 17.6f;
+    snprintf(g_ws.active_level_file, sizeof(g_ws.active_level_file), "valley.json");
+    g_ws_loaded_root = nil;
+    g_default_plats_captured = false;
+    g_default_plat_count = 0u;
     (void)ed_terrain_init(&g_ws.terrain, 1337u);
     g_prefabs_inited  = false;
     g_prefabs_scanned = false;
@@ -2919,6 +2985,9 @@ void ed_ws_world_shutdown(void) {
     g_level_doctor_inited = false;
     g_spline_inited = false;
     g_light_rig_inited = false;
+    g_ws_loaded_root = nil;
+    g_default_plats_captured = false;
+    g_default_plat_count = 0u;
     memset(&g_ws, 0, sizeof(g_ws));
 }
 
@@ -3136,7 +3205,15 @@ void ed_ws_world_draw(EdWsCtx *ctx) {
         }
 
         bool gizmo_busy = false;
-        if (!ctx->game_view && doc && ctx->gizmo && g_ws.sel_count > 0u &&
+        bool lights_tab = (!ctx->game_view && g_ws.right_tab == 1 && g_ws.sky_sub_tab == 1);
+        if (lights_tab && ctx->gizmo && ctx->gframe && in) {
+            ws_ensure_light_rig();
+            uint32_t lact = ed_light_rig_manipulate_3d(&g_light_rig, ctx->gizmo,
+                                                       ctx->gframe, in, vp_hit);
+            gizmo_busy = (lact != ED_LIGHT_ACT_NONE) ||
+                         ed_gizmo_is_hot(ctx->gizmo) || ed_gizmo_is_active(ctx->gizmo);
+        }
+        if (!lights_tab && !ctx->game_view && doc && ctx->gizmo && g_ws.sel_count > 0u &&
             ctx->gizmo->tool != ED_TOOL_SELECT) {
             float pivot[4] = { 0, 0, 0, 1 };
             float pyaw = 0.0f;
@@ -3258,6 +3335,18 @@ bool ed_ws_world_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods) {
         return false;
     }
 
+    const EdKeybindsState *kb = ed_core_keybinds();
+    if (ed_keybinds_matches(kb, ED_KB_ED_BRUSH, key, mods)) {
+        ed_ws_world_set_brush_active(!g_ws.brush_active);
+        return true;
+    }
+    if (ctx->gizmo) {
+        if (ed_keybinds_matches(kb, ED_KB_ED_SELECT, key, mods)) { g_ws.brush_active = false; ctx->gizmo->tool = ED_TOOL_SELECT; return true; }
+        if (ed_keybinds_matches(kb, ED_KB_ED_MOVE,   key, mods)) { g_ws.brush_active = false; ctx->gizmo->tool = ED_TOOL_MOVE;   return true; }
+        if (ed_keybinds_matches(kb, ED_KB_ED_ROTATE, key, mods)) { g_ws.brush_active = false; ctx->gizmo->tool = ED_TOOL_ROTATE; return true; }
+        if (ed_keybinds_matches(kb, ED_KB_ED_SCALE,  key, mods)) { g_ws.brush_active = false; ctx->gizmo->tool = ED_TOOL_SCALE;  return true; }
+    }
+
     if (mods == ED_MOD_CMD) {
         if (key == ED_KEY_D)    { ws_duplicate_selection(ctx, 2.0f, 2.0f, true); return true; }
         if (key == ED_KEY_DOWN) { ws_snap_selection_to_ground(ctx); return true; }
@@ -3280,21 +3369,6 @@ bool ed_ws_world_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods) {
     if (mods != ED_MOD_NONE) return false;
 
     switch (key) {
-        case ED_KEY_B:
-            ed_ws_world_set_brush_active(!g_ws.brush_active);
-            return true;
-        case ED_KEY_Q:
-            if (ctx->gizmo) { g_ws.brush_active = false; ctx->gizmo->tool = ED_TOOL_SELECT; return true; }
-            break;
-        case ED_KEY_W:
-            if (ctx->gizmo) { g_ws.brush_active = false; ctx->gizmo->tool = ED_TOOL_MOVE; return true; }
-            break;
-        case ED_KEY_E:
-            if (ctx->gizmo) { g_ws.brush_active = false; ctx->gizmo->tool = ED_TOOL_ROTATE; return true; }
-            break;
-        case ED_KEY_R:
-            if (ctx->gizmo) { g_ws.brush_active = false; ctx->gizmo->tool = ED_TOOL_SCALE; return true; }
-            break;
         case ED_KEY_1:
             if (g_ws.brush_active) { g_ws.terrain.params.tool = ED_BRUSH_SCULPT; return true; }
             break;
@@ -3425,26 +3499,64 @@ bool ed_ws_world_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync
     if (!g_ws.initialized) ed_ws_world_init(host);
 
     @autoreleasepool {
-        NSString *dir = ws_levels_dir(host);
+        NSString *raw_dir = ws_levels_dir(host);
+        const char *active_c = g_ws.active_level_file[0] ? g_ws.active_level_file : "valley.json";
+        NSString *fname = [[NSString stringWithUTF8String:active_c] lastPathComponent];
+        if (!fname.length) fname = @"valley.json";
+        NSString *stem = [fname stringByDeletingPathExtension];
+        if (!stem.length) stem = @"valley";
+
+        char write_dir_c[1024];
+        ed_core_resolve_write_path(raw_dir.UTF8String, write_dir_c, sizeof(write_dir_c));
+        NSString *dir = [NSString stringWithUTF8String:write_dir_c] ?: raw_dir;
         NSError *fm_err = nil;
         [[NSFileManager defaultManager] createDirectoryAtPath:dir
                                   withIntermediateDirectories:YES
                                                    attributes:nil
                                                         error:&fm_err];
         NSString *bak = ws_backup_dir(host);
-        const char *bak_c = bak ? bak.UTF8String : NULL;
+        char bak_buf[1024] = {0};
+        const char *bak_c = NULL;
+        if (bak && bak.UTF8String) {
+            ed_core_resolve_write_path(bak.UTF8String, bak_buf, sizeof(bak_buf));
+            bak_c = bak_buf;
+        }
         char err[128] = {0};
 
-        NSMutableDictionary *root = [NSMutableDictionary dictionary];
+        /* Merge edited keys onto the existing level dictionary so all game-data
+         * keys (anchors, bounds, dawn_army_tiers, lore_monoliths, meadow_targets,
+         * onboarding_lanterns, palette, shrine_nodes, spawn, spawn_zones,
+         * tower_braziers, updrafts, zones, id, name, ...) are preserved. */
+        NSMutableDictionary *root = nil;
+        if (g_ws_loaded_root) {
+            root = [g_ws_loaded_root mutableCopy];
+        } else {
+            NSString *raw_jp = [raw_dir stringByAppendingPathComponent:fname];
+            char read_jp[1024];
+            ed_core_resolve_read_path(raw_jp.UTF8String, read_jp, sizeof(read_jp));
+            uint8_t *eraw = NULL;
+            size_t elen = 0u;
+            if (ed_persist_read_file(read_jp, &eraw, &elen) && eraw && elen > 0u) {
+                NSData *ed = [NSData dataWithBytesNoCopy:eraw length:elen freeWhenDone:YES];
+                id eobj = [NSJSONSerialization JSONObjectWithData:ed options:0 error:nil];
+                if ([eobj isKindOfClass:[NSDictionary class]]) {
+                    root = [(NSDictionary *)eobj mutableCopy];
+                }
+            } else {
+                free(eraw);
+            }
+        }
+        if (!root) root = [NSMutableDictionary dictionary];
         root[@"schema"]    = @1;
         root[@"base_seed"] = @(doc->base_seed);
         root[@"next_uid"]  = ws_uid_str(doc->next_uid);
 
         if (ed_terrain_has_delta(&g_ws.terrain)) {
-            NSString *hp = [dir stringByAppendingPathComponent:@"valley.hmap"];
+            NSString *hname = [stem stringByAppendingPathExtension:@"hmap"];
+            NSString *hp = [dir stringByAppendingPathComponent:hname];
             if (ed_terrain_save_hmap(&g_ws.terrain, hp.UTF8String, doc->base_seed,
                                      full_fsync, bak_c, err, sizeof(err))) {
-                root[@"hmap"] = @"valley.hmap";
+                root[@"hmap"] = hname;
             } else {
                 snprintf(g_ws.status_msg, sizeof(g_ws.status_msg), "hmap err: %s", err);
                 ed_ui_toast(ED_TOAST_ERR, "Save hmap failed: %s", err);
@@ -3452,10 +3564,11 @@ bool ed_ws_world_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync
             }
         }
         if (ed_terrain_has_splat(&g_ws.terrain)) {
-            NSString *sp = [dir stringByAppendingPathComponent:@"valley.splat"];
+            NSString *sname = [stem stringByAppendingPathExtension:@"splat"];
+            NSString *sp = [dir stringByAppendingPathComponent:sname];
             if (ed_terrain_save_splat(&g_ws.terrain, sp.UTF8String, doc->base_seed,
                                       full_fsync, bak_c, err, sizeof(err))) {
-                root[@"splat"] = @"valley.splat";
+                root[@"splat"] = sname;
             } else {
                 snprintf(g_ws.status_msg, sizeof(g_ws.status_msg), "splat err: %s", err);
                 ed_ui_toast(ED_TOAST_ERR, "Save splat failed: %s", err);
@@ -3612,15 +3725,18 @@ bool ed_ws_world_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync
             return false;
         }
 
-        NSString *jp = [dir stringByAppendingPathComponent:@"valley.json"];
-        bool ok = ed_persist_write_atomic(jp.UTF8String, json.bytes, (size_t)json.length,
+        NSString *raw_jp = [raw_dir stringByAppendingPathComponent:fname];
+        char write_jp[1024];
+        ed_core_resolve_write_path(raw_jp.UTF8String, write_jp, sizeof(write_jp));
+        bool ok = ed_persist_write_atomic(write_jp, json.bytes, (size_t)json.length,
                                           full_fsync, bak_c, err, sizeof(err));
         if (ok) {
+            g_ws_loaded_root = [root mutableCopy];
             ed_undo_mark_saved(ED_DOM_LEVEL);
             snprintf(g_ws.status_msg, sizeof(g_ws.status_msg),
-                     "Saved valley.json (%u props, %u plats)",
-                     doc->prop_count, doc->platform_count);
-            ed_ui_toast(ED_TOAST_OK, "Saved valley.json");
+                     "Saved %s (%u props, %u plats)",
+                     fname.UTF8String, doc->prop_count, doc->platform_count);
+            ed_ui_toast(ED_TOAST_OK, "Saved %s", fname.UTF8String);
         } else {
             snprintf(g_ws.status_msg, sizeof(g_ws.status_msg), "Save err: %s", err);
             ed_ui_toast(ED_TOAST_ERR, "Save failed: %s", err);
@@ -3629,23 +3745,57 @@ bool ed_ws_world_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync
     }
 }
 
+static bool ws_load_level_impl(EdHostBridge *host, EdDocument *doc,
+                               const char *filename, bool allow_direct_path);
+
 bool ed_ws_world_load(EdHostBridge *host, EdDocument *doc) {
     return ed_ws_world_load_file(host, doc, "valley.json");
 }
 
 bool ed_ws_world_load_file(EdHostBridge *host, EdDocument *doc, const char *filename) {
+    return ws_load_level_impl(host, doc, filename, false);
+}
+
+bool ed_ws_world_load_level_path(const char *path) {
+    if (!path || !path[0]) return false;
+    EdDocument *doc = ed_core_get_doc();
+    if (!doc) return false;
+    return ws_load_level_impl(g_ws.last_host, doc, path, true);
+}
+
+static bool ws_load_level_impl(EdHostBridge *host, EdDocument *doc,
+                               const char *filename, bool allow_direct_path) {
     if (!doc) return false;
     if (!g_ws.initialized) ed_ws_world_init(host);
+    if (host) g_ws.last_host = host;
+    else host = g_ws.last_host;
+
+    /* Snapshot built-in default platforms before any custom map replaces them. */
+    ws_capture_default_platforms(host, doc);
 
     @autoreleasepool {
         const char *req = (filename && filename[0]) ? filename : "valley.json";
-        NSString *fname = [[NSString stringWithUTF8String:req] lastPathComponent];
+        NSString *req_ns = [NSString stringWithUTF8String:req];
+        NSString *fname = [req_ns lastPathComponent];
         if (!fname.length) fname = @"valley.json";
         NSString *dir = ws_levels_dir(host);
-        NSString *jp  = [dir stringByAppendingPathComponent:fname];
+        char read_jp[1024] = {0};
+        bool found_direct = false;
+        if (allow_direct_path && req_ns.length && strchr(req, '/') != NULL) {
+            ed_core_resolve_read_path(req, read_jp, sizeof(read_jp));
+            NSString *cand = [NSString stringWithUTF8String:read_jp];
+            if (cand && [[NSFileManager defaultManager] fileExistsAtPath:cand]) {
+                dir = [req_ns stringByDeletingLastPathComponent];
+                found_direct = true;
+            }
+        }
+        if (!found_direct) {
+            NSString *jp = [dir stringByAppendingPathComponent:fname];
+            ed_core_resolve_read_path(jp.UTF8String, read_jp, sizeof(read_jp));
+        }
         uint8_t *raw = NULL;
         size_t rlen = 0u;
-        if (!ed_persist_read_file(jp.UTF8String, &raw, &rlen) || !raw || rlen == 0u) {
+        if (!ed_persist_read_file(read_jp, &raw, &rlen) || !raw || rlen == 0u) {
             free(raw);
             snprintf(g_ws.status_msg, sizeof(g_ws.status_msg), "Missing %s", fname.UTF8String);
             return false;
@@ -3658,6 +3808,9 @@ bool ed_ws_world_load_file(EdHostBridge *host, EdDocument *doc, const char *file
             return false;
         }
         NSDictionary *root = (NSDictionary *)obj;
+        snprintf(g_ws.active_level_file, sizeof(g_ws.active_level_file), "%s", fname.UTF8String);
+        g_ws_loaded_root = [root mutableCopy];
+        ed_ws_vfx_seed_moods(doc);
         uint32_t seed = ws_ju(root, @"base_seed", ws_ju(root, @"seed", doc->base_seed));
         doc->base_seed = seed;
         if (g_world_gen_inited) g_world_gen.seed = seed;
@@ -3704,6 +3857,15 @@ bool ed_ws_world_load_file(EdHostBridge *host, EdDocument *doc, const char *file
                     .flags = ws_ju(d, @"flags", 0u)
                 };
                 doc->platform_uids[i] = ws_parse_uid(d[@"uid"]);
+            }
+        } else if (g_default_plats_captured) {
+            /* Maps like valley.json omit "platforms" and expect built-in defaults. */
+            doc->platform_count = g_default_plat_count;
+            if (g_default_plat_count > 0u) {
+                memcpy(doc->platforms, g_default_plats,
+                       sizeof(BowPlatform) * (size_t)g_default_plat_count);
+                memcpy(doc->platform_uids, g_default_plat_uids,
+                       sizeof(uint64_t) * (size_t)g_default_plat_count);
             }
         }
 
@@ -3888,13 +4050,24 @@ bool ed_ws_world_load_file(EdHostBridge *host, EdDocument *doc, const char *file
             if (doc->mood_count > 0u && mi < doc->mood_count) {
                 doc->active_mood = mi;
             }
+            if (host && host->world_handle != 0ULL) {
+                (void)bow_v6_set_mood_override(host->world_handle, (int32_t)mi);
+            }
+        } else {
+            /* Maps like valley.json omit "mood"; reset cleanly to default mood 0. */
+            doc->active_mood = 0u;
+            if (host && host->world_handle != 0ULL) {
+                (void)bow_v6_set_mood_override(host->world_handle, 0);
+            }
         }
 
         /* Optional sibling binary heightmap & splat */
         char err[128] = {0};
         if ([root[@"hmap"] isKindOfClass:[NSString class]]) {
             NSString *hp = [dir stringByAppendingPathComponent:[(NSString *)root[@"hmap"] lastPathComponent]];
-            if (!ed_terrain_load_hmap(&g_ws.terrain, hp.UTF8String, seed, false, err, sizeof(err))) {
+            char read_hp[1024];
+            ed_core_resolve_read_path(hp.UTF8String, read_hp, sizeof(read_hp));
+            if (!ed_terrain_load_hmap(&g_ws.terrain, read_hp, seed, false, err, sizeof(err))) {
                 ed_ui_toast(ED_TOAST_WARN, "Skipped hmap: %s", err);
             }
         } else {
@@ -3902,7 +4075,9 @@ bool ed_ws_world_load_file(EdHostBridge *host, EdDocument *doc, const char *file
         }
         if ([root[@"splat"] isKindOfClass:[NSString class]]) {
             NSString *sp = [dir stringByAppendingPathComponent:[(NSString *)root[@"splat"] lastPathComponent]];
-            if (!ed_terrain_load_splat(&g_ws.terrain, sp.UTF8String, seed, false, err, sizeof(err))) {
+            char read_sp[1024];
+            ed_core_resolve_read_path(sp.UTF8String, read_sp, sizeof(read_sp));
+            if (!ed_terrain_load_splat(&g_ws.terrain, read_sp, seed, false, err, sizeof(err))) {
                 ed_ui_toast(ED_TOAST_WARN, "Skipped splat: %s", err);
             }
         } else {

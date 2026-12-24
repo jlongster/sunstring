@@ -277,6 +277,8 @@ typedef struct BowConfig {
     const char *shot_out;                                                       /* 280: --shot-out <path_or_dir> */
     const char *replay_path;                                                    /* 288: --replay <path.keys> */
     const char *record_keys_path;                                               /* 296: --record-keys <path.keys> */
+    /* v13 fields (304..311, zero implicit padding) */
+    const char *level_path;                                                     /* 304: --level <path> */
 } BowConfig;
 
 int32_t bow_mac_run(const BowConfig *cfg);
@@ -373,7 +375,7 @@ BOW_SA(sizeof(BowV3ShadeParams) == 16 && _Alignof(BowV3ShadeParams) == 4, "BowV3
 BOW_SA(sizeof(BowArrow) == 48 && _Alignof(BowArrow) == 4, "BowArrow size/align");
 BOW_SA(sizeof(BowEvent) == 32 && _Alignof(BowEvent) == 4, "BowEvent size/align");
 BOW_SA(sizeof(BowPlatform) == 48 && _Alignof(BowPlatform) == 4, "BowPlatform size/align");
-BOW_SA(sizeof(BowConfig) == 304 && _Alignof(BowConfig) == 8, "BowConfig size/align");
+BOW_SA(sizeof(BowConfig) == 312 && _Alignof(BowConfig) == 8, "BowConfig size/align");
 BOW_SA(offsetof(BowInput, reserved0) == 12 && offsetof(BowInput, buttons) == 16 && offsetof(BowInput, height) == 24, "BowInput offsets");
 BOW_SA(offsetof(BowProp, yaw) == 16 && offsetof(BowProp, kind) == 20 && offsetof(BowProp, radius) == 28, "BowProp offsets");
 BOW_SA(offsetof(BowFrame, inv_view_proj) == 64 && offsetof(BowFrame, light_view_proj) == 128, "BowFrame mat offsets");
@@ -403,6 +405,7 @@ BOW_SA(offsetof(BowConfig, dump_wav_path) == 224 && offsetof(BowConfig, record_p
 BOW_SA(offsetof(BowConfig, editor_mode) == 248 && offsetof(BowConfig, force_render_cap) == 252 && offsetof(BowConfig, shot_w_pt) == 256 && offsetof(BowConfig, shot_h_pt) == 260, "BowConfig v7 offsets a");
 BOW_SA(offsetof(BowConfig, shot_dpr) == 264 && offsetof(BowConfig, reserved_v7) == 268 && offsetof(BowConfig, editor_shot) == 272 && offsetof(BowConfig, shot_out) == 280, "BowConfig v7 offsets b");
 BOW_SA(offsetof(BowConfig, replay_path) == 288 && offsetof(BowConfig, record_keys_path) == 296, "BowConfig v7 offsets c");
+BOW_SA(offsetof(BowConfig, level_path) == 304, "BowConfig v13 offsets");
 #undef BOW_SA
 
 #endif /* BOW_HOST_MAC_H */

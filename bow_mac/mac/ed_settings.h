@@ -233,6 +233,12 @@ void ed_settings_revert(EdSettingsState *st);
 void ed_settings_reset_tab(EdSettingsState *st, EdSettingsTab tab);
 void ed_settings_reset_all(EdSettingsState *st);
 
+/* Live keybind registry & close-time dirty flush (used by ed_core) */
+struct EdKeybindsState;
+const struct EdKeybindsState *ed_settings_get_keybinds(void);
+bool                          ed_settings_is_rebinding(const EdSettingsState *st);
+bool                          ed_settings_flush_dirty(EdSettingsState *st);
+
 /* UI (call inside an active ed_ui_begin/end frame) */
 uint32_t ed_settings_draw_panel(EdSettingsState *st, EdRect r,
                                 const EdSettingsDisplayInfo *disp);

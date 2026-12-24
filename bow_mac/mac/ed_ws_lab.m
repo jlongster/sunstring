@@ -202,7 +202,9 @@ static void lab_ensure_bow_tuner(const EdHostBridge *host) {
     }
     ed_bow_tuner_init(&g_lab_bow_tuner, path_arg);
     if (g_lab_bow_tuner.file_path[0]) {
-        NSString *ns = [NSString stringWithUTF8String:g_lab_bow_tuner.file_path];
+        char rp[1024];
+        ed_core_resolve_read_path(g_lab_bow_tuner.file_path, rp, sizeof(rp));
+        NSString *ns = [NSString stringWithUTF8String:rp];
         if (ns && [[NSFileManager defaultManager] fileExistsAtPath:ns]) {
             (void)ed_bow_tuner_load(&g_lab_bow_tuner, NULL);
         }
