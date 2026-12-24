@@ -1,0 +1,1009 @@
+/// 4-tier flat-bypass Scene Graph (T0..T3), Trs32 math, and 1-hop rigid AttachmentTable.
+/// Pure Blood 0.0.21, zero std.Unsafe, zero recursion, zero heap allocs on warm propagate/resolve.
+namespace ecs_core;
+
+pub const HIER_FLAG_DIRTY: u32 = 1u32
+pub const HIER_SOCKET_MASK: u32 = 0x0Eu32
+pub const HIER_FLAG_VIEWMODEL: u32 = 16u32
+
+pub const SCENE_TIER_T0: u8 = 0u8
+pub const SCENE_TIER_T1: u8 = 1u8
+pub const SCENE_TIER_T2: u8 = 2u8
+pub const SCENE_TIER_T3: u8 = 3u8
+
+pub const SCENE_MAX_ATTACH_PER_HOST: u32 = 16u32
+pub const SCENE_MAX_ATTACHMENTS: u32 = 128u32
+
+pub const SCENE_ATTACH_CASCADE: u8 = 0u8
+pub const SCENE_ATTACH_DROP: u8 = 1u8
+pub const SCENE_ATTACH_TRANSFER: u8 = 2u8
+
+pub const SCENE_ATTACH_FLAG_ACTIVE: u8 = 1u8
+pub const SCENE_ATTACH_FLAG_DROPPED: u8 = 2u8
+
+pub const SCENE_ERR_OK: u32 = 0u32
+pub const SCENE_ERR_INVALID_SLOT: u32 = 1u32
+pub const SCENE_ERR_CYCLE: u32 = 2u32
+pub const SCENE_ERR_MAX_DEPTH: u32 = 3u32
+
+// ---------------------------------------------------------------------------
+// Quaternion & Trs32 math (unit quat x,y,z,w; uniform scale; column-major mat4)
+// ---------------------------------------------------------------------------
+
+/// Hamilton product (a * b) for quaternions in (x, y, z, w) order.
+pub fn quat_mul(
+    ax: f32, ay: f32, az: f32, aw: f32,
+    bx: f32, by: f32, bz: f32, bw: f32,
+) -> (f32, f32, f32, f32) {
+    let rx: f32 = aw * bx + ax * bw + ay * bz - az * by
+    let ry: f32 = aw * by - ax * bz + ay * bw + az * bx
+    let rz: f32 = aw * bz + ax * by - ay * bx + az * bw
+    let rw: f32 = aw * bw - ax * bx - ay * by - az * bz
+    (rx, ry, rz, rw)
+}
+
+/// Normalizes quaternion (x, y, z, w); returns identity (0, 0, 0, 1) if degenerate.
+pub fn quat_norm(x: f32, y: f32, z: f32, w: f32) -> (f32, f32, f32, f32) {
+    let len2: f32 = x * x + y * y + z * z + w * w
+    if len2 <= 1.0e-12f32 {
+        return (0.0f32, 0.0f32, 0.0f32, 1.0f32)
+    }
+    let inv: f32 = 1.0f32 / len2.sqrt()
+    (x * inv, y * inv, z * inv, w * inv)
+}
+
+/// Rotates vector (vx, vy, vz) by unit quaternion (qx, qy, qz, qw).
+pub fn quat_rot(
+    qx: f32, qy: f32, qz: f32, qw: f32,
+    vx: f32, vy: f32, vz: f32,
+) -> (f32, f32, f32) {
+    // t = 2 * cross(q.xyz, v)
+    let tx: f32 = 2.0f32 * (qy * vz - qz * vy)
+    let ty: f32 = 2.0f32 * (qz * vx - qx * vz)
+    let tz: f32 = 2.0f32 * (qx * vy - qy * vx)
+    // v' = v + qw * t + cross(q.xyz, t)
+    let rx: f32 = vx + qw * tx + (qy * tz - qz * ty)
+    let ry: f32 = vy + qw * ty + (qz * tx - qx * tz)
+    let rz: f32 = vz + qw * tz + (qx * ty - qy * tx)
+    (rx, ry, rz)
+}
+
+/// Conjugate (inverse for unit quaternion) of (qx, qy, qz, qw).
+pub fn quat_conj(qx: f32, qy: f32, qz: f32, qw: f32) -> (f32, f32, f32, f32) {
+    (-qx, -qy, -qz, qw)
+}
+
+pub fn Trs32.identity() -> Trs32 {
+    Trs32 {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, scale: 1.0f32,
+        qx: 0.0f32, qy: 0.0f32, qz: 0.0f32, qw: 1.0f32,
+    }
+}
+
+/// Translation + rotation about +Y by `yaw` radians (unit scale).
+pub fn Trs32.from_pos_yaw(px: f32, py: f32, pz: f32, yaw: f32) -> Trs32 {
+    let half: f32 = yaw * 0.5f32
+    Trs32 {
+        px: px, py: py, pz: pz, scale: 1.0f32,
+        qx: 0.0f32, qy: half.sin(), qz: 0.0f32, qw: half.cos(),
+    }
+}
+
+/// Builds a Trs32 with a normalized quaternion.
+pub fn Trs32.from_pos_quat_scale(
+    px: f32, py: f32, pz: f32,
+    qx: f32, qy: f32, qz: f32, qw: f32,
+    scale: f32,
+) -> Trs32 {
+    let q: (f32, f32, f32, f32) = quat_norm(qx, qy, qz, qw)
+    Trs32 {
+        px: px, py: py, pz: pz, scale: scale,
+        qx: q.0, qy: q.1, qz: q.2, qw: q.3,
+    }
+}
+
+/// Closed uniform-scale composition: `parent * local`.
+pub fn Trs32.compose(parent: Trs32, local: Trs32) -> Trs32 {
+    let r: (f32, f32, f32) = quat_rot(
+        parent.qx, parent.qy, parent.qz, parent.qw,
+        local.px * parent.scale,
+        local.py * parent.scale,
+        local.pz * parent.scale,
+    )
+    let qp: (f32, f32, f32, f32) = quat_mul(
+        parent.qx, parent.qy, parent.qz, parent.qw,
+        local.qx, local.qy, local.qz, local.qw,
+    )
+    let qn: (f32, f32, f32, f32) = quat_norm(qp.0, qp.1, qp.2, qp.3)
+    Trs32 {
+        px: parent.px + r.0,
+        py: parent.py + r.1,
+        pz: parent.pz + r.2,
+        scale: parent.scale * local.scale,
+        qx: qn.0, qy: qn.1, qz: qn.2, qw: qn.3,
+    }
+}
+
+/// Transforms a 3D point by `t`.
+pub fn Trs32.transform_point(t: Trs32, vx: f32, vy: f32, vz: f32) -> (f32, f32, f32) {
+    let r: (f32, f32, f32) = quat_rot(
+        t.qx, t.qy, t.qz, t.qw,
+        vx * t.scale, vy * t.scale, vz * t.scale,
+    )
+    (t.px + r.0, t.py + r.1, t.pz + r.2)
+}
+
+/// Converts `t` to a column-major 4x4 matrix (matches MSL `float4x4`).
+pub fn Trs32.to_mat4(t: Trs32) -> [f32; 16] {
+    let x: f32 = t.qx
+    let y: f32 = t.qy
+    let z: f32 = t.qz
+    let w: f32 = t.qw
+    let s: f32 = t.scale
+    let x2: f32 = x + x
+    let y2: f32 = y + y
+    let z2: f32 = z + z
+    let xx: f32 = x * x2
+    let xy: f32 = x * y2
+    let xz: f32 = x * z2
+    let yy: f32 = y * y2
+    let yz: f32 = y * z2
+    let zz: f32 = z * z2
+    let wx: f32 = w * x2
+    let wy: f32 = w * y2
+    let wz: f32 = w * z2
+    [
+        (1.0f32 - (yy + zz)) * s, (xy + wz) * s,            (xz - wy) * s,            0.0f32,
+        (xy - wz) * s,            (1.0f32 - (xx + zz)) * s, (yz + wx) * s,            0.0f32,
+        (xz + wy) * s,            (yz - wx) * s,            (1.0f32 - (xx + yy)) * s, 0.0f32,
+        t.px,                     t.py,                     t.pz,                     1.0f32,
+    ]
+}
+
+/// Exact 0-ULP bitwise equality on all 8 f32 lanes of Trs32.
+pub fn Trs32.bits_eq(a: Trs32, b: Trs32) -> bool {
+    a.px.to_bits() == b.px.to_bits()
+        && a.py.to_bits() == b.py.to_bits()
+        && a.pz.to_bits() == b.pz.to_bits()
+        && a.scale.to_bits() == b.scale.to_bits()
+        && a.qx.to_bits() == b.qx.to_bits()
+        && a.qy.to_bits() == b.qy.to_bits()
+        && a.qz.to_bits() == b.qz.to_bits()
+        && a.qw.to_bits() == b.qw.to_bits()
+}
+
+// ---------------------------------------------------------------------------
+// HierarchyTable (T1/T2 flat-bypass, T3 depth-bucketed d = 1..7)
+// ---------------------------------------------------------------------------
+
+/// Self-contained 4-tier scene graph table.
+/// Unparented T0/T1/T2 nodes stay at depth 0 and NEVER enter `lvl1..lvl7`.
+/// Parented T3 nodes live in contiguous `lvl{d}` buckets (d = 1..7, MAX_DEPTH = 8).
+pub struct HierarchyTable {
+    pub cap: u32,
+    pub tick: u32,
+    pub max_active_depth: u32,
+    pub alive: Vec<u8>,
+    pub tier: Vec<u8>,
+    pub local: Vec<Trs32>,
+    pub world: Vec<Trs32>,
+    pub world_gen: Vec<u32>,
+    pub parent: Vec<u32>,
+    pub depth: Vec<u8>,
+    pub level_pos: Vec<u32>,
+    pub first_child: Vec<u32>,
+    pub next_sib: Vec<u32>,
+    pub prev_sib: Vec<u32>,
+    pub lvl1: Vec<HierNode>,
+    pub lvl2: Vec<HierNode>,
+    pub lvl3: Vec<HierNode>,
+    pub lvl4: Vec<HierNode>,
+    pub lvl5: Vec<HierNode>,
+    pub lvl6: Vec<HierNode>,
+    pub lvl7: Vec<HierNode>,
+    pub scratch: Vec<u32>,
+}
+
+@overflow(wrap)
+priv fn scene_bump_gen(g: u32) -> u32 {
+    let n: u32 = g + 1u32
+    if n == 0u32 { 1u32 } else { n }
+}
+
+@overflow(wrap)
+priv fn scene_stale_gen(g: u32) -> u32 {
+    g - 1u32
+}
+
+pub fn HierarchyTable.init_with_hier_cap(slot_cap: u32, hier_cap: u32) -> HierarchyTable {
+    let n: u64 = slot_cap.to_u64()
+    let hc: u64 = hier_cap.to_u64()
+    let id: Trs32 = Trs32.identity()
+    HierarchyTable {
+        cap: slot_cap,
+        tick: 1u32,
+        max_active_depth: 0u32,
+        alive: Vec.filled(n, 0u8),
+        tier: Vec.filled(n, SCENE_TIER_T2),
+        local: Vec.filled(n, id),
+        world: Vec.filled(n, id),
+        world_gen: Vec.filled(n, 1u32),
+        parent: Vec.filled(n, SLOT_NIL),
+        depth: Vec.filled(n, 0u8),
+        level_pos: Vec.filled(n, SLOT_NIL),
+        first_child: Vec.filled(n, SLOT_NIL),
+        next_sib: Vec.filled(n, SLOT_NIL),
+        prev_sib: Vec.filled(n, SLOT_NIL),
+        lvl1: Vec.with_capacity(hc),
+        lvl2: Vec.with_capacity(hc),
+        lvl3: Vec.with_capacity(hc),
+        lvl4: Vec.with_capacity(hc),
+        lvl5: Vec.with_capacity(hc),
+        lvl6: Vec.with_capacity(hc),
+        lvl7: Vec.with_capacity(hc),
+        scratch: Vec.with_capacity(hc),
+    }
+}
+
+pub fn HierarchyTable.init(slot_cap: u32) -> HierarchyTable {
+    let hc: u32 = if slot_cap < 512u32 { slot_cap } else { 512u32 }
+    HierarchyTable.init_with_hier_cap(slot_cap, hc)
+}
+
+priv fn scene_vec_push_node(mut v: Vec<HierNode>, mut level_pos: Vec<u32>, node: HierNode) {
+    let pos: u32 = v.len().to_u32()
+    v.push(node)
+    level_pos[node.slot.to_u64()] = pos
+}
+
+priv fn scene_vec_remove_node(mut v: Vec<HierNode>, mut level_pos: Vec<u32>, slot: u32) -> HierNode {
+    let pos: u64 = level_pos[slot.to_u64()].to_u64()
+    let removed: HierNode = v[pos]
+    let last: u64 = v.len() - 1u64
+    if pos != last {
+        let moved: HierNode = v[last]
+        v[pos] = moved
+        level_pos[moved.slot.to_u64()] = pos.to_u32()
+    }
+    v.truncate(last)
+    level_pos[slot.to_u64()] = SLOT_NIL
+    removed
+}
+
+priv fn scene_lvl_push(mut h: HierarchyTable, d: u32, node: HierNode) {
+    if d == 1u32 { scene_vec_push_node(mut h.lvl1, mut h.level_pos, node) }
+    else if d == 2u32 { scene_vec_push_node(mut h.lvl2, mut h.level_pos, node) }
+    else if d == 3u32 { scene_vec_push_node(mut h.lvl3, mut h.level_pos, node) }
+    else if d == 4u32 { scene_vec_push_node(mut h.lvl4, mut h.level_pos, node) }
+    else if d == 5u32 { scene_vec_push_node(mut h.lvl5, mut h.level_pos, node) }
+    else if d == 6u32 { scene_vec_push_node(mut h.lvl6, mut h.level_pos, node) }
+    else if d == 7u32 { scene_vec_push_node(mut h.lvl7, mut h.level_pos, node) }
+    if d > h.max_active_depth {
+        h.max_active_depth = d
+    }
+}
+
+priv fn scene_lvl_remove(mut h: HierarchyTable, d: u32, slot: u32) -> HierNode {
+    let empty: HierNode = HierNode { slot: slot, parent_slot: SLOT_NIL, seen_parent_gen: 0u32, flags: 0u32 }
+    if d == 1u32 { return scene_vec_remove_node(mut h.lvl1, mut h.level_pos, slot) }
+    if d == 2u32 { return scene_vec_remove_node(mut h.lvl2, mut h.level_pos, slot) }
+    if d == 3u32 { return scene_vec_remove_node(mut h.lvl3, mut h.level_pos, slot) }
+    if d == 4u32 { return scene_vec_remove_node(mut h.lvl4, mut h.level_pos, slot) }
+    if d == 5u32 { return scene_vec_remove_node(mut h.lvl5, mut h.level_pos, slot) }
+    if d == 6u32 { return scene_vec_remove_node(mut h.lvl6, mut h.level_pos, slot) }
+    if d == 7u32 { return scene_vec_remove_node(mut h.lvl7, mut h.level_pos, slot) }
+    empty
+}
+
+priv fn scene_lvl_mark_dirty(mut h: HierarchyTable, d: u32, pos: u64) {
+    if d == 1u32 { let n: HierNode = h.lvl1[pos]; n.flags = n.flags | HIER_FLAG_DIRTY; h.lvl1[pos] = n }
+    else if d == 2u32 { let n: HierNode = h.lvl2[pos]; n.flags = n.flags | HIER_FLAG_DIRTY; h.lvl2[pos] = n }
+    else if d == 3u32 { let n: HierNode = h.lvl3[pos]; n.flags = n.flags | HIER_FLAG_DIRTY; h.lvl3[pos] = n }
+    else if d == 4u32 { let n: HierNode = h.lvl4[pos]; n.flags = n.flags | HIER_FLAG_DIRTY; h.lvl4[pos] = n }
+    else if d == 5u32 { let n: HierNode = h.lvl5[pos]; n.flags = n.flags | HIER_FLAG_DIRTY; h.lvl5[pos] = n }
+    else if d == 6u32 { let n: HierNode = h.lvl6[pos]; n.flags = n.flags | HIER_FLAG_DIRTY; h.lvl6[pos] = n }
+    else if d == 7u32 { let n: HierNode = h.lvl7[pos]; n.flags = n.flags | HIER_FLAG_DIRTY; h.lvl7[pos] = n }
+}
+
+priv fn scene_lvl_update_parent(mut h: HierarchyTable, d: u32, pos: u64, new_p: u32, seen: u32, extra_flags: u32) {
+    if d == 1u32 { let n: HierNode = h.lvl1[pos]; n.parent_slot = new_p; n.seen_parent_gen = seen; n.flags = extra_flags | HIER_FLAG_DIRTY; h.lvl1[pos] = n }
+    else if d == 2u32 { let n: HierNode = h.lvl2[pos]; n.parent_slot = new_p; n.seen_parent_gen = seen; n.flags = extra_flags | HIER_FLAG_DIRTY; h.lvl2[pos] = n }
+    else if d == 3u32 { let n: HierNode = h.lvl3[pos]; n.parent_slot = new_p; n.seen_parent_gen = seen; n.flags = extra_flags | HIER_FLAG_DIRTY; h.lvl3[pos] = n }
+    else if d == 4u32 { let n: HierNode = h.lvl4[pos]; n.parent_slot = new_p; n.seen_parent_gen = seen; n.flags = extra_flags | HIER_FLAG_DIRTY; h.lvl4[pos] = n }
+    else if d == 5u32 { let n: HierNode = h.lvl5[pos]; n.parent_slot = new_p; n.seen_parent_gen = seen; n.flags = extra_flags | HIER_FLAG_DIRTY; h.lvl5[pos] = n }
+    else if d == 6u32 { let n: HierNode = h.lvl6[pos]; n.parent_slot = new_p; n.seen_parent_gen = seen; n.flags = extra_flags | HIER_FLAG_DIRTY; h.lvl6[pos] = n }
+    else if d == 7u32 { let n: HierNode = h.lvl7[pos]; n.parent_slot = new_p; n.seen_parent_gen = seen; n.flags = extra_flags | HIER_FLAG_DIRTY; h.lvl7[pos] = n }
+}
+
+priv fn scene_refresh_max_depth(mut h: HierarchyTable) {
+    if h.lvl7.len() > 0u64 { h.max_active_depth = 7u32; return }
+    if h.lvl6.len() > 0u64 { h.max_active_depth = 6u32; return }
+    if h.lvl5.len() > 0u64 { h.max_active_depth = 5u32; return }
+    if h.lvl4.len() > 0u64 { h.max_active_depth = 4u32; return }
+    if h.lvl3.len() > 0u64 { h.max_active_depth = 3u32; return }
+    if h.lvl2.len() > 0u64 { h.max_active_depth = 2u32; return }
+    if h.lvl1.len() > 0u64 { h.max_active_depth = 1u32; return }
+    h.max_active_depth = 0u32
+}
+
+priv fn scene_unlink_from_parent(mut h: HierarchyTable, slot: u32) {
+    let si: u64 = slot.to_u64()
+    let p: u32 = h.parent[si]
+    if p == SLOT_NIL { return }
+    let pi: u64 = p.to_u64()
+    let pr: u32 = h.prev_sib[si]
+    let nx: u32 = h.next_sib[si]
+    if pr != SLOT_NIL {
+        h.next_sib[pr.to_u64()] = nx
+    } else if h.first_child[pi] == slot {
+        h.first_child[pi] = nx
+    }
+    if nx != SLOT_NIL {
+        h.prev_sib[nx.to_u64()] = pr
+    }
+    h.prev_sib[si] = SLOT_NIL
+    h.next_sib[si] = SLOT_NIL
+    h.parent[si] = SLOT_NIL
+}
+
+priv fn scene_link_to_parent(mut h: HierarchyTable, slot: u32, p: u32) {
+    let si: u64 = slot.to_u64()
+    let pi: u64 = p.to_u64()
+    let head: u32 = h.first_child[pi]
+    h.parent[si] = p
+    h.prev_sib[si] = SLOT_NIL
+    h.next_sib[si] = head
+    if head != SLOT_NIL {
+        h.prev_sib[head.to_u64()] = slot
+    }
+    h.first_child[pi] = slot
+}
+
+/// Collects `root` and all descendants in BFS order into `h.scratch`.
+/// Returns the subtree height (0 if `root` has no children).
+priv fn scene_collect_subtree(mut h: HierarchyTable, root: u32) -> u32 {
+    h.scratch.clear()
+    h.scratch.push(root)
+    let base_d: u32 = h.depth[root.to_u64()].to_u32()
+    let max_d: u32 = base_d
+    let head: u64 = 0u64
+    while head < h.scratch.len() {
+        let cur: u32 = h.scratch[head]
+        head += 1u64
+        let cd: u32 = h.depth[cur.to_u64()].to_u32()
+        if cd > max_d { max_d = cd }
+        let ch: u32 = h.first_child[cur.to_u64()]
+        while ch != SLOT_NIL {
+            h.scratch.push(ch)
+            ch = h.next_sib[ch.to_u64()]
+        }
+    }
+    max_d - base_d
+}
+
+/// Registers an unparented T0/T1/T2 root node. Never enters `lvl1..lvl7`.
+pub fn HierarchyTable.spawn_root(mut h: HierarchyTable, slot: u32, tier: u8, trs: Trs32) -> bool {
+    if slot >= h.cap { return false }
+    let si: u64 = slot.to_u64()
+    if h.alive[si] != 0u8 { return false }
+    h.alive[si] = 1u8
+    h.tier[si] = tier
+    h.local[si] = trs
+    h.world[si] = trs
+    h.world_gen[si] = scene_bump_gen(h.world_gen[si])
+    h.parent[si] = SLOT_NIL
+    h.depth[si] = 0u8
+    h.level_pos[si] = SLOT_NIL
+    h.first_child[si] = SLOT_NIL
+    h.next_sib[si] = SLOT_NIL
+    h.prev_sib[si] = SLOT_NIL
+    true
+}
+
+pub fn HierarchyTable.is_alive(h: HierarchyTable, slot: u32) -> bool {
+    slot < h.cap && h.alive[slot.to_u64()] != 0u8
+}
+
+pub fn HierarchyTable.get_world(h: HierarchyTable, slot: u32) -> Trs32 {
+    h.world[slot.to_u64()]
+}
+
+pub fn HierarchyTable.get_local(h: HierarchyTable, slot: u32) -> Trs32 {
+    h.local[slot.to_u64()]
+}
+
+pub fn HierarchyTable.level_count(h: HierarchyTable, d: u32) -> u32 {
+    if d == 1u32 { return h.lvl1.len().to_u32() }
+    if d == 2u32 { return h.lvl2.len().to_u32() }
+    if d == 3u32 { return h.lvl3.len().to_u32() }
+    if d == 4u32 { return h.lvl4.len().to_u32() }
+    if d == 5u32 { return h.lvl5.len().to_u32() }
+    if d == 6u32 { return h.lvl6.len().to_u32() }
+    if d == 7u32 { return h.lvl7.len().to_u32() }
+    0u32
+}
+
+pub fn HierarchyTable.total_hier_nodes(h: HierarchyTable) -> u32 {
+    (h.lvl1.len() + h.lvl2.len() + h.lvl3.len() + h.lvl4.len()
+        + h.lvl5.len() + h.lvl6.len() + h.lvl7.len()).to_u32()
+}
+
+/// Sets `local` transform. For unparented roots (T1/T2 flat-bypass), writes `world`
+/// directly and bumps `world_gen` so `propagate()` does zero work on flat nodes.
+pub fn HierarchyTable.set_local(mut h: HierarchyTable, slot: u32, trs: Trs32) {
+    if slot >= h.cap { return }
+    let si: u64 = slot.to_u64()
+    if h.alive[si] == 0u8 { return }
+    h.local[si] = trs
+    let d: u32 = h.depth[si].to_u32()
+    if d == 0u32 {
+        h.world[si] = trs
+        h.world_gen[si] = scene_bump_gen(h.world_gen[si])
+    } else {
+        let pos: u64 = h.level_pos[si].to_u64()
+        scene_lvl_mark_dirty(mut h, d, pos)
+    }
+}
+
+/// Fast-path update for an unparented T1/T2 root.
+pub fn HierarchyTable.set_world_root(mut h: HierarchyTable, slot: u32, trs: Trs32) {
+    HierarchyTable.set_local(mut h, slot, trs)
+}
+
+/// Detaches `slot` from its parent, promoting it to a flat T2 root while preserving
+/// its current `world` transform as `local`. Re-buckets any descendants.
+pub fn HierarchyTable.detach(mut h: HierarchyTable, slot: u32) -> bool {
+    if slot >= h.cap { return false }
+    let si: u64 = slot.to_u64()
+    if h.alive[si] == 0u8 { return false }
+    let old_d: u32 = h.depth[si].to_u32()
+    if old_d == 0u32 { return false }
+
+    let _sub_h: u32 = scene_collect_subtree(mut h, slot)
+    scene_unlink_from_parent(mut h, slot)
+    let _rem: HierNode = scene_lvl_remove(mut h, old_d, slot)
+    h.depth[si] = 0u8
+    h.tier[si] = SCENE_TIER_T2
+    h.local[si] = h.world[si]
+    h.world_gen[si] = scene_bump_gen(h.world_gen[si])
+
+    // Re-bucket descendants (scratch[1..]) in BFS order so parent depth is already updated.
+    let i: u64 = 1u64
+    let cnt: u64 = h.scratch.len()
+    while i < cnt {
+        let ds: u32 = h.scratch[i]
+        let dsi: u64 = ds.to_u64()
+        let prev_d: u32 = h.depth[dsi].to_u32()
+        let dp: u32 = h.parent[dsi]
+        let new_d: u32 = h.depth[dp.to_u64()].to_u32() + 1u32
+        let node: HierNode = scene_lvl_remove(mut h, prev_d, ds)
+        node.flags = node.flags | HIER_FLAG_DIRTY
+        h.depth[dsi] = new_d.to_u8()
+        scene_lvl_push(mut h, new_d, node)
+        i += 1u64
+    }
+    scene_refresh_max_depth(mut h)
+    true
+}
+
+/// Parents `child` under `new_parent` (or detaches if `new_parent == SLOT_NIL`).
+/// Rejects cycles (`SCENE_ERR_CYCLE`) and trees exceeding `MAX_DEPTH` (`SCENE_ERR_MAX_DEPTH`)
+/// without modifying state.
+pub fn HierarchyTable.set_parent_with_flags(
+    mut h: HierarchyTable,
+    child: u32,
+    new_parent: u32,
+    extra_flags: u32,
+) -> u32 {
+    if new_parent == SLOT_NIL {
+        if child >= h.cap || h.alive[child.to_u64()] == 0u8 {
+            return SCENE_ERR_INVALID_SLOT
+        }
+        let _ok: bool = HierarchyTable.detach(mut h, child)
+        return SCENE_ERR_OK
+    }
+    if child >= h.cap || new_parent >= h.cap {
+        return SCENE_ERR_INVALID_SLOT
+    }
+    let ci: u64 = child.to_u64()
+    let pi: u64 = new_parent.to_u64()
+    if h.alive[ci] == 0u8 || h.alive[pi] == 0u8 {
+        return SCENE_ERR_INVALID_SLOT
+    }
+
+    // Cycle check: walk ancestors of new_parent (includes self-parenting child == new_parent).
+    let cur: u32 = new_parent
+    let steps: u32 = 0u32
+    while cur != SLOT_NIL && steps <= MAX_DEPTH {
+        if cur == child {
+            return SCENE_ERR_CYCLE
+        }
+        cur = h.parent[cur.to_u64()]
+        steps += 1u32
+    }
+    if cur != SLOT_NIL {
+        return SCENE_ERR_CYCLE
+    }
+
+    let sub_h: u32 = scene_collect_subtree(mut h, child)
+    let new_d: u32 = h.depth[pi].to_u32() + 1u32
+    if new_d + sub_h >= MAX_DEPTH {
+        return SCENE_ERR_MAX_DEPTH
+    }
+
+    let old_d: u32 = h.depth[ci].to_u32()
+    let old_p: u32 = h.parent[ci]
+    let stale: u32 = scene_stale_gen(h.world_gen[pi])
+    let clean_flags: u32 = extra_flags & 0xFFFF_FFFEu32
+
+    if old_p != new_parent {
+        scene_unlink_from_parent(mut h, child)
+        scene_link_to_parent(mut h, child, new_parent)
+    }
+
+    if old_d == new_d {
+        let pos: u64 = h.level_pos[ci].to_u64()
+        scene_lvl_update_parent(mut h, new_d, pos, new_parent, stale, clean_flags)
+        h.tier[ci] = SCENE_TIER_T3
+        return SCENE_ERR_OK
+    }
+
+    if old_d > 0u32 {
+        let _old_node: HierNode = scene_lvl_remove(mut h, old_d, child)
+    }
+    h.depth[ci] = new_d.to_u8()
+    h.tier[ci] = SCENE_TIER_T3
+    scene_lvl_push(mut h, new_d, HierNode {
+        slot: child,
+        parent_slot: new_parent,
+        seen_parent_gen: stale,
+        flags: clean_flags | HIER_FLAG_DIRTY,
+    })
+
+    // Re-bucket descendants in BFS order.
+    let i: u64 = 1u64
+    let cnt: u64 = h.scratch.len()
+    while i < cnt {
+        let ds: u32 = h.scratch[i]
+        let dsi: u64 = ds.to_u64()
+        let prev_d: u32 = h.depth[dsi].to_u32()
+        let dp: u32 = h.parent[dsi]
+        let nd: u32 = h.depth[dp.to_u64()].to_u32() + 1u32
+        let node: HierNode = scene_lvl_remove(mut h, prev_d, ds)
+        node.flags = node.flags | HIER_FLAG_DIRTY
+        h.depth[dsi] = nd.to_u8()
+        scene_lvl_push(mut h, nd, node)
+        i += 1u64
+    }
+    scene_refresh_max_depth(mut h)
+    SCENE_ERR_OK
+}
+
+pub fn HierarchyTable.set_parent(mut h: HierarchyTable, child: u32, new_parent: u32) -> u32 {
+    HierarchyTable.set_parent_with_flags(mut h, child, new_parent, 0u32)
+}
+
+/// Despawns `slot` and its entire subtree, appending removed slot indices to `out_removed`.
+pub fn HierarchyTable.despawn_cascade(mut h: HierarchyTable, slot: u32, mut out_removed: Vec<u32>) -> u32 {
+    if slot >= h.cap || h.alive[slot.to_u64()] == 0u8 { return 0u32 }
+    let _sub_h: u32 = scene_collect_subtree(mut h, slot)
+    scene_unlink_from_parent(mut h, slot)
+    let cnt: u64 = h.scratch.len()
+    let i: u64 = 0u64
+    while i < cnt {
+        let s: u32 = h.scratch[i]
+        let si: u64 = s.to_u64()
+        let d: u32 = h.depth[si].to_u32()
+        if d > 0u32 {
+            let _rem: HierNode = scene_lvl_remove(mut h, d, s)
+        }
+        h.alive[si] = 0u8
+        h.tier[si] = SCENE_TIER_T2
+        h.parent[si] = SLOT_NIL
+        h.depth[si] = 0u8
+        h.level_pos[si] = SLOT_NIL
+        h.first_child[si] = SLOT_NIL
+        h.next_sib[si] = SLOT_NIL
+        h.prev_sib[si] = SLOT_NIL
+        h.world_gen[si] = scene_bump_gen(h.world_gen[si])
+        out_removed.push(s)
+        i += 1u64
+    }
+    scene_refresh_max_depth(mut h)
+    cnt.to_u32()
+}
+
+/// Despawns `slot` while detaching its direct children as flat T2 roots (preserving
+/// their world transforms and their own descendant subtrees). Returns orphaned child count.
+pub fn HierarchyTable.despawn_orphan(mut h: HierarchyTable, slot: u32) -> u32 {
+    if slot >= h.cap || h.alive[slot.to_u64()] == 0u8 { return 0u32 }
+    let si: u64 = slot.to_u64()
+    let orphaned: u32 = 0u32
+    while h.first_child[si] != SLOT_NIL {
+        let ch: u32 = h.first_child[si]
+        let _ok: bool = HierarchyTable.detach(mut h, ch)
+        orphaned += 1u32
+    }
+    scene_unlink_from_parent(mut h, slot)
+    let d: u32 = h.depth[si].to_u32()
+    if d > 0u32 {
+        let _rem: HierNode = scene_lvl_remove(mut h, d, slot)
+    }
+    h.alive[si] = 0u8
+    h.tier[si] = SCENE_TIER_T2
+    h.parent[si] = SLOT_NIL
+    h.depth[si] = 0u8
+    h.level_pos[si] = SLOT_NIL
+    h.first_child[si] = SLOT_NIL
+    h.next_sib[si] = SLOT_NIL
+    h.prev_sib[si] = SLOT_NIL
+    h.world_gen[si] = scene_bump_gen(h.world_gen[si])
+    scene_refresh_max_depth(mut h)
+    orphaned
+}
+
+@overflow(wrap)
+priv fn scene_prop_level(
+    mut nodes: Vec<HierNode>,
+    local: Vec<Trs32>,
+    mut world: Vec<Trs32>,
+    mut world_gen: Vec<u32>,
+) -> u32 {
+    let updated: u32 = 0u32
+    let nlen: u64 = nodes.len()
+    let i: u64 = 0u64
+    while i < nlen {
+        let n: HierNode = nodes[i]
+        let p: u64 = n.parent_slot.to_u64()
+        let pgen: u32 = world_gen[p]
+        if (n.flags & HIER_FLAG_DIRTY) != 0u32 || pgen != n.seen_parent_gen {
+            let s: u64 = n.slot.to_u64()
+            world[s] = Trs32.compose(world[p], local[s])
+            world_gen[s] = scene_bump_gen(world_gen[s])
+            n.seen_parent_gen = pgen
+            n.flags = n.flags & 0xFFFF_FFFEu32
+            nodes[i] = n
+            updated += 1u32
+        }
+        i += 1u64
+    }
+    updated
+}
+
+/// Iterative incremental T3 propagation across depth buckets d = 1..7 using `world_gen` stamps.
+/// Unparented T1/T2 nodes are never visited. Zero heap allocations.
+@overflow(wrap)
+pub fn HierarchyTable.propagate(mut h: HierarchyTable) -> u32 {
+    h.tick = h.tick + 1u32
+    let md: u32 = h.max_active_depth
+    if md == 0u32 { return 0u32 }
+    let total: u32 = 0u32
+    if md >= 1u32 { total += scene_prop_level(mut h.lvl1, h.local, mut h.world, mut h.world_gen) }
+    if md >= 2u32 { total += scene_prop_level(mut h.lvl2, h.local, mut h.world, mut h.world_gen) }
+    if md >= 3u32 { total += scene_prop_level(mut h.lvl3, h.local, mut h.world, mut h.world_gen) }
+    if md >= 4u32 { total += scene_prop_level(mut h.lvl4, h.local, mut h.world, mut h.world_gen) }
+    if md >= 5u32 { total += scene_prop_level(mut h.lvl5, h.local, mut h.world, mut h.world_gen) }
+    if md >= 6u32 { total += scene_prop_level(mut h.lvl6, h.local, mut h.world, mut h.world_gen) }
+    if md >= 7u32 { total += scene_prop_level(mut h.lvl7, h.local, mut h.world, mut h.world_gen) }
+    total
+}
+
+priv fn scene_prop_level_full(
+    mut nodes: Vec<HierNode>,
+    local: Vec<Trs32>,
+    mut world: Vec<Trs32>,
+    mut world_gen: Vec<u32>,
+) -> u32 {
+    let nlen: u64 = nodes.len()
+    let i: u64 = 0u64
+    while i < nlen {
+        let n: HierNode = nodes[i]
+        let p: u64 = n.parent_slot.to_u64()
+        let s: u64 = n.slot.to_u64()
+        world[s] = Trs32.compose(world[p], local[s])
+        world_gen[s] = scene_bump_gen(world_gen[s])
+        n.seen_parent_gen = world_gen[p]
+        n.flags = n.flags & 0xFFFF_FFFEu32
+        nodes[i] = n
+        i += 1u64
+    }
+    nlen.to_u32()
+}
+
+/// Unconditional full-recompute oracle (in place).
+@overflow(wrap)
+pub fn HierarchyTable.propagate_full(mut h: HierarchyTable) -> u32 {
+    h.tick = h.tick + 1u32
+    let n: u64 = h.cap.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        if h.alive[i] != 0u8 && h.depth[i] == 0u8 {
+            h.world[i] = h.local[i]
+        }
+        i += 1u64
+    }
+    let total: u32 = 0u32
+    total += scene_prop_level_full(mut h.lvl1, h.local, mut h.world, mut h.world_gen)
+    total += scene_prop_level_full(mut h.lvl2, h.local, mut h.world, mut h.world_gen)
+    total += scene_prop_level_full(mut h.lvl3, h.local, mut h.world, mut h.world_gen)
+    total += scene_prop_level_full(mut h.lvl4, h.local, mut h.world, mut h.world_gen)
+    total += scene_prop_level_full(mut h.lvl5, h.local, mut h.world, mut h.world_gen)
+    total += scene_prop_level_full(mut h.lvl6, h.local, mut h.world, mut h.world_gen)
+    total += scene_prop_level_full(mut h.lvl7, h.local, mut h.world, mut h.world_gen)
+    total
+}
+
+/// Independent non-mutating oracle: walks each alive node's parent chain from root to node
+/// using only `parent[]` and `local[]` (does not trust `lvl1..lvl7` or `world_gen`).
+pub fn HierarchyTable.propagate_full_into(h: HierarchyTable, mut out_world: Vec<Trs32>) {
+    let n: u64 = h.cap.to_u64()
+    let chain: [u32; 8] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let i: u64 = 0u64
+    while i < n {
+        if h.alive[i] != 0u8 {
+            let len: u64 = 0u64
+            let cur: u32 = i.to_u32()
+            while cur != SLOT_NIL && len < 8u64 {
+                chain[len] = cur
+                len += 1u64
+                cur = h.parent[cur.to_u64()]
+            }
+            // Compose strictly root -> leaf to match top-down incremental rounding (0 ULP).
+            let acc: Trs32 = h.local[chain[len - 1u64].to_u64()]
+            let k: u64 = len - 1u64
+            while k > 0u64 {
+                k -= 1u64
+                acc = Trs32.compose(acc, h.local[chain[k].to_u64()])
+            }
+            out_world[i] = acc
+        }
+        i += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AttachmentTable (1-hop rigid AttachedTo for stuck arrows on T2/T3 hosts)
+// ---------------------------------------------------------------------------
+
+pub struct AttachmentTable {
+    pub host_cap: u32,
+    pub max_attach: u32,
+    pub active_count: u32,
+    pub items: Vec<Attachment>,
+    pub world: Vec<Trs32>,
+    pub user_id: Vec<u32>,
+    pub host_head: Vec<u32>,
+    pub host_count: Vec<u8>,
+    pub free_list: Vec<u32>,
+}
+
+priv fn scene_empty_attachment() -> Attachment {
+    Attachment {
+        qx: 0.0f32, qy: 0.0f32, qz: 0.0f32, qw: 1.0f32,
+        lx: 0.0f32, ly: 0.0f32, lz: 0.0f32, wobble_t: 0.0f32,
+        host: EntityId { index: SLOT_NIL, gen: 0u32 },
+        next_on_host: SLOT_NIL,
+        part_id: 0u16,
+        policy: SCENE_ATTACH_CASCADE,
+        flags: 0u8,
+    }
+}
+
+pub fn AttachmentTable.init(host_cap: u32, max_attach: u32) -> AttachmentTable {
+    let hc: u64 = host_cap.to_u64()
+    let ma: u64 = max_attach.to_u64()
+    let fl: Vec<u32> = Vec.with_capacity(ma)
+    let i: u32 = max_attach
+    while i > 0u32 {
+        i -= 1u32
+        fl.push(i)
+    }
+    AttachmentTable {
+        host_cap: host_cap,
+        max_attach: max_attach,
+        active_count: 0u32,
+        items: Vec.filled(ma, scene_empty_attachment()),
+        world: Vec.filled(ma, Trs32.identity()),
+        user_id: Vec.filled(ma, 0u32),
+        host_head: Vec.filled(hc, SLOT_NIL),
+        host_count: Vec.filled(hc, 0u8),
+        free_list: fl,
+    }
+}
+
+/// Attaches a rigid 1-hop child to `host` (capped at 16 per host).
+/// Returns attachment slot index, or `SLOT_NIL` if rejected.
+pub fn AttachmentTable.attach(
+    mut t: AttachmentTable,
+    host: EntityId,
+    part_id: u16,
+    local_trs: Trs32,
+    wobble_t: f32,
+    policy: u8,
+    uid: u32,
+) -> u32 {
+    if host.gen == 0u32 || host.index >= t.host_cap { return SLOT_NIL }
+    let hi: u64 = host.index.to_u64()
+    if t.host_count[hi].to_u32() >= SCENE_MAX_ATTACH_PER_HOST { return SLOT_NIL }
+    let flen: u64 = t.free_list.len()
+    if flen == 0u64 { return SLOT_NIL }
+
+    let slot: u32 = t.free_list[flen - 1u64]
+    t.free_list.truncate(flen - 1u64)
+    let si: u64 = slot.to_u64()
+    let qn: (f32, f32, f32, f32) = quat_norm(local_trs.qx, local_trs.qy, local_trs.qz, local_trs.qw)
+    let wt: f32 = if wobble_t < 0.0f32 { 0.0f32 } else { wobble_t }
+    t.items[si] = Attachment {
+        qx: qn.0, qy: qn.1, qz: qn.2, qw: qn.3,
+        lx: local_trs.px, ly: local_trs.py, lz: local_trs.pz, wobble_t: wt,
+        host: host,
+        next_on_host: t.host_head[hi],
+        part_id: part_id,
+        policy: policy,
+        flags: SCENE_ATTACH_FLAG_ACTIVE,
+    }
+    t.user_id[si] = uid
+    t.host_head[hi] = slot
+    t.host_count[hi] = (t.host_count[hi].to_u32() + 1u32).to_u8()
+    t.active_count += 1u32
+    slot
+}
+
+priv fn scene_attach_unlink(mut t: AttachmentTable, slot: u32, host_idx: u32) {
+    if host_idx >= t.host_cap { return }
+    let hi: u64 = host_idx.to_u64()
+    let prev: u32 = SLOT_NIL
+    let cur: u32 = t.host_head[hi]
+    while cur != SLOT_NIL {
+        let ci: u64 = cur.to_u64()
+        let nx: u32 = t.items[ci].next_on_host
+        if cur == slot {
+            if prev == SLOT_NIL {
+                t.host_head[hi] = nx
+            } else {
+                let pa: Attachment = t.items[prev.to_u64()]
+                pa.next_on_host = nx
+                t.items[prev.to_u64()] = pa
+            }
+            if t.host_count[hi] > 0u8 {
+                t.host_count[hi] = (t.host_count[hi].to_u32() - 1u32).to_u8()
+            }
+            return
+        }
+        prev = cur
+        cur = nx
+    }
+}
+
+pub fn AttachmentTable.detach(mut t: AttachmentTable, slot: u32) -> bool {
+    if slot >= t.max_attach { return false }
+    let si: u64 = slot.to_u64()
+    let a: Attachment = t.items[si]
+    if (a.flags & SCENE_ATTACH_FLAG_ACTIVE) == 0u8 { return false }
+    scene_attach_unlink(mut t, slot, a.host.index)
+    a.flags = 0u8
+    a.next_on_host = SLOT_NIL
+    a.host = EntityId { index: SLOT_NIL, gen: 0u32 }
+    t.items[si] = a
+    t.free_list.push(slot)
+    t.active_count -= 1u32
+    true
+}
+
+/// Applies `Cascade | Drop | Transfer` policies for all attachments on `host`.
+/// `out_dropped` and `out_cascaded` receive attachment slot indices whose `world[slot]`
+/// and `user_id[slot]` remain readable until the next `attach()`.
+pub fn AttachmentTable.on_host_despawn(
+    mut t: AttachmentTable,
+    host: EntityId,
+    transfer_to: EntityId,
+    mut out_dropped: Vec<u32>,
+    mut out_cascaded: Vec<u32>,
+) -> u32 {
+    if host.index >= t.host_cap { return 0u32 }
+    let hi: u64 = host.index.to_u64()
+    let cur: u32 = t.host_head[hi]
+    let kept_head: u32 = SLOT_NIL
+    let kept_count: u32 = 0u32
+    let handled: u32 = 0u32
+
+    while cur != SLOT_NIL {
+        let ci: u64 = cur.to_u64()
+        let a: Attachment = t.items[ci]
+        let nx: u32 = a.next_on_host
+        if host.gen != 0u32 && a.host.gen != host.gen {
+            a.next_on_host = kept_head
+            t.items[ci] = a
+            kept_head = cur
+            kept_count += 1u32
+        } else {
+            handled += 1u32
+            let can_xfer: bool = a.policy == SCENE_ATTACH_TRANSFER
+                && transfer_to.gen != 0u32
+                && transfer_to.index < t.host_cap
+                && transfer_to.index != host.index
+                && t.host_count[transfer_to.index.to_u64()].to_u32() < SCENE_MAX_ATTACH_PER_HOST
+            if can_xfer {
+                let ti: u64 = transfer_to.index.to_u64()
+                a.host = transfer_to
+                a.next_on_host = t.host_head[ti]
+                t.items[ci] = a
+                t.host_head[ti] = cur
+                t.host_count[ti] = (t.host_count[ti].to_u32() + 1u32).to_u8()
+            } else if a.policy == SCENE_ATTACH_CASCADE {
+                a.flags = 0u8
+                a.next_on_host = SLOT_NIL
+                a.host = EntityId { index: SLOT_NIL, gen: 0u32 }
+                t.items[ci] = a
+                t.free_list.push(cur)
+                t.active_count -= 1u32
+                out_cascaded.push(cur)
+            } else {
+                // DROP (or TRANSFER fallback when target is invalid/full).
+                a.flags = SCENE_ATTACH_FLAG_DROPPED
+                a.next_on_host = SLOT_NIL
+                a.host = EntityId { index: SLOT_NIL, gen: 0u32 }
+                t.items[ci] = a
+                t.free_list.push(cur)
+                t.active_count -= 1u32
+                out_dropped.push(cur)
+            }
+        }
+        cur = nx
+    }
+    t.host_head[hi] = kept_head
+    t.host_count[hi] = kept_count.to_u8()
+    handled
+}
+
+/// Resolves all active 1-hop attachments against `host_world` and `host_gen`.
+/// Stale-generation hosts are automatically released (Cascade/Drop). Zero heap allocs.
+pub fn AttachmentTable.resolve(
+    mut t: AttachmentTable,
+    host_world: [Trs32],
+    host_gen: [u32],
+    dt: f32,
+) -> u32 {
+    let resolved: u32 = 0u32
+    let ma: u64 = t.max_attach.to_u64()
+    let wlen: u64 = host_world.len()
+    let glen: u64 = host_gen.len()
+    let i: u64 = 0u64
+    while i < ma {
+        let a: Attachment = t.items[i]
+        if (a.flags & SCENE_ATTACH_FLAG_ACTIVE) != 0u8 {
+            let hi: u64 = a.host.index.to_u64()
+            if hi < wlen && hi < glen && host_gen[hi] == a.host.gen {
+                let wt: f32 = a.wobble_t - dt
+                a.wobble_t = if wt > 0.0f32 { wt } else { 0.0f32 }
+                t.items[i] = a
+                let loc: Trs32 = Trs32 {
+                    px: a.lx, py: a.ly, pz: a.lz, scale: 1.0f32,
+                    qx: a.qx, qy: a.qy, qz: a.qz, qw: a.qw,
+                }
+                t.world[i] = Trs32.compose(host_world[hi], loc)
+                resolved += 1u32
+            } else {
+                let hidx: u32 = a.host.index
+                scene_attach_unlink(mut t, i.to_u32(), hidx)
+                a.flags = if a.policy == SCENE_ATTACH_CASCADE { 0u8 } else { SCENE_ATTACH_FLAG_DROPPED }
+                a.next_on_host = SLOT_NIL
+                a.host = EntityId { index: SLOT_NIL, gen: 0u32 }
+                t.items[i] = a
+                t.free_list.push(i.to_u32())
+                t.active_count -= 1u32
+            }
+        }
+        i += 1u64
+    }
+    resolved
+}
+
+pub fn AttachmentTable.resolve_from_hierarchy(
+    mut t: AttachmentTable,
+    h: HierarchyTable,
+    host_gen: [u32],
+    dt: f32,
+) -> u32 {
+    AttachmentTable.resolve(mut t, h.world, host_gen, dt)
+}

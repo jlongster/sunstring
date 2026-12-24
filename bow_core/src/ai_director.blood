@@ -1,0 +1,867 @@
+/// L4D-style 4-phase HordeDirector: live horde-size tiers (1k..100k, default 5k, --horde up to 131_072),
+/// archetype mix (~80/10/5/4/1 with capped Colossi), scenic BULK_SEED + DeltaCmd spawning
+/// (strictly >= 18 m from player spawn & player), Squad[64], and 56-slot melee ring bitmasks.
+namespace bow_core;
+
+// ============================================================================
+// Constants
+// ============================================================================
+
+pub const HORDE_TIER_COUNT: u32 = 5u32
+pub const HORDE_DEFAULT_TIER: u32 = 1u32 // 5_000
+pub const HORDE_DEFAULT_TARGET: u32 = 5_000u32
+pub const HORDE_SPAWN_SAFE_R: f32 = 18.0f32
+pub const HORDE_SPAWN_WORLD_CLAMP: f32 = 118.0f32
+pub const HORDE_MAX_SPAWN_PER_FRAME: u32 = 256u32
+pub const HORDE_VANGUARD_CAP: u32 = 512u32
+pub const HORDE_SNAP_TERRAIN_Y: f32 = -1000.0f32 // horde_abi.h: py < -999 => snap to terrain
+
+// 4-phase L4D pacing.
+pub const DIR_PHASE_BUILD_UP: u32 = 0u32
+pub const DIR_PHASE_SUSTAIN_PEAK: u32 = 1u32
+pub const DIR_PHASE_PEAK_FADE: u32 = 2u32
+pub const DIR_PHASE_RELAX: u32 = 3u32
+
+// Squad tactical roles.
+pub const SQUAD_ROLE_VANGUARD: u32 = 0u32
+pub const SQUAD_ROLE_FLANK_LEFT: u32 = 1u32
+pub const SQUAD_ROLE_FLANK_RIGHT: u32 = 2u32
+pub const SQUAD_ROLE_SKY_SWARM: u32 = 3u32
+pub const SQUAD_ROLE_SIEGE: u32 = 4u32
+
+// 56 concentric melee/leap/orbit slots (R0=8, R1=16, R2=32) + DOOM-style attack tokens.
+pub const MELEE_R0_COUNT: u32 = 8u32
+pub const MELEE_R1_COUNT: u32 = 16u32
+pub const MELEE_R2_COUNT: u32 = 32u32
+pub const MELEE_TOTAL_SLOTS: u32 = 56u32
+pub const MELEE_R0_RADIUS: f32 = 2.4f32
+pub const MELEE_R1_RADIUS: f32 = 5.2f32
+pub const MELEE_R2_RADIUS: f32 = 9.5f32
+
+pub const TOKEN_MELEE: u32 = 0u32
+pub const TOKEN_LEAP: u32 = 1u32
+pub const TOKEN_TAUNT: u32 = 2u32
+pub const TOKEN_MELEE_MAX: u32 = 3u32
+pub const TOKEN_LEAP_MAX: u32 = 2u32
+pub const TOKEN_TAUNT_MAX: u32 = 6u32
+
+pub fn horde_tier_size(tier: u32) -> u32 {
+    if tier == 0u32 { 1_000u32 }
+    else if tier == 1u32 { 5_000u32 }
+    else if tier == 2u32 { 20_000u32 }
+    else if tier == 3u32 { 50_000u32 }
+    else { 100_000u32 }
+}
+
+/// Sensible Obsidian Colossus cap (2..24) scaled to target horde size.
+pub fn colossus_cap_for_target(target: u32) -> u32 {
+    if target == 0u32 { 0u32 }
+    else if target <= 1_500u32 { 2u32 }
+    else if target <= 8_000u32 { 4u32 }
+    else if target <= 25_000u32 { 8u32 }
+    else if target <= 60_000u32 { 16u32 }
+    else { 24u32 }
+}
+
+/// Packs `HordeDeltaCmd.arg` for `DELTA_OP_SPAWN`:
+/// arch:3 | squad:6 | state:4 | scale_q8:8 | seed:11.
+@overflow(wrap)
+pub fn horde_pack_spawn_arg(arch: u32, squad: u32, state: u32, scale_q8: u32, seed: u32) -> u32 {
+    (arch & 0x07u32)
+        | ((squad & 0x3Fu32) << 3u32)
+        | ((state & 0x0Fu32) << 9u32)
+        | ((scale_q8 & 0xFFu32) << 13u32)
+        | ((seed & 0x7FFu32) << 21u32)
+}
+
+pub fn zero_delta_cmd() -> ecs_core.DeltaCmd {
+    ecs_core.DeltaCmd {
+        op: ecs_core.DELTA_OP_NOP, slot: 0u32, gen: 0u32, arg: 0u32,
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, pw: 0.0f32,
+    }
+}
+
+/// Fast deterministic atan2(y, x) approximation in [-PI, PI] (max error < 0.01 rad).
+fn dir_fast_atan2(y: f32, x: f32) -> f32 {
+    let ay: f32 = y.abs() + 0.00000001f32
+    let ang: f32 = if x >= 0.0f32 {
+        let r: f32 = (x - ay) / (x + ay)
+        0.1963f32 * r * r * r - 0.9817f32 * r + PI * 0.25f32
+    } else {
+        let r: f32 = (x + ay) / (ay - x)
+        0.1963f32 * r * r * r - 0.9817f32 * r + PI * 0.75f32
+    }
+    if y < 0.0f32 { -ang } else { ang }
+}
+
+@overflow(wrap)
+fn dir_popcount32(x_in: u32) -> u32 {
+    let x: u32 = x_in
+    let n: u32 = 0u32
+    while x != 0u32 {
+        x = x & (x - 1u32)
+        n += 1u32
+    }
+    n
+}
+
+// ============================================================================
+// 56-Slot Concentric Melee Ring Bitmasks + Attack Tokens
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct MeleeRings {
+    pub mask_r0_r1: u32, // bits 0..7 = R0 (8), bits 8..23 = R1 (16), bits 24..31 = 0
+    pub mask_r2: u32,    // bits 0..31 = R2 (32)
+    pub melee_used: u32,
+    pub leap_used: u32,
+    pub taunt_used: u32,
+    pub pad0: u32,
+}
+
+pub fn MeleeRings.init() -> MeleeRings {
+    MeleeRings {
+        mask_r0_r1: 0u32,
+        mask_r2: 0u32,
+        melee_used: 0u32,
+        leap_used: 0u32,
+        taunt_used: 0u32,
+        pad0: 0u32,
+    }
+}
+
+pub fn MeleeRings.clear(mut r: MeleeRings) {
+    r.mask_r0_r1 = 0u32
+    r.mask_r2 = 0u32
+    r.melee_used = 0u32
+    r.leap_used = 0u32
+    r.taunt_used = 0u32
+}
+
+@overflow(wrap)
+pub fn MeleeRings.is_occupied(r: MeleeRings, slot_id: u32) -> bool {
+    if slot_id < 24u32 {
+        (r.mask_r0_r1 & (1u32 << slot_id)) != 0u32
+    } else if slot_id < MELEE_TOTAL_SLOTS {
+        (r.mask_r2 & (1u32 << (slot_id - 24u32))) != 0u32
+    } else {
+        true
+    }
+}
+
+/// Claims the nearest free slot in `ring` (0=R0, 1=R1, 2=R2) starting at `preferred`.
+/// Returns global slot ID in [0..55], or `HORDE_SLOT_NIL` if that ring is full.
+@overflow(wrap)
+pub fn MeleeRings.claim(mut r: MeleeRings, ring: u32, preferred: u32) -> u32 {
+    if ring == 0u32 {
+        let i: u32 = 0u32
+        while i < MELEE_R0_COUNT {
+            let bit: u32 = (preferred + i) & 7u32
+            let m: u32 = 1u32 << bit
+            if (r.mask_r0_r1 & m) == 0u32 {
+                r.mask_r0_r1 = r.mask_r0_r1 | m
+                return bit
+            }
+            i += 1u32
+        }
+        ecs_core.HORDE_SLOT_NIL
+    } else if ring == 1u32 {
+        let i: u32 = 0u32
+        while i < MELEE_R1_COUNT {
+            let off: u32 = (preferred + i) & 15u32
+            let bit: u32 = 8u32 + off
+            let m: u32 = 1u32 << bit
+            if (r.mask_r0_r1 & m) == 0u32 {
+                r.mask_r0_r1 = r.mask_r0_r1 | m
+                return bit
+            }
+            i += 1u32
+        }
+        ecs_core.HORDE_SLOT_NIL
+    } else {
+        let i: u32 = 0u32
+        while i < MELEE_R2_COUNT {
+            let off: u32 = (preferred + i) & 31u32
+            let m: u32 = 1u32 << off
+            if (r.mask_r2 & m) == 0u32 {
+                r.mask_r2 = r.mask_r2 | m
+                return 24u32 + off
+            }
+            i += 1u32
+        }
+        ecs_core.HORDE_SLOT_NIL
+    }
+}
+
+@overflow(wrap)
+pub fn MeleeRings.release(mut r: MeleeRings, slot_id: u32) {
+    if slot_id < 24u32 {
+        let m: u32 = 1u32 << slot_id
+        r.mask_r0_r1 = r.mask_r0_r1 & (0x00FF_FFFFu32 ^ m)
+    } else if slot_id < MELEE_TOTAL_SLOTS {
+        let m: u32 = 1u32 << (slot_id - 24u32)
+        r.mask_r2 = r.mask_r2 & (0xFFFF_FFFFu32 ^ m)
+    }
+}
+
+pub fn MeleeRings.count(r: MeleeRings) -> u32 {
+    dir_popcount32(r.mask_r0_r1 & 0x00FF_FFFFu32) + dir_popcount32(r.mask_r2)
+}
+
+pub fn MeleeRings.slot_world_pos(slot_id: u32, px: f32, pz: f32, yaw_offset: f32) -> (f32, f32) {
+    if slot_id < 8u32 {
+        let a: f32 = yaw_offset + (slot_id.to_f32() / 8.0f32) * TAU
+        (px + a.cos() * MELEE_R0_RADIUS, pz + a.sin() * MELEE_R0_RADIUS)
+    } else if slot_id < 24u32 {
+        let a: f32 = yaw_offset + ((slot_id - 8u32).to_f32() / 16.0f32) * TAU
+        (px + a.cos() * MELEE_R1_RADIUS, pz + a.sin() * MELEE_R1_RADIUS)
+    } else {
+        let idx: u32 = if slot_id < MELEE_TOTAL_SLOTS { slot_id - 24u32 } else { 0u32 }
+        let a: f32 = yaw_offset + (idx.to_f32() / 32.0f32) * TAU
+        (px + a.cos() * MELEE_R2_RADIUS, pz + a.sin() * MELEE_R2_RADIUS)
+    }
+}
+
+pub fn MeleeRings.try_take_token(mut r: MeleeRings, kind: u32) -> bool {
+    if kind == TOKEN_MELEE {
+        if r.melee_used >= TOKEN_MELEE_MAX { return false }
+        r.melee_used += 1u32
+        true
+    } else if kind == TOKEN_LEAP {
+        if r.leap_used >= TOKEN_LEAP_MAX { return false }
+        r.leap_used += 1u32
+        true
+    } else if kind == TOKEN_TAUNT {
+        if r.taunt_used >= TOKEN_TAUNT_MAX { return false }
+        r.taunt_used += 1u32
+        true
+    } else {
+        false
+    }
+}
+
+pub fn MeleeRings.return_token(mut r: MeleeRings, kind: u32) {
+    if kind == TOKEN_MELEE && r.melee_used > 0u32 { r.melee_used -= 1u32 }
+    else if kind == TOKEN_LEAP && r.leap_used > 0u32 { r.leap_used -= 1u32 }
+    else if kind == TOKEN_TAUNT && r.taunt_used > 0u32 { r.taunt_used -= 1u32 }
+}
+
+// ============================================================================
+// Squad[64]
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct SquadSlot {
+    pub goal_x: f32,
+    pub goal_z: f32,
+    pub flank_angle: f32,
+    pub flank_radius: f32,
+    pub member_count: u32,
+    pub role: u32,
+    pub arch_bias: u32,
+    pub flags: u32,
+}
+
+fn dir_zero_squad() -> SquadSlot {
+    SquadSlot {
+        goal_x: 0.0f32, goal_z: 0.0f32, flank_angle: 0.0f32, flank_radius: 12.0f32,
+        member_count: 0u32, role: SQUAD_ROLE_VANGUARD,
+        arch_bias: ecs_core.HORDE_ARCH_SKITTERER, flags: 0u32,
+    }
+}
+
+fn dir_init_squads() -> [SquadSlot; 64] {
+    let sq: [SquadSlot; 64] = [dir_zero_squad(); 64]
+    let i: u32 = 0u32
+    while i < ecs_core.HORDE_MAX_SQUADS {
+        let role: u32 = if i < 28u32 {
+            SQUAD_ROLE_VANGUARD
+        } else if i < 42u32 {
+            SQUAD_ROLE_FLANK_LEFT
+        } else if i < 56u32 {
+            SQUAD_ROLE_FLANK_RIGHT
+        } else if i < 60u32 {
+            SQUAD_ROLE_SKY_SWARM
+        } else {
+            SQUAD_ROLE_SIEGE
+        }
+        let bias: u32 = if role == SQUAD_ROLE_SKY_SWARM {
+            ecs_core.HORDE_ARCH_MANTA
+        } else if role == SQUAD_ROLE_SIEGE {
+            ecs_core.HORDE_ARCH_COLOSSUS
+        } else if (i % 5u32) == 0u32 {
+            ecs_core.HORDE_ARCH_STALKER
+        } else {
+            ecs_core.HORDE_ARCH_SKITTERER
+        }
+        let base_ang: f32 = (i.to_f32() / 64.0f32) * TAU
+        let rad: f32 = if role == SQUAD_ROLE_VANGUARD {
+            6.0f32 + (i % 4u32).to_f32() * 3.0f32
+        } else if role == SQUAD_ROLE_SKY_SWARM {
+            22.0f32
+        } else if role == SQUAD_ROLE_SIEGE {
+            14.0f32
+        } else {
+            12.0f32 + (i % 5u32).to_f32() * 3.5f32
+        }
+        sq[i.to_u64()] = SquadSlot {
+            goal_x: SPAWN_X + base_ang.cos() * rad,
+            goal_z: SPAWN_Z + base_ang.sin() * rad,
+            flank_angle: base_ang,
+            flank_radius: rad,
+            member_count: 0u32,
+            role: role,
+            arch_bias: bias,
+            flags: 1u32,
+        }
+        i += 1u32
+    }
+    sq
+}
+
+// ============================================================================
+// HordeDirector
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct DirectorFrameOut {
+    pub delta_count: u32,
+    pub batch_flags: u32,
+    pub target_count: u32,
+    pub active_cap: u32,
+    pub bulk_seed_count: u32,
+    pub phase: u32,
+    pub intensity: f32,
+    pub pad0: u32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct HordeDirector {
+    pub tier_idx: u32,
+    pub target_count: u32,
+    pub active_cap: u32,
+    pub next_slot: u32,
+    pub base_gen: u32,
+    pub phase: u32,
+    pub pending_clear: u32,
+    pub pending_seed: u32,
+    pub colossus_spawned: u32,
+    pub rng: u32,
+    pub squad_cursor: u32,
+    pub total_spawned: u32,
+    pub phase_t: f32,
+    pub intensity: f32,
+    pub spawn_carry: f32,
+    pub time: f32,
+    pub rings: MeleeRings,
+    pub squads: [SquadSlot; 64],
+}
+
+fn dir_nearest_tier(count: u32) -> u32 {
+    if count <= 2_500u32 { 0u32 }
+    else if count <= 10_000u32 { 1u32 }
+    else if count <= 32_000u32 { 2u32 }
+    else if count <= 72_000u32 { 3u32 }
+    else { 4u32 }
+}
+
+@overflow(wrap)
+fn dir_bump_gen(g: u32) -> u32 {
+    let n: u32 = g + 1u32
+    if n == 0u32 || n == ecs_core.HORDE_GEN_RETIRED { 1u32 } else { n }
+}
+
+pub fn HordeDirector.init(seed: u32, initial_target: u32) -> HordeDirector {
+    let clamped: u32 = if initial_target > ecs_core.HORDE_MAX_CAP {
+        ecs_core.HORDE_MAX_CAP
+    } else {
+        initial_target
+    }
+    let tier: u32 = if clamped == 0u32 { HORDE_DEFAULT_TIER } else { dir_nearest_tier(clamped) }
+    HordeDirector {
+        tier_idx: tier,
+        target_count: clamped,
+        active_cap: clamped,
+        next_slot: 0u32,
+        base_gen: 1u32,
+        phase: DIR_PHASE_BUILD_UP,
+        pending_clear: 1u32,
+        pending_seed: if clamped > 0u32 { 1u32 } else { 0u32 },
+        colossus_spawned: 0u32,
+        rng: seed ^ 0xD1AE_C702u32,
+        squad_cursor: 0u32,
+        total_spawned: 0u32,
+        phase_t: 0.0f32,
+        intensity: 0.20f32,
+        spawn_carry: 0.0f32,
+        time: 0.0f32,
+        rings: MeleeRings.init(),
+        squads: dir_init_squads(),
+    }
+}
+
+pub fn HordeDirector.init_default(seed: u32) -> HordeDirector {
+    HordeDirector.init(seed, HORDE_DEFAULT_TARGET)
+}
+
+/// `0` key: silently clears the entire horde and sets target to 0.
+pub fn HordeDirector.clear(mut d: HordeDirector) {
+    d.target_count = 0u32
+    d.active_cap = 0u32
+    d.pending_clear = 1u32
+    d.pending_seed = 0u32
+    d.colossus_spawned = 0u32
+    d.spawn_carry = 0.0f32
+    MeleeRings.clear(mut d.rings)
+}
+
+/// Arbitrary `--horde <N>` (clamped to [0, 131_072]).
+pub fn HordeDirector.set_target(mut d: HordeDirector, count: u32) {
+    let clamped: u32 = if count > ecs_core.HORDE_MAX_CAP { ecs_core.HORDE_MAX_CAP } else { count }
+    if clamped == 0u32 {
+        HordeDirector.clear(mut d)
+        return
+    }
+    d.tier_idx = dir_nearest_tier(clamped)
+    if clamped != d.target_count {
+        d.target_count = clamped
+        d.pending_clear = 1u32
+        d.pending_seed = 1u32
+        d.spawn_carry = 0.0f32
+    }
+}
+
+/// `[-]` (`delta = -1`) / `[=]` (`delta = +1`) tier step across 1k/5k/20k/50k/100k.
+pub fn HordeDirector.step_tier(mut d: HordeDirector, delta: i32) {
+    let cur: i32 = d.tier_idx.to_i32()
+    let next: i32 = cur + delta
+    let clamped: u32 = if next < 0i32 {
+        0u32
+    } else if next >= HORDE_TIER_COUNT.to_i32() {
+        HORDE_TIER_COUNT - 1u32
+    } else {
+        next.to_u32()
+    }
+    d.tier_idx = clamped
+    let want: u32 = horde_tier_size(clamped)
+    if want != d.target_count {
+        d.target_count = want
+        d.pending_clear = 1u32
+        d.pending_seed = 1u32
+        d.spawn_carry = 0.0f32
+    }
+}
+
+/// `H` key: restores/refills if cleared or below 75% alive; otherwise cycles to next tier.
+pub fn HordeDirector.cycle_or_refill(mut d: HordeDirector, alive_count: u32) {
+    if d.target_count == 0u32 {
+        d.target_count = horde_tier_size(d.tier_idx)
+    } else {
+        let thresh: u32 = (d.target_count / 4u32) * 3u32
+        if alive_count >= thresh {
+            d.tier_idx = (d.tier_idx + 1u32) % HORDE_TIER_COUNT
+            d.target_count = horde_tier_size(d.tier_idx)
+        }
+    }
+    d.pending_clear = 1u32
+    d.pending_seed = 1u32
+    d.spawn_carry = 0.0f32
+}
+
+/// Picks an archetype (~80% Skitterer, 10% Stalker, 5% Manta, 4% Bearer, 1% Colossus capped 2..24).
+pub fn HordeDirector.pick_archetype(mut d: HordeDirector) -> u32 {
+    let r: f32 = rng_next(mut d.rng)
+    if r < 0.80f32 {
+        ecs_core.HORDE_ARCH_SKITTERER
+    } else if r < 0.90f32 {
+        ecs_core.HORDE_ARCH_STALKER
+    } else if r < 0.95f32 {
+        ecs_core.HORDE_ARCH_MANTA
+    } else if r < 0.99f32 {
+        ecs_core.HORDE_ARCH_BEARER
+    } else {
+        let cap: u32 = colossus_cap_for_target(d.target_count)
+        if d.colossus_spawned < cap {
+            d.colossus_spawned += 1u32
+            ecs_core.HORDE_ARCH_COLOSSUS
+        } else {
+            ecs_core.HORDE_ARCH_STALKER
+        }
+    }
+}
+
+fn dir_push_outside(mut x: f32, mut z: f32, cx: f32, cz: f32, min_r: f32) {
+    let dx: f32 = x - cx
+    let dz: f32 = z - cz
+    let d2: f32 = dx * dx + dz * dz
+    if d2 < min_r * min_r {
+        if d2 > 0.0001f32 {
+            let inv: f32 = (min_r + 1.0f32) / d2.sqrt()
+            x = cx + dx * inv
+            z = cz + dz * inv
+        } else {
+            x = cx
+            z = cz - (min_r + 1.0f32)
+        }
+    }
+}
+
+/// Strictly guarantees spawn (x, z) is >= 18 m from BOTH player spawn (0, 34) and current player,
+/// and clamped within [-118, +118] m.
+fn dir_enforce_safe_pos(mut x: f32, mut z: f32, player_x: f32, player_z: f32) {
+    let lim: f32 = HORDE_SPAWN_WORLD_CLAMP
+    x = x.clamp(-lim, lim)
+    z = z.clamp(-lim, lim)
+    let pass: u32 = 0u32
+    while pass < 4u32 {
+        dir_push_outside(mut x, mut z, SPAWN_X, SPAWN_Z, HORDE_SPAWN_SAFE_R)
+        dir_push_outside(mut x, mut z, player_x, player_z, HORDE_SPAWN_SAFE_R)
+        platforms_push_outside_blocking_fast(mut x, mut z, PLAT_SPAWN_MARGIN)
+        x = x.clamp(-lim, lim)
+        z = z.clamp(-lim, lim)
+        pass += 1u32
+    }
+    // Final fallback if a corner clamp nudged it back inside an exclusion zone.
+    let ds2: f32 = (x - SPAWN_X) * (x - SPAWN_X) + (z - SPAWN_Z) * (z - SPAWN_Z)
+    let dp2: f32 = (x - player_x) * (x - player_x) + (z - player_z) * (z - player_z)
+    let req2: f32 = HORDE_SPAWN_SAFE_R * HORDE_SPAWN_SAFE_R
+    if ds2 < req2 || dp2 < req2 || platforms_overlap_blocking_fast(x, z, PLAT_SPAWN_MARGIN) {
+        // Place at the stone arch (82 m from spawn), or east flank if player is standing at the arch.
+        let ax: f32 = ARCH_X
+        let az: f32 = ARCH_Z
+        let da2: f32 = (ax - player_x) * (ax - player_x) + (az - player_z) * (az - player_z)
+        if da2 >= req2 {
+            x = ax
+            z = az
+        } else {
+            x = 48.0f32
+            z = -48.0f32
+        }
+    }
+}
+
+@overflow(wrap)
+fn dir_make_spawn_cmd(
+    mut d: HordeDirector,
+    slot: u32,
+    arch: u32,
+    lane: u32,
+    player_x: f32,
+    player_z: f32,
+) -> ecs_core.DeltaCmd {
+    let x: f32 = ARCH_X
+    let y: f32 = HORDE_SNAP_TERRAIN_Y
+    let z: f32 = ARCH_Z
+    let state: u32 = ecs_core.AI_STATE_MARCH
+
+    if arch == ecs_core.HORDE_ARCH_MANTA {
+        // Rift Mantas pour directly out of the Helion Orrery sky-anomaly!
+        let ang: f32 = rng_next(mut d.rng) * TAU
+        let rad: f32 = 4.0f32 + rng_next(mut d.rng) * 18.0f32
+        x = ORRERY_CX + ang.cos() * rad
+        z = ORRERY_CZ + ang.sin() * rad
+        y = 18.0f32 + rng_next(mut d.rng) * 20.0f32
+        state = ecs_core.AI_STATE_SPAWN_DROP
+    } else if lane == 0u32 {
+        // Pouring through the ancient stone arch gate (0, -48).
+        x = ARCH_X + (rng_next(mut d.rng) * 2.0f32 - 1.0f32) * 2.35f32
+        z = ARCH_Z - 10.0f32 + rng_next(mut d.rng) * 16.0f32
+        state = ecs_core.AI_STATE_MARCH
+    } else if lane == 1u32 {
+        // Grounded knoll surge beneath the Helion Orrery (only Rift Mantas sky-drop).
+        let ang: f32 = rng_next(mut d.rng) * TAU
+        let rad: f32 = 4.5f32 + rng_next(mut d.rng) * 15.0f32
+        x = ORRERY_CX + ang.cos() * rad
+        z = ORRERY_CZ + ang.sin() * rad
+        y = HORDE_SNAP_TERRAIN_Y
+        state = ecs_core.AI_STATE_MARCH
+    } else {
+        // Scenic amphitheater arc framing the valley (north/east/west of spawn, avoiding pond).
+        let u: f32 = rng_next(mut d.rng)
+        let ang: f32 = lerp(-PI * 0.88f32, -PI * 0.12f32, rng_next(mut d.rng))
+        let rad: f32 = 34.0f32 + u.sqrt() * 62.0f32
+        x = SPAWN_X + ang.cos() * rad
+        z = SPAWN_Z + ang.sin() * rad
+        if pond_dist(x, z) < POND_R + 2.5f32 {
+            // Nudge east onto the scenic meadow path side of the pond.
+            x = x + 22.0f32
+        }
+        state = ecs_core.AI_STATE_MARCH
+    }
+
+    dir_enforce_safe_pos(mut x, mut z, player_x, player_z)
+
+    let yaw: f32 = dir_fast_atan2(player_x - x, player_z - z)
+    let squad: u32 = if arch == ecs_core.HORDE_ARCH_MANTA {
+        56u32 + (d.squad_cursor & 3u32)
+    } else if arch == ecs_core.HORDE_ARCH_COLOSSUS {
+        60u32 + (d.squad_cursor & 3u32)
+    } else {
+        d.squad_cursor % 56u32
+    }
+    d.squad_cursor += 1u32
+    let sq: SquadSlot = d.squads[squad.to_u64()]
+    sq.member_count += 1u32
+    d.squads[squad.to_u64()] = sq
+
+    // scale_q8 centered at 128 (~1.0x), subtle ±14% organic variation.
+    let sc_q8: u32 = 110u32 + (rng_next(mut d.rng) * 36.0f32).floor().to_u32()
+    let sd11: u32 = hash_u32(d.rng ^ (slot * 0x9E3779B1u32)) & 0x7FFu32
+    d.total_spawned += 1u32
+
+    ecs_core.DeltaCmd {
+        op: ecs_core.DELTA_OP_SPAWN,
+        slot: slot,
+        gen: d.base_gen,
+        arg: horde_pack_spawn_arg(arch, squad, state, sc_q8, sd11),
+        px: x, py: y, pz: z, pw: yaw,
+    }
+}
+
+fn dir_step_pacing(mut d: HordeDirector, dt: f32, alive_count: u32, recent_kills: u32) -> f32 {
+    d.phase_t = d.phase_t + dt
+    let fill: f32 = if d.target_count > 0u32 {
+        (alive_count.to_f32() / d.target_count.to_f32()).clamp(0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+    let kill_push: f32 = (recent_kills.to_f32() * 0.008f32).clamp(0.0f32, 0.25f32)
+    let decay: f32 = if d.phase == DIR_PHASE_PEAK_FADE || d.phase == DIR_PHASE_RELAX { 0.12f32 } else { 0.04f32 }
+    let rise: f32 = if d.phase == DIR_PHASE_BUILD_UP { 0.055f32 * fill } else { 0.02f32 * fill }
+    d.intensity = (d.intensity + (rise - decay) * dt + kill_push).clamp(0.0f32, 1.0f32)
+
+    if d.phase == DIR_PHASE_BUILD_UP {
+        if d.intensity >= 0.85f32 || d.phase_t >= 18.0f32 {
+            d.phase = DIR_PHASE_SUSTAIN_PEAK
+            d.phase_t = 0.0f32
+        }
+        1.0f32
+    } else if d.phase == DIR_PHASE_SUSTAIN_PEAK {
+        if d.phase_t >= 8.0f32 {
+            d.phase = DIR_PHASE_PEAK_FADE
+            d.phase_t = 0.0f32
+        }
+        1.25f32
+    } else if d.phase == DIR_PHASE_PEAK_FADE {
+        if d.intensity <= 0.35f32 || d.phase_t >= 10.0f32 {
+            d.phase = DIR_PHASE_RELAX
+            d.phase_t = 0.0f32
+        }
+        0.20f32
+    } else {
+        let low_horde: bool = d.target_count > 0u32 && alive_count < d.target_count / 4u32 && d.phase_t >= 3.0f32
+        if d.phase_t >= 7.0f32 || low_horde {
+            d.phase = DIR_PHASE_BUILD_UP
+            d.phase_t = 0.0f32
+        }
+        0.10f32
+    }
+}
+
+fn dir_update_squads(mut d: HordeDirector, player_x: f32, player_z: f32) {
+    let curl: f32 = d.time * 0.12f32
+    let i: u32 = 0u32
+    while i < ecs_core.HORDE_MAX_SQUADS {
+        let sq: SquadSlot = d.squads[i.to_u64()]
+        let dir_sign: f32 = if sq.role == SQUAD_ROLE_FLANK_LEFT { -1.0f32 } else { 1.0f32 }
+        let a: f32 = sq.flank_angle + curl * dir_sign
+        sq.goal_x = (player_x + a.cos() * sq.flank_radius).clamp(-HORDE_SPAWN_WORLD_CLAMP, HORDE_SPAWN_WORLD_CLAMP)
+        sq.goal_z = (player_z + a.sin() * sq.flank_radius).clamp(-HORDE_SPAWN_WORLD_CLAMP, HORDE_SPAWN_WORLD_CLAMP)
+        d.squads[i.to_u64()] = sq
+        i += 1u32
+    }
+}
+
+/// Steps the director by `dt` seconds and writes `DeltaCmd`s into `out_deltas`.
+@overflow(wrap)
+pub fn HordeDirector.step(
+    mut d: HordeDirector,
+    dt_in: f32,
+    alive_count: u32,
+    recent_kills: u32,
+    player_x: f32,
+    player_z: f32,
+    mut out_deltas: [ecs_core.DeltaCmd; 4096],
+) -> DirectorFrameOut {
+    let dt: f32 = dt_in.clamp(0.0f32, 0.25f32)
+    d.time = d.time + dt
+    dir_update_squads(mut d, player_x, player_z)
+
+    let count: u32 = 0u32
+    let flags: u32 = 0u32
+    let bulk_cnt: u32 = 0u32
+
+    if d.pending_clear != 0u32 {
+        d.pending_clear = 0u32
+        flags = flags | ecs_core.HORDE_BATCH_CLEAR_ALL
+        out_deltas[count.to_u64()] = ecs_core.DeltaCmd {
+            op: ecs_core.DELTA_OP_CLEAR_ALL,
+            slot: 0u32, gen: d.base_gen, arg: 0u32,
+            px: 0.0f32, py: 0.0f32, pz: 0.0f32, pw: 0.0f32,
+        }
+        count += 1u32
+        d.next_slot = 0u32
+        d.base_gen = dir_bump_gen(d.base_gen)
+        d.colossus_spawned = 0u32
+        MeleeRings.clear(mut d.rings)
+        let si: u32 = 0u32
+        while si < ecs_core.HORDE_MAX_SQUADS {
+            let sq: SquadSlot = d.squads[si.to_u64()]
+            sq.member_count = 0u32
+            d.squads[si.to_u64()] = sq
+            si += 1u32
+        }
+    }
+
+    let rate_mult: f32 = dir_step_pacing(mut d, dt, alive_count, recent_kills)
+
+    if d.pending_seed != 0u32 && d.target_count > 0u32 {
+        d.pending_seed = 0u32
+        d.active_cap = d.target_count
+
+        // 1. Scenic hero vanguard (arch gate + Orrery sky-drop + amphitheater arc).
+        let vanguard: u32 = if d.target_count < HORDE_VANGUARD_CAP { d.target_count } else { HORDE_VANGUARD_CAP }
+        let i: u32 = 0u32
+        while i < vanguard && count + 1u32 < ecs_core.HORDE_MAX_DELTAS {
+            let arch: u32 = HordeDirector.pick_archetype(mut d)
+            let lane: u32 = i % 3u32
+            out_deltas[count.to_u64()] = dir_make_spawn_cmd(mut d, i, arch, lane, player_x, player_z)
+            count += 1u32
+            i += 1u32
+        }
+
+        // 2. Remaining horde via single GPU BULK_SEED centered on the stone arch (0, -48).
+        //    Distance from (0, -48) to spawn (0, 34) is 82 m; outer_r = 62 m guarantees
+        //    every bulk-seeded enemy is >= 20 m (> 18 m) from player spawn and inside [-128, 128].
+        if d.target_count > i && count < ecs_core.HORDE_MAX_DELTAS {
+            bulk_cnt = d.target_count - i
+            flags = flags | ecs_core.HORDE_BATCH_BULK_SEED
+            out_deltas[count.to_u64()] = ecs_core.DeltaCmd {
+                op: ecs_core.DELTA_OP_BULK_SEED,
+                slot: i,
+                gen: d.base_gen,
+                arg: bulk_cnt,
+                px: 8.0f32,
+                py: 62.0f32,
+                pz: ARCH_X,
+                pw: ARCH_Z,
+            }
+            count += 1u32
+        }
+        d.next_slot = 0u32
+    } else if d.target_count > 0u32 && alive_count < d.target_count {
+        // Steady-state L4D-paced reinforcement trickle (<= 256/frame).
+        let deficit: u32 = d.target_count - alive_count
+        let base_rate: f32 = (d.target_count.to_f32() * 0.12f32).clamp(40.0f32, 6000.0f32)
+        d.spawn_carry = d.spawn_carry + base_rate * rate_mult * dt
+        let want: u32 = d.spawn_carry.floor().to_u32()
+        d.spawn_carry = d.spawn_carry - want.to_f32()
+        let n: u32 = if want > deficit { deficit } else { want }
+        if n > HORDE_MAX_SPAWN_PER_FRAME { n = HORDE_MAX_SPAWN_PER_FRAME }
+        if d.active_cap < d.target_count { d.active_cap = d.target_count }
+
+        let k: u32 = 0u32
+        while k < n && count < ecs_core.HORDE_MAX_DELTAS {
+            let slot: u32 = d.next_slot
+            d.next_slot += 1u32
+            if d.next_slot >= d.active_cap {
+                d.next_slot = 0u32
+                d.base_gen = dir_bump_gen(d.base_gen)
+            }
+            let arch: u32 = HordeDirector.pick_archetype(mut d)
+            let lr: f32 = rng_next(mut d.rng)
+            let lane: u32 = if lr < 0.35f32 { 0u32 } else if lr < 0.60f32 { 1u32 } else { 2u32 }
+            out_deltas[count.to_u64()] = dir_make_spawn_cmd(mut d, slot, arch, lane, player_x, player_z)
+            count += 1u32
+            k += 1u32
+        }
+    }
+
+    DirectorFrameOut {
+        delta_count: count,
+        batch_flags: flags,
+        target_count: d.target_count,
+        active_cap: d.active_cap,
+        bulk_seed_count: bulk_cnt,
+        phase: d.phase,
+        intensity: d.intensity,
+        pad0: 0u32,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dir_test_invariants() -> bool {
+    // 1. 56-slot melee ring bitmasks (8 + 16 + 32) and attack tokens (3/2/6).
+    let mr: MeleeRings = MeleeRings.init()
+    let i: u32 = 0u32
+    while i < 8u32 {
+        if MeleeRings.claim(mut mr, 0u32, 0u32) == ecs_core.HORDE_SLOT_NIL { return false }
+        i += 1u32
+    }
+    if MeleeRings.claim(mut mr, 0u32, 0u32) != ecs_core.HORDE_SLOT_NIL { return false }
+    let j: u32 = 0u32
+    while j < 16u32 {
+        if MeleeRings.claim(mut mr, 1u32, 3u32) == ecs_core.HORDE_SLOT_NIL { return false }
+        j += 1u32
+    }
+    let k: u32 = 0u32
+    while k < 32u32 {
+        if MeleeRings.claim(mut mr, 2u32, 7u32) == ecs_core.HORDE_SLOT_NIL { return false }
+        k += 1u32
+    }
+    if MeleeRings.count(mr) != 56u32 { return false }
+    MeleeRings.release(mut mr, 5u32)
+    MeleeRings.release(mut mr, 40u32)
+    if MeleeRings.count(mr) != 54u32 || MeleeRings.is_occupied(mr, 5u32) || MeleeRings.is_occupied(mr, 40u32) {
+        return false
+    }
+    if !MeleeRings.try_take_token(mut mr, TOKEN_LEAP) { return false }
+    if !MeleeRings.try_take_token(mut mr, TOKEN_LEAP) { return false }
+    if MeleeRings.try_take_token(mut mr, TOKEN_LEAP) { return false }
+    MeleeRings.return_token(mut mr, TOKEN_LEAP)
+    if !MeleeRings.try_take_token(mut mr, TOKEN_LEAP) { return false }
+
+    // 2. Default 5k seed: CLEAR_ALL + 512 vanguard SPAWNs + BULK_SEED(4488), all >= 18 m from spawn.
+    let d: HordeDirector = HordeDirector.init_default(0xB017u32)
+    let deltas: [ecs_core.DeltaCmd; 4096] = [zero_delta_cmd(); 4096]
+    let out: DirectorFrameOut = HordeDirector.step(mut d, FIXED_DT, 0u32, 0u32, SPAWN_X, SPAWN_Z, mut deltas)
+    if out.target_count != 5_000u32 || out.bulk_seed_count != 4_488u32 { return false }
+    if (out.batch_flags & (ecs_core.HORDE_BATCH_CLEAR_ALL | ecs_core.HORDE_BATCH_BULK_SEED)) == 0u32 { return false }
+
+    let c_idx: u32 = 0u32
+    let safe2: f32 = HORDE_SPAWN_SAFE_R * HORDE_SPAWN_SAFE_R
+    while c_idx < out.delta_count {
+        let cmd: ecs_core.DeltaCmd = deltas[c_idx.to_u64()]
+        if cmd.op == ecs_core.DELTA_OP_SPAWN {
+            let dx: f32 = cmd.px - SPAWN_X
+            let dz: f32 = cmd.pz - SPAWN_Z
+            if dx * dx + dz * dz < safe2 { return false }
+            if platforms_overlap_blocking_fast(cmd.px, cmd.pz, PLAT_SPAWN_MARGIN - 0.01f32) { return false }
+        } else if cmd.op == ecs_core.DELTA_OP_BULK_SEED {
+            let cdx: f32 = cmd.pz - SPAWN_X
+            let cdz: f32 = cmd.pw - SPAWN_Z
+            let min_d: f32 = (cdx * cdx + cdz * cdz).sqrt() - cmd.py
+            if min_d < HORDE_SPAWN_SAFE_R { return false }
+        }
+        c_idx += 1u32
+    }
+
+    // 3. Tier controls: [-], [=], H refill/cycle, 0 clear, --horde clamp to 131_072.
+    HordeDirector.step_tier(mut d, 1i32)
+    if d.target_count != 20_000u32 { return false }
+    HordeDirector.cycle_or_refill(mut d, 5_000u32) // < 75% -> refill same tier
+    if d.target_count != 20_000u32 { return false }
+    HordeDirector.cycle_or_refill(mut d, 19_000u32) // >= 75% -> cycle to 50k
+    if d.target_count != 50_000u32 { return false }
+    HordeDirector.set_target(mut d, 999_999u32)
+    if d.target_count != ecs_core.HORDE_MAX_CAP { return false }
+    HordeDirector.clear(mut d)
+    if d.target_count != 0u32 { return false }
+
+    // 4. Colossus cap stays in [2, 24] for non-zero targets.
+    colossus_cap_for_target(1_000u32) == 2u32 && colossus_cap_for_target(100_000u32) == 24u32
+}
+
+test "ai_director tiers, 18m safe spawning, BULK_SEED, 56-slot melee rings, and tokens" {
+    assert dir_test_invariants()
+}

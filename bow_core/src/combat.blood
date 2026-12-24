@@ -1,0 +1,1014 @@
+/// Bow v3 combat system: 4 arrow types, Perfect Draw, VortexSlot[4] & BlastSlot[32] managers,
+/// Vortex synergies (Supernova / Solar Collapse), split-clock hitstop, log-tier combo, and
+/// F-2 CombatReadback ingestion. Zero std.Unsafe, zero warm-frame heap allocations.
+namespace bow_core;
+
+// ============================================================================
+// Arrow & Synergy Tuning Constants (SYNTHESIS.md §8)
+// ============================================================================
+
+pub const PIERCE_DRAW_TIME: f32 = 0.50f32
+pub const PIERCE_PERFECT_WINDOW: f32 = 0.160f32 // 160 ms after reaching full draw
+pub const PIERCE_SPEED_MIN: f32 = 28.0f32
+pub const PIERCE_SPEED_FULL: f32 = 96.0f32
+pub const PIERCE_SPEED_PERFECT: f32 = 110.0f32
+pub const PIERCE_GRAVITY: f32 = 14.5f32
+
+pub const SOLAR_DRAW_TIME: f32 = 0.68f32
+pub const SOLAR_MAX_CHARGES: u32 = 2u32
+pub const SOLAR_COOLDOWN: f32 = 1.80f32
+pub const SOLAR_SPEED_MIN: f32 = 24.0f32
+pub const SOLAR_SPEED_FULL: f32 = 72.0f32
+pub const SOLAR_GRAVITY: f32 = 14.5f32
+pub const SOLAR_LETHAL_R: f32 = 11.0f32
+pub const SOLAR_SHOCK_R: f32 = 18.0f32
+pub const SOLAR_DAMAGE: u32 = 220u32
+pub const SOLAR_IMPULSE: f32 = 24.0f32
+pub const SOLAR_SPARKS: u32 = 6000u32
+
+pub const VORTEX_DRAW_TIME: f32 = 0.72f32
+pub const VORTEX_COOLDOWN: f32 = 4.50f32
+pub const VORTEX_MAX_ACTIVE: u32 = 3u32 // cap inside 4-slot ABI array
+pub const VORTEX_SPEED_MIN: f32 = 26.0f32
+pub const VORTEX_SPEED_FULL: f32 = 78.0f32
+pub const VORTEX_GRAVITY: f32 = 11.0f32
+pub const VORTEX_DURATION: f32 = 1.35f32
+pub const VORTEX_PULL_R: f32 = 20.0f32
+pub const VORTEX_PULL_K: f32 = 28.0f32
+pub const VORTEX_HIT_R: f32 = 2.6f32 // shootable singularity core radius
+pub const VORTEX_IMPLODE_R: f32 = 12.0f32
+pub const VORTEX_BASE_DMG: u32 = 180u32
+pub const VORTEX_BASE_IMPULSE: f32 = 20.0f32
+pub const VORTEX_SUPERNOVA_R: f32 = 16.0f32      // shot w/ Piercing: 1.5x
+pub const VORTEX_SOLAR_COLLAPSE_R: f32 = 24.0f32 // shot w/ Solar: 2.0x
+
+pub const VOLLEY_DRAW_TIME: f32 = 0.55f32
+pub const VOLLEY_COOLDOWN: f32 = 1.20f32
+pub const VOLLEY_SPEED_MIN: f32 = 28.0f32
+pub const VOLLEY_SPEED_FULL: f32 = 84.0f32
+pub const VOLLEY_GRAVITY: f32 = 14.5f32
+pub const VOLLEY_COUNT: u32 = 7u32
+pub const VOLLEY_PIERCE: u32 = 3u32
+pub const VOLLEY_HALF_DEG_MIN_DRAW: f32 = 9.0f32
+pub const VOLLEY_HALF_DEG_FULL_DRAW: f32 = 5.0f32
+
+// Vortex detonation outcome codes.
+pub const VORTEX_DET_NONE: u32 = 0u32
+pub const VORTEX_DET_IMPLODE: u32 = 1u32
+pub const VORTEX_DET_SUPERNOVA: u32 = 2u32
+pub const VORTEX_DET_SOLAR_COLLAPSE: u32 = 3u32
+
+// Split-clock hitstop (dt_real never freezes; dt_sim = 0.07 * dt_real).
+pub const HITSTOP_SCALE: f32 = 0.07f32
+pub const HITSTOP_COOLDOWN: f32 = 0.190f32 // >= 190 ms
+pub const HITSTOP_SKEWER_S: f32 = 0.022f32 // 22 ms (skewer >= 6)
+pub const HITSTOP_BLAST_S: f32 = 0.032f32  // 32 ms (blast / supernova / chain)
+pub const HITSTOP_COLLAPSE_S: f32 = 0.048f32 // 48 ms (Solar Collapse)
+
+// Log-tier combo (x1..x20, 3.2 s decay).
+pub const COMBO_DECAY_S: f32 = 3.2f32
+pub const COMBO_MAX_MULT: u32 = 20u32
+pub const SKEWER_MIN_KILLS: u32 = 6u32
+
+// ============================================================================
+// Arrow & Archetype Specs
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct ArrowSpec {
+    pub kind: u32,
+    pub max_charges: u32,
+    pub pellet_count: u32,
+    pub trail_fx: u32,
+    pub draw_time: f32,
+    pub cooldown: f32,
+    pub speed_min: f32,
+    pub speed_full: f32,
+    pub gravity: f32,
+    pub aoe_radius: f32,
+    pub shock_radius: f32,
+    pub knockback: f32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct ShotParams {
+    pub kind: u32,
+    pub pierce: u32,
+    pub perfect: u32,
+    pub count: u32,
+    pub damage: i32,
+    pub speed: f32,
+    pub gravity: f32,
+    pub aoe_radius: f32,
+    pub knockback: f32,
+    pub draw: f32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct VortexDetEvent {
+    pub kind: u32, // VORTEX_DET_*
+    pub slot: u32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub radius: f32,
+}
+
+pub fn arrow_spec(kind: u32) -> ArrowSpec {
+    if kind == ecs_core.ARROW_KIND_SOLAR {
+        ArrowSpec {
+            kind: ecs_core.ARROW_KIND_SOLAR,
+            max_charges: SOLAR_MAX_CHARGES,
+            pellet_count: 1u32,
+            trail_fx: VFX_FX_ARROW_TRAIL_SOLAR,
+            draw_time: SOLAR_DRAW_TIME,
+            cooldown: SOLAR_COOLDOWN,
+            speed_min: SOLAR_SPEED_MIN,
+            speed_full: SOLAR_SPEED_FULL,
+            gravity: SOLAR_GRAVITY,
+            aoe_radius: SOLAR_LETHAL_R,
+            shock_radius: SOLAR_SHOCK_R,
+            knockback: SOLAR_IMPULSE,
+        }
+    } else if kind == ecs_core.ARROW_KIND_VORTEX {
+        ArrowSpec {
+            kind: ecs_core.ARROW_KIND_VORTEX,
+            max_charges: 1u32,
+            pellet_count: 1u32,
+            trail_fx: VFX_FX_ARROW_TRAIL_VORTEX,
+            draw_time: VORTEX_DRAW_TIME,
+            cooldown: VORTEX_COOLDOWN,
+            speed_min: VORTEX_SPEED_MIN,
+            speed_full: VORTEX_SPEED_FULL,
+            gravity: VORTEX_GRAVITY,
+            aoe_radius: VORTEX_PULL_R,
+            shock_radius: VORTEX_IMPLODE_R,
+            knockback: VORTEX_BASE_IMPULSE,
+        }
+    } else if kind == ecs_core.ARROW_KIND_VOLLEY {
+        ArrowSpec {
+            kind: ecs_core.ARROW_KIND_VOLLEY,
+            max_charges: 1u32,
+            pellet_count: VOLLEY_COUNT,
+            trail_fx: VFX_FX_ARROW_TRAIL_VOLLEY,
+            draw_time: VOLLEY_DRAW_TIME,
+            cooldown: VOLLEY_COOLDOWN,
+            speed_min: VOLLEY_SPEED_MIN,
+            speed_full: VOLLEY_SPEED_FULL,
+            gravity: VOLLEY_GRAVITY,
+            aoe_radius: 0.0f32,
+            shock_radius: 0.0f32,
+            knockback: 5.5f32,
+        }
+    } else {
+        ArrowSpec {
+            kind: ecs_core.ARROW_KIND_PIERCE,
+            max_charges: 1u32,
+            pellet_count: 1u32,
+            trail_fx: VFX_FX_ARROW_TRAIL_PIERCE,
+            draw_time: PIERCE_DRAW_TIME,
+            cooldown: 0.0f32,
+            speed_min: PIERCE_SPEED_MIN,
+            speed_full: PIERCE_SPEED_FULL,
+            gravity: PIERCE_GRAVITY,
+            aoe_radius: 0.0f32,
+            shock_radius: 0.0f32,
+            knockback: 7.0f32,
+        }
+    }
+}
+
+/// Returns true during Piercing's 160 ms Perfect Draw window [0.50, 0.66] s.
+pub fn is_perfect_draw(kind: u32, draw_t: f32) -> bool {
+    kind == ecs_core.ARROW_KIND_PIERCE
+        && draw_t >= PIERCE_DRAW_TIME
+        && draw_t <= PIERCE_DRAW_TIME + PIERCE_PERFECT_WINDOW
+}
+
+/// Computes normalized draw [0, 1] for an arrow kind and held draw time (seconds).
+pub fn arrow_draw_frac(kind: u32, draw_t: f32) -> f32 {
+    let sp: ArrowSpec = arrow_spec(kind)
+    (draw_t / sp.draw_time).clamp(0.0f32, 1.0f32)
+}
+
+/// Computes horizontal yaw offset (radians) for Volley arrow `index` in [0..6].
+/// Half-angle tightens from ±9 deg (snap) to ±5 deg (full draw).
+pub fn volley_fan_yaw_offset(index: u32, draw: f32) -> f32 {
+    let d: f32 = draw.clamp(0.0f32, 1.0f32)
+    let half_deg: f32 = lerp(VOLLEY_HALF_DEG_MIN_DRAW, VOLLEY_HALF_DEG_FULL_DRAW, d)
+    let half_rad: f32 = half_deg * PI / 180.0f32
+    let idx: u32 = if index >= VOLLEY_COUNT { VOLLEY_COUNT - 1u32 } else { index }
+    let u: f32 = (idx.to_f32() / 3.0f32) - 1.0f32 // -1.0 .. +1.0, index 3 == 0.0
+    u * half_rad
+}
+
+/// Evaluates launch parameters for a released arrow of `kind` held for `draw_t` seconds.
+pub fn eval_shot_params(kind: u32, draw_t: f32) -> ShotParams {
+    let sp: ArrowSpec = arrow_spec(kind)
+    let d: f32 = (draw_t / sp.draw_time).clamp(0.0f32, 1.0f32)
+    let curve: f32 = d * (0.45f32 + 0.55f32 * d)
+    if sp.kind == ecs_core.ARROW_KIND_PIERCE {
+        let perf: bool = is_perfect_draw(sp.kind, draw_t)
+        let pierce: u32 = if perf {
+            14u32
+        } else if d >= 0.999f32 {
+            8u32
+        } else if d >= 0.45f32 {
+            3u32
+        } else {
+            1u32
+        }
+        let spd: f32 = if perf {
+            PIERCE_SPEED_PERFECT
+        } else {
+            lerp(PIERCE_SPEED_MIN, PIERCE_SPEED_FULL, curve)
+        }
+        let dmg_f: f32 = if perf { 135.0f32 } else { lerp(35.0f32, 100.0f32, d) }
+        ShotParams {
+            kind: sp.kind,
+            pierce: pierce,
+            perfect: if perf { 1u32 } else { 0u32 },
+            count: 1u32,
+            damage: dmg_f.floor().to_u32().to_i32(),
+            speed: spd,
+            gravity: PIERCE_GRAVITY,
+            aoe_radius: 0.0f32,
+            knockback: lerp(4.0f32, 7.0f32, d),
+            draw: d,
+        }
+    } else if sp.kind == ecs_core.ARROW_KIND_SOLAR {
+        let dmg_f: f32 = lerp(90.0f32, 140.0f32, d)
+        ShotParams {
+            kind: sp.kind,
+            pierce: 1u32,
+            perfect: 0u32,
+            count: 1u32,
+            damage: dmg_f.floor().to_u32().to_i32(),
+            speed: lerp(SOLAR_SPEED_MIN, SOLAR_SPEED_FULL, curve),
+            gravity: SOLAR_GRAVITY,
+            aoe_radius: lerp(SOLAR_LETHAL_R * 0.65f32, SOLAR_LETHAL_R, d),
+            knockback: SOLAR_IMPULSE,
+            draw: d,
+        }
+    } else if sp.kind == ecs_core.ARROW_KIND_VORTEX {
+        ShotParams {
+            kind: sp.kind,
+            pierce: 1u32,
+            perfect: 0u32,
+            count: 1u32,
+            damage: 60i32,
+            speed: lerp(VORTEX_SPEED_MIN, VORTEX_SPEED_FULL, curve),
+            gravity: VORTEX_GRAVITY,
+            aoe_radius: VORTEX_PULL_R,
+            knockback: 6.0f32,
+            draw: d,
+        }
+    } else {
+        let dmg_f: f32 = lerp(28.0f32, 55.0f32, d)
+        ShotParams {
+            kind: ecs_core.ARROW_KIND_VOLLEY,
+            pierce: VOLLEY_PIERCE,
+            perfect: 0u32,
+            count: VOLLEY_COUNT,
+            damage: dmg_f.floor().to_u32().to_i32(),
+            speed: lerp(VOLLEY_SPEED_MIN, VOLLEY_SPEED_FULL, curve),
+            gravity: VOLLEY_GRAVITY,
+            aoe_radius: 0.0f32,
+            knockback: lerp(3.5f32, 5.5f32, d),
+            draw: d,
+        }
+    }
+}
+
+/// Canonical 5-archetype table matching SYNTHESIS.md §8 and `horde_abi.h` `HordeArchSpec`.
+pub fn horde_arch_spec(arch: u32) -> ecs_core.ArchSpec {
+    if arch == ecs_core.HORDE_ARCH_STALKER {
+        ecs_core.ArchSpec {
+            radius: 0.45f32, height: 2.20f32, head_y: 1.98f32, head_r: 0.22f32,
+            speed_min: 7.8f32, speed_max: 9.2f32, hp: 160i32, crit_mult: 3.0f32,
+            mass_inv: 0.65f32, blast_r: 0.0f32, is_flying: 0u32,
+            hgrid_tier: ecs_core.HGRID_TIER_L0, score_val: 30u32,
+            hover_y: 0.0f32, armor_mult: 1.0f32, head_part_id: 1u32,
+        }
+    } else if arch == ecs_core.HORDE_ARCH_MANTA {
+        ecs_core.ArchSpec {
+            radius: 1.35f32, height: 0.45f32, head_y: 0.15f32, head_r: 0.42f32,
+            speed_min: 13.0f32, speed_max: 18.0f32, hp: 80i32, crit_mult: 2.5f32,
+            mass_inv: 0.80f32, blast_r: 5.0f32, is_flying: 1u32,
+            hgrid_tier: ecs_core.HGRID_TIER_AIR, score_val: 45u32,
+            hover_y: 18.0f32, armor_mult: 1.0f32, head_part_id: 1u32,
+        }
+    } else if arch == ecs_core.HORDE_ARCH_BEARER {
+        ecs_core.ArchSpec {
+            radius: 0.78f32, height: 2.60f32, head_y: 1.55f32, head_r: 0.55f32,
+            speed_min: 4.4f32, speed_max: 5.2f32, hp: 60i32, crit_mult: 3.0f32,
+            mass_inv: 0.55f32, blast_r: 12.0f32, is_flying: 0u32,
+            hgrid_tier: ecs_core.HGRID_TIER_L1, score_val: 50u32,
+            hover_y: 1.8f32, armor_mult: 1.0f32, head_part_id: 1u32,
+        }
+    } else if arch == ecs_core.HORDE_ARCH_COLOSSUS {
+        ecs_core.ArchSpec {
+            radius: 2.10f32, height: 6.50f32, head_y: 4.20f32, head_r: 0.60f32,
+            speed_min: 2.9f32, speed_max: 3.5f32, hp: 900i32, crit_mult: 4.0f32,
+            mass_inv: 0.12f32, blast_r: 22.0f32, is_flying: 0u32,
+            hgrid_tier: ecs_core.HGRID_TIER_L2, score_val: 250u32,
+            hover_y: 0.0f32, armor_mult: 0.25f32, head_part_id: 1u32,
+        }
+    } else {
+        // 0: Cinder Skitterer
+        ecs_core.ArchSpec {
+            radius: 0.34f32, height: 0.55f32, head_y: 0.36f32, head_r: 0.18f32,
+            speed_min: 7.5f32, speed_max: 9.5f32, hp: 30i32, crit_mult: 2.0f32,
+            mass_inv: 1.25f32, blast_r: 0.0f32, is_flying: 0u32,
+            hgrid_tier: ecs_core.HGRID_TIER_L0, score_val: 10u32,
+            hover_y: 0.0f32, armor_mult: 1.0f32, head_part_id: 1u32,
+        }
+    }
+}
+
+pub fn zero_vortex_slot() -> ecs_core.VortexSlot {
+    ecs_core.VortexSlot {
+        x: 0.0f32, y: 0.0f32, z: 0.0f32, radius: 0.0f32,
+        age: 0.0f32, duration: 0.0f32, pull_k: 0.0f32, flags: 0u32,
+    }
+}
+
+pub fn zero_blast_slot() -> ecs_core.BlastSlot {
+    ecs_core.BlastSlot {
+        x: 0.0f32, y: 0.0f32, z: 0.0f32, radius: 0.0f32,
+        impulse: 0.0f32, kind_gen: 0u32, sparks: 0u32, src_arrow: ecs_core.HORDE_SLOT_NIL,
+    }
+}
+
+pub fn zero_combat_readback() -> ecs_core.CombatReadback {
+    ecs_core.CombatReadback {
+        kills_total: 0u32, kills_head: 0u32, kills_pierce: 0u32, kills_blast: 0u32,
+        kills_vortex: 0u32, kills_chain: 0u32, max_skewer: 0u32, max_chain_gen: 0u32,
+        alive_count: 0u32, best_magnet_key: ecs_core.HORDE_MAGNET_KEY_NONE,
+        hit_flags: 0u32, blasts_fired: 0u32, frame_tick: 0u32,
+        hit_event_count: 0u32, death_event_count: 0u32, pad0: 0u32,
+    }
+}
+
+/// Builds a CPU-clamped `ecs_core.ArrowSeg` for GPU zero-tunneling CCD.
+pub fn make_arrow_seg(
+    px: f32, py: f32, pz: f32,
+    dx: f32, dy: f32, dz: f32,
+    arrow_id: u32,
+    kind: u32,
+    pierce_left: u32,
+    perfect: u32,
+    gen: u32,
+    damage: i32,
+    aoe_radius: f32,
+    knockback: f32,
+) -> ecs_core.ArrowSeg {
+    let nil: u32 = ecs_core.HORDE_SLOT_NIL
+    ecs_core.ArrowSeg {
+        px: px, py: py, pz: pz, r_body_pad: ecs_core.HORDE_ARROW_BODY_PAD,
+        dx: dx, dy: dy, dz: dz, aoe_radius: aoe_radius,
+        arrow_id: arrow_id,
+        flags_pierce: ecs_core.pack_arrow_fp(kind, pierce_left, perfect, gen),
+        damage: damage,
+        knockback: knockback,
+        recent_hits: [nil, nil, nil, nil],
+    }
+}
+
+/// Deterministic logarithmic combo multiplier in [1..20] (~1.28x geometric kill thresholds).
+pub fn combo_mult_for_kills(kills: u32) -> u32 {
+    if kills >= 600u32 { 20u32 }
+    else if kills >= 475u32 { 19u32 }
+    else if kills >= 375u32 { 18u32 }
+    else if kills >= 295u32 { 17u32 }
+    else if kills >= 230u32 { 16u32 }
+    else if kills >= 180u32 { 15u32 }
+    else if kills >= 140u32 { 14u32 }
+    else if kills >= 108u32 { 13u32 }
+    else if kills >= 82u32 { 12u32 }
+    else if kills >= 62u32 { 11u32 }
+    else if kills >= 46u32 { 10u32 }
+    else if kills >= 34u32 { 9u32 }
+    else if kills >= 25u32 { 8u32 }
+    else if kills >= 18u32 { 7u32 }
+    else if kills >= 13u32 { 6u32 }
+    else if kills >= 9u32 { 5u32 }
+    else if kills >= 6u32 { 4u32 }
+    else if kills >= 4u32 { 3u32 }
+    else if kills >= 2u32 { 2u32 }
+    else { 1u32 }
+}
+
+/// Shot-noise-normalized audio gain: A / sqrt(max(1, rate * tau / 2)).
+pub fn combat_audio_gain(base_amp: f32, kill_rate: f32, tau: f32) -> f32 {
+    let x: f32 = kill_rate * tau * 0.5f32
+    let d: f32 = if x > 1.0f32 { x } else { 1.0f32 }
+    base_amp / d.sqrt()
+}
+
+fn cmb_sat_add_u32(a: u32, b: u32) -> u32 {
+    let s: u64 = a.to_u64() + b.to_u64()
+    if s > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { s.to_u32() }
+}
+
+fn cmb_seg_hits_sphere(
+    p0x: f32, p0y: f32, p0z: f32,
+    p1x: f32, p1y: f32, p1z: f32,
+    cx: f32, cy: f32, cz: f32,
+    r: f32,
+) -> bool {
+    let dx: f32 = p1x - p0x
+    let dy: f32 = p1y - p0y
+    let dz: f32 = p1z - p0z
+    let ox: f32 = p0x - cx
+    let oy: f32 = p0y - cy
+    let oz: f32 = p0z - cz
+    let a: f32 = dx * dx + dy * dy + dz * dz
+    let t: f32 = if a > 0.00000001f32 {
+        (-(ox * dx + oy * dy + oz * dz) / a).clamp(0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+    let rx: f32 = ox + dx * t
+    let ry: f32 = oy + dy * t
+    let rz: f32 = oz + dz * t
+    rx * rx + ry * ry + rz * rz <= r * r
+}
+
+// ============================================================================
+// CombatState
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct CombatState {
+    pub arrow_kind: u32,
+    pub magnet_on: u32,
+    pub solar_charges: u32,
+    pub vortex_active: u32,
+    pub blast_count: u32,
+    pub blasts_dropped: u32,
+    pub combo_kills: u32,
+    pub combo_mult: u32,
+    pub best_combo_mult: u32,
+    pub score: u32,
+    pub total_kills: u32,
+    pub total_headshots: u32,
+    pub total_pierce_kills: u32,
+    pub total_blast_kills: u32,
+    pub total_vortex_kills: u32,
+    pub total_chain_kills: u32,
+    pub total_skewers: u32,
+    pub best_skewer: u32,
+    pub best_chain_gen: u32,
+    pub last_alive_count: u32,
+    pub last_hit_flags: u32,
+    pub last_magnet_key: u32,
+    pub last_rb_tick: u32,
+    pub last_frame_kills: u32,
+    pub solar_cd: f32,
+    pub vortex_cd: f32,
+    pub volley_cd: f32,
+    pub hitstop_rem: f32,
+    pub hitstop_cd: f32,
+    pub combo_timer: f32,
+    pub audio_kill_rate: f32,
+    pub vortex_swirl_carry: f32,
+    pub vortices: [ecs_core.VortexSlot; 4],
+    pub blasts: [ecs_core.BlastSlot; 32],
+}
+
+pub fn CombatState.init() -> CombatState {
+    CombatState {
+        arrow_kind: ecs_core.ARROW_KIND_PIERCE,
+        magnet_on: 1u32,
+        solar_charges: SOLAR_MAX_CHARGES,
+        vortex_active: 0u32,
+        blast_count: 0u32,
+        blasts_dropped: 0u32,
+        combo_kills: 0u32,
+        combo_mult: 1u32,
+        best_combo_mult: 1u32,
+        score: 0u32,
+        total_kills: 0u32,
+        total_headshots: 0u32,
+        total_pierce_kills: 0u32,
+        total_blast_kills: 0u32,
+        total_vortex_kills: 0u32,
+        total_chain_kills: 0u32,
+        total_skewers: 0u32,
+        best_skewer: 0u32,
+        best_chain_gen: 0u32,
+        last_alive_count: 0u32,
+        last_hit_flags: 0u32,
+        last_magnet_key: ecs_core.HORDE_MAGNET_KEY_NONE,
+        last_rb_tick: 0u32,
+        last_frame_kills: 0u32,
+        solar_cd: 0.0f32,
+        vortex_cd: 0.0f32,
+        volley_cd: 0.0f32,
+        hitstop_rem: 0.0f32,
+        hitstop_cd: 0.0f32,
+        combo_timer: 0.0f32,
+        audio_kill_rate: 0.0f32,
+        vortex_swirl_carry: 0.0f32,
+        vortices: [zero_vortex_slot(); 4],
+        blasts: [zero_blast_slot(); 32],
+    }
+}
+
+pub fn CombatState.select_arrow(mut c: CombatState, kind: u32) {
+    if kind < ecs_core.ARROW_KIND_COUNT {
+        c.arrow_kind = kind
+    }
+}
+
+pub fn CombatState.toggle_magnet(mut c: CombatState) {
+    c.magnet_on = if c.magnet_on == 0u32 { 1u32 } else { 0u32 }
+}
+
+pub fn CombatState.can_fire(c: CombatState, kind: u32) -> bool {
+    if kind == ecs_core.ARROW_KIND_SOLAR { c.solar_charges > 0u32 }
+    else if kind == ecs_core.ARROW_KIND_VORTEX { c.vortex_cd <= 0.0f32 }
+    else if kind == ecs_core.ARROW_KIND_VOLLEY { c.volley_cd <= 0.0f32 }
+    else { true }
+}
+
+/// Consumes a charge / starts cooldown if `kind` is ready. Returns false if on cooldown.
+pub fn CombatState.try_consume_shot(mut c: CombatState, kind: u32) -> bool {
+    if kind == ecs_core.ARROW_KIND_SOLAR {
+        if c.solar_charges == 0u32 { return false }
+        c.solar_charges -= 1u32
+        if c.solar_cd <= 0.0f32 { c.solar_cd = SOLAR_COOLDOWN }
+        true
+    } else if kind == ecs_core.ARROW_KIND_VORTEX {
+        if c.vortex_cd > 0.0f32 { return false }
+        c.vortex_cd = VORTEX_COOLDOWN
+        true
+    } else if kind == ecs_core.ARROW_KIND_VOLLEY {
+        if c.volley_cd > 0.0f32 { return false }
+        c.volley_cd = VOLLEY_COOLDOWN
+        true
+    } else {
+        true
+    }
+}
+
+/// Clears per-frame blast queue and reclaims vortex slots that finished detonating last frame.
+pub fn CombatState.begin_frame(mut c: CombatState) {
+    c.blast_count = 0u32
+    c.blasts_dropped = 0u32
+    c.last_frame_kills = 0u32
+    let active: u32 = 0u32
+    let i: u32 = 0u32
+    while i < ecs_core.HORDE_MAX_VORTICES {
+        let v: ecs_core.VortexSlot = c.vortices[i.to_u64()]
+        if (v.flags & ecs_core.HORDE_VORTEX_ACTIVE) != 0u32 {
+            active += 1u32
+        } else if v.flags != 0u32 {
+            c.vortices[i.to_u64()] = zero_vortex_slot()
+        }
+        i += 1u32
+    }
+    c.vortex_active = active
+}
+
+/// Triggers split-clock hitstop (0.07x sim speed), strictly gated by >= 190 ms cooldown.
+pub fn CombatState.trigger_hitstop(mut c: CombatState, dur_s: f32) -> bool {
+    if dur_s <= 0.0f32 || c.hitstop_cd > 0.0f32 { return false }
+    c.hitstop_rem = dur_s
+    c.hitstop_cd = HITSTOP_COOLDOWN
+    true
+}
+
+/// Advances real-time cooldowns, hitstop, and combo decay; returns scaled `dt_sim`.
+pub fn CombatState.step_clock(mut c: CombatState, dt_real_in: f32) -> f32 {
+    let dt: f32 = dt_real_in.clamp(0.0f32, 0.25f32)
+
+    // Solar 2-charge recharge timer.
+    if c.solar_charges < SOLAR_MAX_CHARGES {
+        c.solar_cd = c.solar_cd - dt
+        while c.solar_cd <= 0.0f32 && c.solar_charges < SOLAR_MAX_CHARGES {
+            c.solar_charges += 1u32
+            if c.solar_charges < SOLAR_MAX_CHARGES {
+                c.solar_cd = c.solar_cd + SOLAR_COOLDOWN
+            } else {
+                c.solar_cd = 0.0f32
+            }
+        }
+    } else {
+        c.solar_cd = 0.0f32
+    }
+
+    if c.vortex_cd > 0.0f32 {
+        c.vortex_cd = if c.vortex_cd > dt { c.vortex_cd - dt } else { 0.0f32 }
+    }
+    if c.volley_cd > 0.0f32 {
+        c.volley_cd = if c.volley_cd > dt { c.volley_cd - dt } else { 0.0f32 }
+    }
+    if c.hitstop_cd > 0.0f32 {
+        c.hitstop_cd = if c.hitstop_cd > dt { c.hitstop_cd - dt } else { 0.0f32 }
+    }
+
+    // Combo decay (3.2 s).
+    if c.combo_timer > 0.0f32 {
+        c.combo_timer = c.combo_timer - dt
+        if c.combo_timer <= 0.0f32 {
+            c.combo_timer = 0.0f32
+            c.combo_kills = 0u32
+            c.combo_mult = 1u32
+        }
+    }
+
+    // Smooth decay on audio kill-rate estimator.
+    c.audio_kill_rate = c.audio_kill_rate * exp_neg(4.0f32 * dt)
+
+    // Split-clock dt_sim (exact sub-frame blend if hitstop ends mid-frame).
+    if c.hitstop_rem > 0.0f32 {
+        let hs: f32 = if c.hitstop_rem < dt { c.hitstop_rem } else { dt }
+        c.hitstop_rem = c.hitstop_rem - hs
+        hs * HITSTOP_SCALE + (dt - hs)
+    } else {
+        dt
+    }
+}
+
+pub fn CombatState.push_blast(mut c: CombatState, b: ecs_core.BlastSlot) -> bool {
+    if c.blast_count >= ecs_core.HORDE_MAX_BLASTS {
+        c.blasts_dropped += 1u32
+        return false
+    }
+    c.blasts[c.blast_count.to_u64()] = b
+    c.blast_count += 1u32
+    true
+}
+
+/// Queues a Solar arrow detonation (R = 11 m lethal, 18 m shockwave via GPU 1.6x knockback).
+pub fn CombatState.queue_solar_blast(
+    mut c: CombatState,
+    x: f32, y: f32, z: f32,
+    radius: f32,
+    src_arrow: u32,
+) -> bool {
+    let r: f32 = if radius > 1.0f32 { radius } else { SOLAR_LETHAL_R }
+    let ok: bool = CombatState.push_blast(mut c, ecs_core.BlastSlot {
+        x: x, y: y, z: z, radius: r,
+        impulse: SOLAR_IMPULSE,
+        kind_gen: ecs_core.pack_blast_kg(ecs_core.DEATH_CAUSE_SOLAR, 0u32, SOLAR_DAMAGE),
+        sparks: SOLAR_SPARKS,
+        src_arrow: src_arrow,
+    })
+    let _hs: bool = CombatState.trigger_hitstop(mut c, HITSTOP_BLAST_S)
+    ok
+}
+
+fn cmb_recount_vortices(mut c: CombatState) {
+    let n: u32 = 0u32
+    let i: u32 = 0u32
+    while i < ecs_core.HORDE_MAX_VORTICES {
+        if (c.vortices[i.to_u64()].flags & ecs_core.HORDE_VORTEX_ACTIVE) != 0u32 {
+            n += 1u32
+        }
+        i += 1u32
+    }
+    c.vortex_active = n
+}
+
+/// Spawns a Vortex singularity (max 3 active; recycles oldest if already at 3). Returns slot index.
+pub fn CombatState.spawn_vortex(mut c: CombatState, x: f32, y: f32, z: f32) -> u32 {
+    let free_slot: u32 = ecs_core.HORDE_SLOT_NIL
+    let oldest_slot: u32 = 0u32
+    let oldest_age: f32 = -1.0f32
+    let active: u32 = 0u32
+    let i: u32 = 0u32
+    while i < ecs_core.HORDE_MAX_VORTICES {
+        let v: ecs_core.VortexSlot = c.vortices[i.to_u64()]
+        if (v.flags & ecs_core.HORDE_VORTEX_ACTIVE) != 0u32 {
+            active += 1u32
+            if v.age > oldest_age {
+                oldest_age = v.age
+                oldest_slot = i
+            }
+        } else if free_slot == ecs_core.HORDE_SLOT_NIL {
+            free_slot = i
+        }
+        i += 1u32
+    }
+    let slot: u32 = if active >= VORTEX_MAX_ACTIVE || free_slot == ecs_core.HORDE_SLOT_NIL {
+        oldest_slot
+    } else {
+        free_slot
+    }
+    c.vortices[slot.to_u64()] = ecs_core.VortexSlot {
+        x: x, y: y, z: z, radius: VORTEX_PULL_R,
+        age: 0.0f32, duration: VORTEX_DURATION, pull_k: VORTEX_PULL_K,
+        flags: ecs_core.HORDE_VORTEX_ACTIVE,
+    }
+    cmb_recount_vortices(mut c)
+    slot
+}
+
+/// Tests a flying arrow segment against active vortices for synergy detonation:
+///   - Piercing -> Supernova (16 m, 1.5x dmg/impulse)
+///   - Solar    -> Solar Collapse (24 m, 2.0x dmg/impulse)
+pub fn CombatState.check_arrow_vortex_hit(
+    mut c: CombatState,
+    p0x: f32, p0y: f32, p0z: f32,
+    p1x: f32, p1y: f32, p1z: f32,
+    arrow_kind: u32,
+    arrow_id: u32,
+) -> VortexDetEvent {
+    let is_pierce: bool = arrow_kind == ecs_core.ARROW_KIND_PIERCE
+    let is_solar: bool = arrow_kind == ecs_core.ARROW_KIND_SOLAR
+    if !is_pierce && !is_solar {
+        return VortexDetEvent {
+            kind: VORTEX_DET_NONE, slot: ecs_core.HORDE_SLOT_NIL,
+            x: 0.0f32, y: 0.0f32, z: 0.0f32, radius: 0.0f32,
+        }
+    }
+    let i: u32 = 0u32
+    while i < ecs_core.HORDE_MAX_VORTICES {
+        let v: ecs_core.VortexSlot = c.vortices[i.to_u64()]
+        if (v.flags & ecs_core.HORDE_VORTEX_ACTIVE) != 0u32 {
+            if cmb_seg_hits_sphere(p0x, p0y, p0z, p1x, p1y, p1z, v.x, v.y, v.z, VORTEX_HIT_R) {
+                let r: f32 = if is_solar { VORTEX_SOLAR_COLLAPSE_R } else { VORTEX_SUPERNOVA_R }
+                let dmg: u32 = if is_solar { VORTEX_BASE_DMG * 2u32 } else { (VORTEX_BASE_DMG * 3u32) / 2u32 }
+                let imp: f32 = if is_solar { VORTEX_BASE_IMPULSE * 2.0f32 } else { VORTEX_BASE_IMPULSE * 1.5f32 }
+                let sparks: u32 = if is_solar { 12000u32 } else { 8000u32 }
+                let det_flags: u32 = if is_solar {
+                    ecs_core.HORDE_VORTEX_DETONATE | ecs_core.HORDE_VORTEX_SOLAR_BOOST
+                } else {
+                    ecs_core.HORDE_VORTEX_DETONATE
+                }
+                v.flags = det_flags
+                v.age = v.duration
+                c.vortices[i.to_u64()] = v
+                cmb_recount_vortices(mut c)
+                let _ok: bool = CombatState.push_blast(mut c, ecs_core.BlastSlot {
+                    x: v.x, y: v.y, z: v.z, radius: r,
+                    impulse: imp,
+                    kind_gen: ecs_core.pack_blast_kg(ecs_core.DEATH_CAUSE_VORTEX, 0u32, dmg),
+                    sparks: sparks,
+                    src_arrow: arrow_id,
+                })
+                let hs_dur: f32 = if is_solar { HITSTOP_COLLAPSE_S } else { HITSTOP_BLAST_S }
+                let _hs: bool = CombatState.trigger_hitstop(mut c, hs_dur)
+                return VortexDetEvent {
+                    kind: if is_solar { VORTEX_DET_SOLAR_COLLAPSE } else { VORTEX_DET_SUPERNOVA },
+                    slot: i, x: v.x, y: v.y, z: v.z, radius: r,
+                }
+            }
+        }
+        i += 1u32
+    }
+    VortexDetEvent {
+        kind: VORTEX_DET_NONE, slot: ecs_core.HORDE_SLOT_NIL,
+        x: 0.0f32, y: 0.0f32, z: 0.0f32, radius: 0.0f32,
+    }
+}
+
+/// Advances active vortices by `dt_sim`; expired vortices queue a 12 m implode blast.
+/// Returns the number of vortices that imploded this step.
+pub fn CombatState.step_vortices(mut c: CombatState, dt_sim: f32) -> u32 {
+    let dt: f32 = dt_sim.clamp(0.0f32, 0.25f32)
+    let imploded: u32 = 0u32
+    let i: u32 = 0u32
+    while i < ecs_core.HORDE_MAX_VORTICES {
+        let v: ecs_core.VortexSlot = c.vortices[i.to_u64()]
+        if (v.flags & ecs_core.HORDE_VORTEX_ACTIVE) != 0u32 {
+            v.age = v.age + dt
+            if v.age >= v.duration {
+                v.age = v.duration
+                v.flags = ecs_core.HORDE_VORTEX_DETONATE
+                let _ok: bool = CombatState.push_blast(mut c, ecs_core.BlastSlot {
+                    x: v.x, y: v.y, z: v.z, radius: VORTEX_IMPLODE_R,
+                    impulse: VORTEX_BASE_IMPULSE,
+                    kind_gen: ecs_core.pack_blast_kg(ecs_core.DEATH_CAUSE_VORTEX, 0u32, VORTEX_BASE_DMG),
+                    sparks: 5000u32,
+                    src_arrow: ecs_core.HORDE_SLOT_NIL,
+                })
+                imploded += 1u32
+            }
+            c.vortices[i.to_u64()] = v
+        }
+        i += 1u32
+    }
+    cmb_recount_vortices(mut c)
+    imploded
+}
+
+/// Ingests an F-2 `ecs_core.CombatReadback` (deduplicated by `frame_tick`). Returns delta score.
+pub fn CombatState.ingest_readback(mut c: CombatState, rb: ecs_core.CombatReadback) -> u32 {
+    if rb.frame_tick == 0u32 || rb.frame_tick == c.last_rb_tick {
+        return 0u32
+    }
+    c.last_rb_tick = rb.frame_tick
+    c.last_alive_count = rb.alive_count
+    c.last_hit_flags = rb.hit_flags
+    c.last_magnet_key = rb.best_magnet_key
+    c.last_frame_kills = rb.kills_total
+
+    c.total_kills = cmb_sat_add_u32(c.total_kills, rb.kills_total)
+    c.total_headshots = cmb_sat_add_u32(c.total_headshots, rb.kills_head)
+    c.total_pierce_kills = cmb_sat_add_u32(c.total_pierce_kills, rb.kills_pierce)
+    c.total_blast_kills = cmb_sat_add_u32(c.total_blast_kills, rb.kills_blast)
+    c.total_vortex_kills = cmb_sat_add_u32(c.total_vortex_kills, rb.kills_vortex)
+    c.total_chain_kills = cmb_sat_add_u32(c.total_chain_kills, rb.kills_chain)
+
+    let got_skewer: bool = rb.max_skewer >= SKEWER_MIN_KILLS
+        || (rb.hit_flags & ecs_core.HIT_FLAG_SKEWER) != 0u32
+    if got_skewer {
+        c.total_skewers = cmb_sat_add_u32(c.total_skewers, 1u32)
+    }
+    if rb.max_skewer > c.best_skewer { c.best_skewer = rb.max_skewer }
+    if rb.max_chain_gen > c.best_chain_gen { c.best_chain_gen = rb.max_chain_gen }
+
+    let delta_score: u32 = 0u32
+    if rb.kills_total > 0u32 {
+        c.combo_kills = cmb_sat_add_u32(c.combo_kills, rb.kills_total)
+        c.combo_mult = combo_mult_for_kills(c.combo_kills)
+        if c.combo_mult > c.best_combo_mult { c.best_combo_mult = c.combo_mult }
+        c.combo_timer = COMBO_DECAY_S
+        c.audio_kill_rate = c.audio_kill_rate + rb.kills_total.to_f32() * 4.0f32
+
+        let base: u64 = rb.kills_total.to_u64() * 10u64
+            + rb.kills_head.to_u64() * 15u64
+            + rb.kills_pierce.to_u64() * 5u64
+            + rb.kills_blast.to_u64() * 8u64
+            + rb.kills_vortex.to_u64() * 12u64
+            + rb.kills_chain.to_u64() * 20u64
+            + (if got_skewer { 50u64 } else { 0u64 })
+        let scaled: u64 = base * c.combo_mult.to_u64()
+        delta_score = if scaled > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { scaled.to_u32() }
+        c.score = cmb_sat_add_u32(c.score, delta_score)
+    }
+
+    // Highest-priority hitstop trigger from GPU hit_flags.
+    if (rb.hit_flags & ecs_core.HIT_FLAG_SOLAR_COLLAPSE) != 0u32 {
+        let _h: bool = CombatState.trigger_hitstop(mut c, HITSTOP_COLLAPSE_S)
+    } else if (rb.hit_flags & (ecs_core.HIT_FLAG_BLAST | ecs_core.HIT_FLAG_VORTEX_DET | ecs_core.HIT_FLAG_CHAIN)) != 0u32 {
+        let _h: bool = CombatState.trigger_hitstop(mut c, HITSTOP_BLAST_S)
+    } else if got_skewer {
+        let _h: bool = CombatState.trigger_hitstop(mut c, HITSTOP_SKEWER_S)
+    }
+
+    delta_score
+}
+
+/// Emits shared particle force fields, lens distorters, and swirl motes for active vortices,
+/// plus supernova bursts for vortices detonating this frame.
+@overflow(wrap)
+pub fn CombatState.emit_vortex_vfx(mut c: CombatState, mut batch: vfx_core.VfxBatch, dt_in: f32) {
+    let dt: f32 = dt_in.clamp(0.0f32, 0.1f32)
+    let tick: u32 = batch.header.tick
+    let up_oct: u32 = vfx_pack_oct_snorm16(0.0f32, 1.0f32, 0.0f32)
+    c.vortex_swirl_carry = c.vortex_swirl_carry + 4800.0f32 * dt
+    let swirl_cnt: u32 = c.vortex_swirl_carry.floor().to_u32()
+    c.vortex_swirl_carry = c.vortex_swirl_carry - swirl_cnt.to_f32()
+
+    let i: u32 = 0u32
+    while i < ecs_core.HORDE_MAX_VORTICES {
+        let v: ecs_core.VortexSlot = c.vortices[i.to_u64()]
+        let sd: u32 = hash_u32((tick * 0x9E3779B1u32) ^ (i * 0x85EBCA77u32) ^ 0x7077u32)
+        if (v.flags & ecs_core.HORDE_VORTEX_ACTIVE) != 0u32 {
+            let _ff: bool = vfx_batch_push_force(mut batch, vfx_core.VfxForceField {
+                px: v.x, py: v.y, pz: v.z, inv_r: 1.0f32 / v.radius,
+                ax: 0.0f32, ay: 1.0f32, az: 0.0f32,
+                radial_mps: -26.0f32, swirl_mps: 22.0f32, axial_mps: 5.5f32,
+                kind_mask: vfx_pack_force_kind_mask(VFX_FORCE_VORTICLE, VFX_POOL_MASK_ALL),
+                param_u32: vfx_pack_half2(2.0f32, 1.25f32),
+            })
+            let _dl: bool = vfx_batch_push_distorter(mut batch, vfx_core.VfxDistorter {
+                px: v.x, py: v.y, pz: v.z, radius: 4.2f32,
+                amp: 0.16f32, param_a: 1.25f32, ca: 0.10f32, param_b: 1.4f32,
+                age: v.age, soft_m: 1.0f32, kind: VFX_DIST_ANOMALY_LENS, seed: sd,
+            })
+            let _pl: bool = vfx_batch_push_dyn_light(mut batch, vfx_core.VfxProxyLight {
+                px: v.x, py: v.y, pz: v.z, inv_r: 1.0f32 / 24.0f32,
+                r: 0.85f32, g: 3.4f32, b: 6.2f32, src_radius: 1.2f32,
+            })
+            if swirl_cnt > 0u32 {
+                let _sw: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+                    p0x: v.x, p0y: v.y, p0z: v.z, radius: v.radius * 0.65f32,
+                    p1x: v.x, p1y: v.y, p1z: v.z, scale: 1.0f32,
+                    vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: 1.0f32,
+                    normal_oct: up_oct,
+                    meta: vfx_pack_cmd_meta(VFX_FX_VORTEX_SWIRL, VFX_MAT_ENERGY, 0u32, VFX_PRIO_HERO, 0u32, 127u32),
+                    count: swirl_cnt, seed: sd,
+                })
+            }
+        } else if (v.flags & ecs_core.HORDE_VORTEX_DETONATE) != 0u32 {
+            let solar: bool = (v.flags & ecs_core.HORDE_VORTEX_SOLAR_BOOST) != 0u32
+            let sc: f32 = if solar { 1.85f32 } else { 1.25f32 }
+            let _sn: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+                p0x: v.x, p0y: v.y, p0z: v.z, radius: 2.2f32 * sc,
+                p1x: v.x, p1y: v.y, p1z: v.z, scale: sc,
+                vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: sc,
+                normal_oct: up_oct,
+                meta: vfx_pack_cmd_meta(VFX_FX_VORTEX_SUPERNOVA, VFX_MAT_ENERGY, 0u32, VFX_PRIO_HERO, 0u32, 127u32),
+                count: if solar { 64u32 } else { 36u32 },
+                seed: sd ^ 0xBEEFu32,
+            })
+            if solar {
+                let _se: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+                    p0x: v.x, p0y: v.y, p0z: v.z, radius: 2.5f32,
+                    p1x: v.x, p1y: v.y, p1z: v.z, scale: 1.6f32,
+                    vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: 1.5f32,
+                    normal_oct: up_oct,
+                    meta: vfx_pack_cmd_meta(VFX_FX_SOLAR_EMBERS, VFX_MAT_ENERGY, VFX_CMD_SHELL, VFX_PRIO_HERO, 0u32, 127u32),
+                    count: 10000u32,
+                    seed: sd ^ 0x501Au32,
+                })
+            }
+        }
+        i += 1u32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cmb_test_core_flows() -> bool {
+    // 1. Piercing 4 pierce tiers + 160 ms Perfect Draw window.
+    let s_snap: ShotParams = eval_shot_params(ecs_core.ARROW_KIND_PIERCE, 0.15f32)
+    let s_half: ShotParams = eval_shot_params(ecs_core.ARROW_KIND_PIERCE, 0.30f32)
+    let s_perf: ShotParams = eval_shot_params(ecs_core.ARROW_KIND_PIERCE, 0.58f32)
+    let s_full: ShotParams = eval_shot_params(ecs_core.ARROW_KIND_PIERCE, 0.80f32)
+    if s_snap.pierce != 1u32 || s_half.pierce != 3u32 { return false }
+    if s_perf.pierce != 14u32 || s_perf.perfect != 1u32 || (s_perf.speed - 110.0f32).abs() > 0.01f32 { return false }
+    if s_full.pierce != 8u32 || s_full.perfect != 0u32 || (s_full.speed - 96.0f32).abs() > 0.01f32 { return false }
+
+    // 2. Volley fan ±9 deg -> ±5 deg, center arrow 0.
+    let v_mid: f32 = volley_fan_yaw_offset(3u32, 1.0f32)
+    let v_snap: f32 = volley_fan_yaw_offset(6u32, 0.0f32) * 180.0f32 / PI
+    let v_full: f32 = volley_fan_yaw_offset(6u32, 1.0f32) * 180.0f32 / PI
+    if v_mid.abs() > 0.0001f32 || (v_snap - 9.0f32).abs() > 0.01f32 || (v_full - 5.0f32).abs() > 0.01f32 { return false }
+
+    // 3. Solar 2 charges + 1.8 s recharge.
+    let c: CombatState = CombatState.init()
+    if !CombatState.try_consume_shot(mut c, ecs_core.ARROW_KIND_SOLAR) { return false }
+    if !CombatState.try_consume_shot(mut c, ecs_core.ARROW_KIND_SOLAR) { return false }
+    if CombatState.try_consume_shot(mut c, ecs_core.ARROW_KIND_SOLAR) { return false }
+    let t: u32 = 0u32
+    while t < 8u32 {
+        let _ds: f32 = CombatState.step_clock(mut c, 0.25f32) // 2.0 s total
+        t += 1u32
+    }
+    if c.solar_charges != 1u32 { return false }
+
+    // 4. Vortex max 3 active + Piercing Supernova (16 m, 1.5x) + Solar Collapse (24 m, 2.0x) + 12 m implode.
+    let _v0: u32 = CombatState.spawn_vortex(mut c, 0.0f32, 2.0f32, -10.0f32)
+    let _v1: u32 = CombatState.spawn_vortex(mut c, 20.0f32, 2.0f32, -10.0f32)
+    let _v2: u32 = CombatState.spawn_vortex(mut c, 40.0f32, 2.0f32, -10.0f32)
+    let _v3: u32 = CombatState.spawn_vortex(mut c, 60.0f32, 2.0f32, -10.0f32)
+    if c.vortex_active != 3u32 { return false }
+
+    let d1: VortexDetEvent = CombatState.check_arrow_vortex_hit(
+        mut c, 20.0f32, 2.0f32, 0.0f32, 20.0f32, 2.0f32, -20.0f32,
+        ecs_core.ARROW_KIND_PIERCE, 10u32,
+    )
+    if d1.kind != VORTEX_DET_SUPERNOVA || (d1.radius - 16.0f32).abs() > 0.01f32 { return false }
+    if ecs_core.blast_kg_dmg(c.blasts[0u64].kind_gen) != 270u32 { return false }
+
+    // Hitstop active (0.07x) and cooldown blocks immediate re-trigger.
+    let dt_hs: f32 = CombatState.step_clock(mut c, 0.01f32)
+    if (dt_hs - 0.0007f32).abs() > 0.00001f32 { return false }
+    if CombatState.trigger_hitstop(mut c, HITSTOP_SKEWER_S) { return false }
+
+    // Wait out 190 ms cooldown, then trigger Solar Collapse.
+    let _w: f32 = CombatState.step_clock(mut c, 0.20f32)
+    let d2: VortexDetEvent = CombatState.check_arrow_vortex_hit(
+        mut c, 40.0f32, 2.0f32, 0.0f32, 40.0f32, 2.0f32, -20.0f32,
+        ecs_core.ARROW_KIND_SOLAR, 11u32,
+    )
+    if d2.kind != VORTEX_DET_SOLAR_COLLAPSE || (d2.radius - 24.0f32).abs() > 0.01f32 { return false }
+    if ecs_core.blast_kg_dmg(c.blasts[1u64].kind_gen) != 360u32 { return false }
+
+    // Expire remaining vortex (1.35 s -> 12 m implode).
+    let imp_total: u32 = 0u32
+    let k: u32 = 0u32
+    while k < 6u32 {
+        imp_total += CombatState.step_vortices(mut c, 0.25f32)
+        k += 1u32
+    }
+    if imp_total != 1u32 || (c.blasts[2u64].radius - 12.0f32).abs() > 0.01f32 { return false }
+
+    // 5. Readback ingestion, dedup, log-tier combo, and 3.2 s decay.
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    rb.frame_tick = 7u32
+    rb.kills_total = 10u32
+    rb.kills_head = 2u32
+    rb.max_skewer = 6u32
+    rb.hit_flags = ecs_core.HIT_FLAG_KILL | ecs_core.HIT_FLAG_SKEWER
+    let sc1: u32 = CombatState.ingest_readback(mut c, rb)
+    let sc_dup: u32 = CombatState.ingest_readback(mut c, rb)
+    if sc1 == 0u32 || sc_dup != 0u32 || c.combo_mult != 5u32 || c.total_skewers != 1u32 { return false }
+    if combo_mult_for_kills(600u32) != 20u32 || combo_mult_for_kills(0u32) != 1u32 { return false }
+    let z: u32 = 0u32
+    while z < 14u32 {
+        let _d: f32 = CombatState.step_clock(mut c, 0.25f32) // 3.5 s > 3.2 s
+        z += 1u32
+    }
+    c.combo_mult == 1u32 && c.combo_kills == 0u32
+}
+
+test "combat 4 arrows, vortex synergies, split-clock hitstop, combo, and readback" {
+    assert cmb_test_core_flows()
+}

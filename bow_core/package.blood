@@ -1,0 +1,9 @@
+Package {
+    name: "bow_core"
+    caps: []
+    deps: [
+        Dep { name: "vfx_core" },
+        Dep { name: "ecs_core" },
+    ]
+    ffi: Ffi { symbols: ["bow_*"] }
+}

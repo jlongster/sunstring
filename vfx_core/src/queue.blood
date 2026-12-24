@@ -1,0 +1,475 @@
+/// Zero-alloc, zero-Unsafe per-frame VfxBatch command queue & persistent VfxState helpers.
+///
+/// Invariants:
+/// - Emitter commands: [0..448) open to all priorities; [448..512) reserved for VFX_PRIO_HERO.
+/// - finalize(): enforces VFX_MAX_CPU_SPAWN (262,144) using exact u64 floor scaling
+///   (HERO kept verbatim unless HERO alone exceeds the cap; HORDE/AMBIENT scaled proportionally),
+///   and writes cmd_prefix[0..cmd_count) as the inclusive prefix sum of cmds[0..i].count.
+/// - ProxyLight slot reservation:
+///     0      : Orrery core (VFX_LIGHT_SLOT_ORRERY_CORE)
+///     1..3   : Orrery rings / ground bounce (VFX_LIGHT_SLOT_ORRERY_AUX)
+///     4..19  : Flying / nocked arrows (VFX_LIGHT_SLOT_ARROW_BASE)
+///     20..63 : Dynamic bursts / embers (VFX_LIGHT_SLOT_DYN_BASE)
+///   Unused slots below header.light_count are zeroed (inv_r == 0.0, r=g=b=0.0).
+namespace vfx_core;
+
+// ============================================================================
+// Persistent VfxState (272 B, lives inside Sim)
+// ============================================================================
+
+pub fn VfxState.init(seed: u32, catalog_hash: u32) -> VfxState {
+    VfxState {
+        seq: seed,
+        catalog_hash: catalog_hash,
+        dropped_cmds: 0u32,
+        pad0: 0u32,
+        carry: [0.0f32; 64],
+    }
+}
+
+pub fn VfxState.reset(mut st: VfxState, seed: u32) {
+    st.seq = seed
+    st.dropped_cmds = 0u32
+    st.pad0 = 0u32
+    let i: u64 = 0u64
+    while i < 64u64 {
+        st.carry[i] = 0.0f32
+        i += 1u64
+    }
+}
+
+/// Advances st.seq and returns a deterministic PCG-hashed 32-bit seed.
+@overflow(wrap)
+pub fn VfxState.next_seed(mut st: VfxState, salt: u32) -> u32 {
+    st.seq = st.seq + 1u32
+    vfx_pcg_hash(st.seq ^ (salt * 0x9E3779B1u32))
+}
+
+/// Accumulates fractional continuous emission in carry[slot] and returns whole count.
+pub fn VfxState.step_carry(mut st: VfxState, slot: u32, rate_hz: f32, dt: f32) -> u32 {
+    if slot >= VFX_STATE_CARRY_SLOTS { return 0u32 }
+    if !vfx_is_finite(rate_hz) || !vfx_is_finite(dt) { return 0u32 }
+    if rate_hz <= 0.0f32 || dt <= 0.0f32 { return 0u32 }
+    let idx: u64 = slot.to_u64()
+    let prev: f32 = if vfx_is_finite(st.carry[idx]) && st.carry[idx] >= 0.0f32 {
+        st.carry[idx]
+    } else {
+        0.0f32
+    }
+    let acc: f32 = (prev + rate_hz * dt).clamp(0.0f32, VFX_MAX_CPU_SPAWN.to_f32())
+    let whole_f: f32 = acc.floor()
+    st.carry[idx] = acc - whole_f
+    whole_f.to_u32()
+}
+
+pub fn VfxState.clear_carry(mut st: VfxState, slot: u32) {
+    if slot < VFX_STATE_CARRY_SLOTS {
+        st.carry[slot.to_u64()] = 0.0f32
+    }
+}
+
+/// AIMD governor spawn multiplier per priority tier (SYNTHESIS.md §8).
+pub fn vfx_governor_scale(prio: u32, budget_q: f32) -> f32 {
+    let q: f32 = if vfx_is_finite(budget_q) { budget_q.clamp(0.0f32, 1.0f32) } else { 1.0f32 }
+    if prio >= VFX_PRIO_HERO {
+        if q < 0.25f32 { 0.75f32 } else { 1.0f32 }
+    } else if prio == VFX_PRIO_HORDE {
+        q
+    } else {
+        let t: f32 = ((q - 0.30f32) / 0.60f32).clamp(0.0f32, 1.0f32)
+        t * t * (3.0f32 - 2.0f32 * t)
+    }
+}
+
+// ============================================================================
+// VfxBatch Frame Lifecycle
+// ============================================================================
+
+/// Resets per-frame counters and clears proxy-light slots (2 KiB).
+/// Call once per rendered frame BEFORE Sim.step's fixed-120 Hz substep loop.
+pub fn VfxBatch.begin(
+    mut b: VfxBatch, tick: u32, sim_dt: f32, sim_time: f32, flags: u32, budget_q: f32,
+) {
+    let q: f32 = if vfx_is_finite(budget_q) { budget_q.clamp(0.0f32, 1.0f32) } else { 1.0f32 }
+    b.header.abi_version = VFX_ABI_VERSION
+    b.header.abi_hash = VFX_ABI_HASH
+    b.header.tick = tick
+    b.header.flags = flags
+    b.header.sim_dt = sim_dt
+    b.header.sim_time = sim_time
+    b.header.budget_q = q
+    b.header.cmd_count = 0u32
+    b.header.force_count = 0u32
+    b.header.light_count = 0u32
+    b.header.dist_count = 0u32
+
+    let zl: VfxProxyLight = VfxProxyLight.zero()
+    let i: u64 = 0u64
+    while i < 64u64 {
+        b.lights[i] = zl
+        i += 1u64
+    }
+}
+
+/// Sets global wind and water-plane fields in VfxHeader.
+pub fn VfxBatch.set_env(
+    mut b: VfxBatch, wind_x: f32, wind_y: f32, wind_z: f32, wind_gust: f32, water_y: f32,
+) {
+    b.header.wind_x = wind_x
+    b.header.wind_y = wind_y
+    b.header.wind_z = wind_z
+    b.header.wind_gust = wind_gust
+    b.header.water_y = water_y
+}
+
+/// Writes the Helion Orrery state for this frame.
+pub fn VfxBatch.set_orrery(mut b: VfxBatch, orrery: VfxOrreryState) {
+    b.orrery = orrery
+}
+
+// ============================================================================
+// Emitter Commands (with [448..512) HERO tail reservation)
+// ============================================================================
+
+/// Pushes a pre-built VfxEmitterCmd, enforcing effect_id bounds and HERO tail reservation.
+@overflow(wrap)
+pub fn VfxBatch.push_cmd(mut b: VfxBatch, mut st: VfxState, cmd: VfxEmitterCmd) -> bool {
+    if cmd.count == 0u32 { return false }
+    let fx: u32 = vfx_cmd_effect_id(cmd.meta)
+    if fx >= VFX_MAX_EFFECTS {
+        st.dropped_cmds = st.dropped_cmds + 1u32
+        return false
+    }
+    let prio: u32 = vfx_cmd_prio(cmd.meta)
+    let cap: u32 = if prio >= VFX_PRIO_HERO { VFX_MAX_CMDS } else { VFX_HERO_CMD_BASE }
+    if b.header.cmd_count >= cap {
+        st.dropped_cmds = st.dropped_cmds + 1u32
+        return false
+    }
+    let idx: u32 = b.header.cmd_count
+    b.cmds[idx.to_u64()] = cmd
+    b.header.cmd_count = idx + 1u32
+    true
+}
+
+/// Pushes a point/shape burst (p1 == p0, t0 == t1 == sub_t).
+@overflow(wrap)
+pub fn VfxBatch.push_burst(
+    mut b: VfxBatch, mut st: VfxState,
+    effect_id: u32, count: u32, prio: u32, mat: u32, flags: u32,
+    px: f32, py: f32, pz: f32, radius: f32, scale: f32,
+    vx: f32, vy: f32, vz: f32, speed_scale: f32,
+    nx: f32, ny: f32, nz: f32,
+    sub_t: f32,
+) -> bool {
+    if count == 0u32 { return false }
+    if effect_id >= VFX_MAX_EFFECTS {
+        st.dropped_cmds = st.dropped_cmds + 1u32
+        return false
+    }
+    let p: u32 = if prio >= VFX_PRIO_HERO { VFX_PRIO_HERO } else { prio }
+    let cap: u32 = if p == VFX_PRIO_HERO { VFX_MAX_CMDS } else { VFX_HERO_CMD_BASE }
+    if b.header.cmd_count >= cap {
+        st.dropped_cmds = st.dropped_cmds + 1u32
+        return false
+    }
+    let t_u7: u32 = vfx_quantize_u7(sub_t)
+    let seed: u32 = VfxState.next_seed(mut st, effect_id)
+    let idx: u32 = b.header.cmd_count
+    b.cmds[idx.to_u64()] = VfxEmitterCmd {
+        p0x: px, p0y: py, p0z: pz, radius: radius,
+        p1x: px, p1y: py, p1z: pz, scale: scale,
+        vx: vx, vy: vy, vz: vz, speed_scale: speed_scale,
+        normal_oct: oct_encode_snorm16(nx, ny, nz),
+        meta: vfx_pack_cmd_meta(effect_id, mat, flags & 0x0Fu32, p, t_u7, t_u7),
+        count: count,
+        seed: seed,
+    }
+    b.header.cmd_count = idx + 1u32
+    true
+}
+
+/// Pushes a swept segment emitter command along p0 -> p1 over [t0, t1] (sets VFX_CMD_SWEPT).
+@overflow(wrap)
+pub fn VfxBatch.push_swept(
+    mut b: VfxBatch, mut st: VfxState,
+    effect_id: u32, count: u32, prio: u32, mat: u32, flags: u32,
+    p0x: f32, p0y: f32, p0z: f32,
+    p1x: f32, p1y: f32, p1z: f32,
+    radius: f32, scale: f32,
+    vx: f32, vy: f32, vz: f32, speed_scale: f32,
+    nx: f32, ny: f32, nz: f32,
+    t0: f32, t1: f32,
+) -> bool {
+    if count == 0u32 { return false }
+    if effect_id >= VFX_MAX_EFFECTS {
+        st.dropped_cmds = st.dropped_cmds + 1u32
+        return false
+    }
+    let p: u32 = if prio >= VFX_PRIO_HERO { VFX_PRIO_HERO } else { prio }
+    let cap: u32 = if p == VFX_PRIO_HERO { VFX_MAX_CMDS } else { VFX_HERO_CMD_BASE }
+    if b.header.cmd_count >= cap {
+        st.dropped_cmds = st.dropped_cmds + 1u32
+        return false
+    }
+    let t0_u7: u32 = vfx_quantize_u7(t0)
+    let t1_u7: u32 = vfx_quantize_u7(t1)
+    let fl: u32 = (flags | VFX_CMD_SWEPT) & 0x0Fu32
+    let seed: u32 = VfxState.next_seed(mut st, effect_id)
+    let idx: u32 = b.header.cmd_count
+    b.cmds[idx.to_u64()] = VfxEmitterCmd {
+        p0x: p0x, p0y: p0y, p0z: p0z, radius: radius,
+        p1x: p1x, p1y: p1y, p1z: p1z, scale: scale,
+        vx: vx, vy: vy, vz: vz, speed_scale: speed_scale,
+        normal_oct: oct_encode_snorm16(nx, ny, nz),
+        meta: vfx_pack_cmd_meta(effect_id, mat, fl, p, t0_u7, t1_u7),
+        count: count,
+        seed: seed,
+    }
+    b.header.cmd_count = idx + 1u32
+    true
+}
+
+// ============================================================================
+// Force Fields & Distorters
+// ============================================================================
+
+pub fn VfxBatch.push_force(mut b: VfxBatch, f: VfxForceField) -> bool {
+    if b.header.force_count >= VFX_MAX_FORCES { return false }
+    if !vfx_is_finite(f.inv_r) || f.inv_r <= 0.0f32 { return false }
+    let idx: u32 = b.header.force_count
+    b.forces[idx.to_u64()] = f
+    b.header.force_count = idx + 1u32
+    true
+}
+
+pub fn VfxBatch.push_distorter(mut b: VfxBatch, d: VfxDistorter) -> bool {
+    if b.header.dist_count >= VFX_MAX_DISTORTERS { return false }
+    if !vfx_is_finite(d.radius) || d.radius <= 0.0f32 { return false }
+    let idx: u32 = b.header.dist_count
+    b.distorters[idx.to_u64()] = d
+    b.header.dist_count = idx + 1u32
+    true
+}
+
+// ============================================================================
+// Proxy Lights (slot reservation: 0 core, 1..3 rings, 4..19 arrows, 20..63 dyn)
+// ============================================================================
+
+priv fn light_is_active(l: VfxProxyLight) -> bool {
+    vfx_is_finite(l.inv_r) && l.inv_r > 0.0f32
+}
+
+/// Importance metric from SYNTHESIS.md §2.1: luma * R^2 / max(d_cam^2, 1.0).
+pub fn vfx_light_score(l: VfxProxyLight, cam_x: f32, cam_y: f32, cam_z: f32) -> f32 {
+    if !light_is_active(l) { return -1.0f32 }
+    let luma: f32 = 0.2126f32 * l.r + 0.7152f32 * l.g + 0.0722f32 * l.b
+    if !vfx_is_finite(luma) || luma <= 0.0f32 { return 0.0f32 }
+    let rad: f32 = 1.0f32 / l.inv_r
+    let dx: f32 = l.px - cam_x
+    let dy: f32 = l.py - cam_y
+    let dz: f32 = l.pz - cam_z
+    let d2_raw: f32 = dx * dx + dy * dy + dz * dz
+    let d2: f32 = if d2_raw > 1.0f32 { d2_raw } else { 1.0f32 }
+    (luma * rad * rad) / d2
+}
+
+/// Writes an explicit proxy-light slot in [0, 64). Passing inv_r <= 0 clears the slot.
+pub fn VfxBatch.set_light_slot(mut b: VfxBatch, slot: u32, l: VfxProxyLight) -> bool {
+    if slot >= VFX_MAX_LIGHTS { return false }
+    if !light_is_active(l) {
+        b.lights[slot.to_u64()] = VfxProxyLight.zero()
+        return true
+    }
+    b.lights[slot.to_u64()] = l
+    if slot + 1u32 > b.header.light_count {
+        b.header.light_count = slot + 1u32
+    }
+    true
+}
+
+/// Sets reserved slot 0 (Helion Orrery core).
+pub fn VfxBatch.set_orrery_core_light(mut b: VfxBatch, l: VfxProxyLight) -> bool {
+    VfxBatch.set_light_slot(mut b, VFX_LIGHT_SLOT_ORRERY_CORE, l)
+}
+
+/// Sets reserved ring/bounce slot 1..3 (ring_idx in 0..2).
+pub fn VfxBatch.set_orrery_ring_light(mut b: VfxBatch, ring_idx: u32, l: VfxProxyLight) -> bool {
+    if ring_idx >= VFX_LIGHT_SLOT_ARROW_BASE - VFX_LIGHT_SLOT_ORRERY_AUX { return false }
+    VfxBatch.set_light_slot(mut b, VFX_LIGHT_SLOT_ORRERY_AUX + ring_idx, l)
+}
+
+/// Pushes a flying/nocked arrow light into the first free slot in [4..20).
+pub fn VfxBatch.push_arrow_light(mut b: VfxBatch, l: VfxProxyLight) -> bool {
+    if !light_is_active(l) { return false }
+    let s: u32 = VFX_LIGHT_SLOT_ARROW_BASE
+    while s < VFX_LIGHT_SLOT_DYN_BASE {
+        if !light_is_active(b.lights[s.to_u64()]) {
+            return VfxBatch.set_light_slot(mut b, s, l)
+        }
+        s += 1u32
+    }
+    false
+}
+
+/// Pushes a dynamic burst/ember light into the first free slot in [20..64).
+pub fn VfxBatch.push_light(mut b: VfxBatch, l: VfxProxyLight) -> bool {
+    if !light_is_active(l) { return false }
+    let s: u32 = VFX_LIGHT_SLOT_DYN_BASE
+    while s < VFX_MAX_LIGHTS {
+        if !light_is_active(b.lights[s.to_u64()]) {
+            return VfxBatch.set_light_slot(mut b, s, l)
+        }
+        s += 1u32
+    }
+    false
+}
+
+/// Pushes a dynamic burst/ember light into [20..64); when full, evicts the lowest-scoring
+/// dynamic light (by luma * R^2 / max(d_cam^2, 1)) if the candidate scores strictly higher.
+pub fn VfxBatch.push_light_scored(
+    mut b: VfxBatch, l: VfxProxyLight, cam_x: f32, cam_y: f32, cam_z: f32,
+) -> bool {
+    if !light_is_active(l) { return false }
+    let worst_slot: u32 = VFX_LIGHT_SLOT_DYN_BASE
+    let worst_score: f32 = 0.0f32
+    let have_worst: bool = false
+    let s: u32 = VFX_LIGHT_SLOT_DYN_BASE
+    while s < VFX_MAX_LIGHTS {
+        let cur: VfxProxyLight = b.lights[s.to_u64()]
+        if !light_is_active(cur) {
+            return VfxBatch.set_light_slot(mut b, s, l)
+        }
+        let sc: f32 = vfx_light_score(cur, cam_x, cam_y, cam_z)
+        if !have_worst || sc < worst_score {
+            worst_score = sc
+            worst_slot = s
+            have_worst = true
+        }
+        s += 1u32
+    }
+    let cand_score: f32 = vfx_light_score(l, cam_x, cam_y, cam_z)
+    if have_worst && cand_score > worst_score {
+        b.lights[worst_slot.to_u64()] = l
+        return true
+    }
+    false
+}
+
+/// Insertion-sorts dynamic lights [20..64) in descending importance order (zero-alloc).
+pub fn VfxBatch.sort_dynamic_lights(mut b: VfxBatch, cam_x: f32, cam_y: f32, cam_z: f32) {
+    if b.header.light_count <= VFX_LIGHT_SLOT_DYN_BASE + 1u32 { return }
+    let end: u32 = if b.header.light_count > VFX_MAX_LIGHTS {
+        VFX_MAX_LIGHTS
+    } else {
+        b.header.light_count
+    }
+    let i: u32 = VFX_LIGHT_SLOT_DYN_BASE + 1u32
+    while i < end {
+        let key: VfxProxyLight = b.lights[i.to_u64()]
+        let key_sc: f32 = vfx_light_score(key, cam_x, cam_y, cam_z)
+        let j: u32 = i
+        while j > VFX_LIGHT_SLOT_DYN_BASE {
+            let prev: VfxProxyLight = b.lights[(j - 1u32).to_u64()]
+            let prev_sc: f32 = vfx_light_score(prev, cam_x, cam_y, cam_z)
+            if prev_sc >= key_sc { break }
+            b.lights[j.to_u64()] = prev
+            j -= 1u32
+        }
+        b.lights[j.to_u64()] = key
+        i += 1u32
+    }
+}
+
+// ============================================================================
+// Governor Scaling & Finalization
+// ============================================================================
+
+/// Optional CPU-side AIMD governor scaling using header.budget_q (call before finalize).
+pub fn VfxBatch.apply_budget_q(mut b: VfxBatch) {
+    let q: f32 = b.header.budget_q
+    if q >= 0.9999f32 { return }
+    let n: u32 = if b.header.cmd_count > VFX_MAX_CMDS { VFX_MAX_CMDS } else { b.header.cmd_count }
+    let i: u32 = 0u32
+    while i < n {
+        let c: VfxEmitterCmd = b.cmds[i.to_u64()]
+        let sc: f32 = vfx_governor_scale(vfx_cmd_prio(c.meta), q)
+        if sc < 1.0f32 {
+            let scaled: f32 = (c.count.to_f32() * sc).floor().clamp(0.0f32, 4294967040.0f32)
+            c.count = scaled.to_u32()
+            b.cmds[i.to_u64()] = c
+        }
+        i += 1u32
+    }
+}
+
+/// Enforces VFX_MAX_CPU_SPAWN (262,144) with proportional scaling (HERO verbatim when
+/// hero_sum <= cap, otherwise HERO scaled proportionally and non-hero zeroed), computes
+/// the inclusive cmd_prefix[0..cmd_count) sum, trims trailing inactive proxy-light slots,
+/// and returns the final total CPU spawn count.
+pub fn VfxBatch.finalize(mut b: VfxBatch) -> u32 {
+    if b.header.cmd_count > VFX_MAX_CMDS { b.header.cmd_count = VFX_MAX_CMDS }
+    if b.header.force_count > VFX_MAX_FORCES { b.header.force_count = VFX_MAX_FORCES }
+    if b.header.light_count > VFX_MAX_LIGHTS { b.header.light_count = VFX_MAX_LIGHTS }
+    if b.header.dist_count > VFX_MAX_DISTORTERS { b.header.dist_count = VFX_MAX_DISTORTERS }
+
+    let n: u32 = b.header.cmd_count
+    let cap: u64 = VFX_MAX_CPU_SPAWN.to_u64()
+
+    let hero_sum: u64 = 0u64
+    let other_sum: u64 = 0u64
+    let i: u32 = 0u32
+    while i < n {
+        let c: VfxEmitterCmd = b.cmds[i.to_u64()]
+        let cnt: u64 = c.count.to_u64()
+        if vfx_cmd_prio(c.meta) >= VFX_PRIO_HERO {
+            hero_sum += cnt
+        } else {
+            other_sum += cnt
+        }
+        i += 1u32
+    }
+
+    if hero_sum > cap {
+        let k: u32 = 0u32
+        while k < n {
+            let c: VfxEmitterCmd = b.cmds[k.to_u64()]
+            if vfx_cmd_prio(c.meta) >= VFX_PRIO_HERO {
+                c.count = ((c.count.to_u64() * cap) / hero_sum).to_u32()
+            } else {
+                c.count = 0u32
+            }
+            b.cmds[k.to_u64()] = c
+            k += 1u32
+        }
+    } else if hero_sum + other_sum > cap && other_sum > 0u64 {
+        let rem: u64 = cap - hero_sum
+        let k: u32 = 0u32
+        while k < n {
+            let c: VfxEmitterCmd = b.cmds[k.to_u64()]
+            if vfx_cmd_prio(c.meta) < VFX_PRIO_HERO {
+                c.count = ((c.count.to_u64() * rem) / other_sum).to_u32()
+                b.cmds[k.to_u64()] = c
+            }
+            k += 1u32
+        }
+    }
+
+    // Inclusive prefix sum for GPU L1 binary search.
+    let run: u32 = 0u32
+    let p: u32 = 0u32
+    while p < n {
+        run += b.cmds[p.to_u64()].count
+        b.cmd_prefix[p.to_u64()] = run
+        p += 1u32
+    }
+
+    // Trim trailing inactive proxy-light slots so light_count is tight.
+    let lc: u32 = b.header.light_count
+    while lc > 0u32 && !light_is_active(b.lights[(lc - 1u32).to_u64()]) {
+        lc -= 1u32
+    }
+    b.header.light_count = lc
+
+    run
+}

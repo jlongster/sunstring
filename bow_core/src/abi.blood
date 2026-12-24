@@ -1,0 +1,219 @@
+/// Locked shared C / Blood / MSL ABI for bow v1.
+namespace bow_core;
+
+pub const BTN_FWD: u32 = 1u32 << 0u32
+pub const BTN_BACK: u32 = 1u32 << 1u32
+pub const BTN_LEFT: u32 = 1u32 << 2u32
+pub const BTN_RIGHT: u32 = 1u32 << 3u32
+pub const BTN_SPRINT: u32 = 1u32 << 4u32
+pub const BTN_JUMP: u32 = 1u32 << 5u32
+pub const BTN_RESET: u32 = 1u32 << 6u32
+pub const BTN_QUIT: u32 = 1u32 << 7u32
+pub const BTN_DRAW: u32 = 1u32 << 8u32
+pub const BTN_CANCEL: u32 = 1u32 << 9u32
+pub const BTN_ARROW1: u32 = 1u32 << 10u32
+pub const BTN_ARROW2: u32 = 1u32 << 11u32
+pub const BTN_ARROW3: u32 = 1u32 << 12u32
+pub const BTN_ARROW4: u32 = 1u32 << 13u32
+pub const BTN_HORDE_DOWN: u32 = 1u32 << 14u32
+pub const BTN_HORDE_UP: u32 = 1u32 << 15u32
+pub const BTN_HORDE_CYCLE: u32 = 1u32 << 16u32
+pub const BTN_HORDE_CLEAR: u32 = 1u32 << 17u32
+pub const BTN_MAGNET: u32 = 1u32 << 18u32
+pub const BTN_VFX_TOGGLE: u32 = 1u32 << 19u32
+pub const BTN_GOD_MODE: u32 = 1u32 << 20u32
+pub const BTN_FLY_DOWN: u32 = 1u32 << 21u32
+pub const BTN_FLY_UP: u32 = 1u32 << 22u32
+
+pub const FLAG_GROUNDED: u32 = 1u32 << 0u32
+pub const FLAG_SPRINTING: u32 = 1u32 << 1u32
+pub const FLAG_RESET: u32 = 1u32 << 2u32
+pub const FLAG_QUIT: u32 = 1u32 << 3u32
+pub const FLAG_DRAWING: u32 = 1u32 << 4u32
+pub const FLAG_VFX_ON: u32 = 1u32 << 5u32
+pub const FLAG_HORDE_ON: u32 = 1u32 << 6u32
+pub const FLAG_PERFECT_DRAW: u32 = 1u32 << 7u32
+pub const FLAG_FLOW_DIRTY: u32 = 1u32 << 8u32
+pub const FLAG_GOD_MODE: u32 = 1u32 << 9u32
+pub const FLAG_ON_PLATFORM: u32 = 1u32 << 10u32
+
+pub const HIT_KIND_NONE: u32 = 0u32
+pub const HIT_KIND_NORMAL: u32 = 1u32
+pub const HIT_KIND_GOLD: u32 = 2u32
+pub const HIT_KIND_CRIT: u32 = 3u32
+
+pub const PROP_PINE: u32 = 0u32
+pub const PROP_AUTUMN: u32 = 1u32
+pub const PROP_BOULDER: u32 = 2u32
+pub const PROP_ARCH: u32 = 3u32
+pub const PROP_STONE: u32 = 4u32
+pub const PROP_TARGET: u32 = 5u32
+pub const PROP_KIND_COUNT: u32 = 6u32
+
+pub const ARROW_NONE: u32 = 0u32
+pub const ARROW_FLYING: u32 = 1u32
+pub const ARROW_STUCK: u32 = 2u32
+
+pub const EVT_NONE: u32 = 0u32
+pub const EVT_DIRT: u32 = 1u32
+pub const EVT_WOOD: u32 = 2u32
+pub const EVT_STONE: u32 = 3u32
+pub const EVT_TARGET: u32 = 4u32
+pub const EVT_BULLSEYE: u32 = 5u32
+pub const EVT_WATER: u32 = 6u32
+
+pub const MAX_PROPS: u32 = 384u32
+pub const MAX_ARROWS: u32 = 64u32
+pub const MAX_EVENTS: u32 = 8u32
+pub const BOW_MAX_PLATFORMS: u32 = 48u32
+pub const WATER_Y: f32 = 0.0f32
+
+pub const PLAT_TOWER: u32 = 0u32
+pub const PLAT_STEP: u32 = 1u32
+pub const PLAT_BRIDGE: u32 = 2u32
+pub const PLAT_JUMPPAD: u32 = 3u32
+
+pub const PLAT_FLAG_BLOCK_CREATURES: u32 = 1u32 << 0u32
+pub const PLAT_FLAG_HAS_BRAZIERS: u32 = 1u32 << 1u32
+
+@repr(C, nopad) @derive(Copy)
+pub struct BowInput {
+    pub dt_raw: f32,
+    pub look_dx: f32,
+    pub look_dy: f32,
+    pub reserved0: f32,
+    pub buttons: u32,
+    pub width: u32,
+    pub height: u32,
+    pub reserved1: u32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct BowProp {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub scale: f32,
+    pub yaw: f32,
+    pub kind: u32,
+    pub tint: f32,
+    pub radius: f32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct BowStats {
+    pub gpu_ms: f32,
+    pub fps: f32,
+    pub prop_count: u32,
+    pub grass_count: u32,
+    pub pollen_count: u32,
+    pub dropped_frames: u32,
+    pub tick_done: u32,
+    pub reserved0: u32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct BowFrame {
+    pub view_proj: [f32; 16],
+    pub inv_view_proj: [f32; 16],
+    pub light_view_proj: [f32; 16],
+    pub view_mat: [f32; 16],
+    pub proj_mat: [f32; 16],
+    pub cam_x: f32,
+    pub cam_y: f32,
+    pub cam_z: f32,
+    pub time: f32,
+    pub sun_x: f32,
+    pub sun_y: f32,
+    pub sun_z: f32,
+    pub water_y: f32,
+    pub player_x: f32,
+    pub player_y: f32,
+    pub player_z: f32,
+    pub speed: f32,
+    pub sway_x: f32,
+    pub sway_y: f32,
+    pub bob_x: f32,
+    pub bob_y: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov_rad: f32,
+    pub aspect: f32,
+    pub tick: u32,
+    pub flags: u32,
+    pub width: u32,
+    pub height: u32,
+    pub draw: f32,
+    pub twang: f32,
+    pub recoil: f32,
+    pub reload: f32,
+    pub hit_timer: f32,
+    pub hit_kind: u32,
+    pub score: u32,
+    pub last_hit: u32,
+    pub arrow_count: u32,
+    pub event_count: u32,
+    pub aim_blend: f32,
+    pub tremor: f32,
+    // v3 tail (offsets 464..527, 64 B -> total 528 B)
+    pub arrow_kind: u32,
+    pub horde_target: u32,
+    pub horde_alive: u32,
+    pub kills: u32,
+    pub combo: u32,
+    pub combo_timer: f32,
+    pub orrery_tier: u32,
+    pub magnet_on: u32,
+    pub perfect_draw: f32,
+    pub solar_charges: u32,
+    pub vortex_cd: f32,
+    pub volley_cd: f32,
+    pub sim_dt: f32,
+    pub hitstop_t: f32,
+    pub shock_r: f32,
+    pub shock_str: f32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct BowArrow {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub speed: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub dz: f32,
+    pub wobble: f32,
+    pub age: f32,
+    pub state: u32,
+    pub id: u32,
+    pub pad0: u32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct BowEvent {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub nx: f32,
+    pub ny: f32,
+    pub nz: f32,
+    pub kind: u32,
+    pub intensity: f32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct BowPlatform {
+    pub cx: f32,
+    pub top_y: f32,
+    pub cz: f32,
+    pub base_y: f32,
+    pub hx: f32,
+    pub hz: f32,
+    pub deck_thick: f32,
+    pub kind: u32,
+    pub launch_vy: f32,
+    pub nudge_x: f32,
+    pub nudge_z: f32,
+    pub flags: u32,
+}

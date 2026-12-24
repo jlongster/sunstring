@@ -1,0 +1,572 @@
+/// Deterministic deferred structural command buffer with frame-local TempId
+/// (`0x8000_0000 | (lane << 24) | seq`) and 5-phase zero-alloc flush:
+///   1. Spawn & TempId remap (deterministic `(lane, seq)` order)
+///   2. Tags (set/clear on TagPlane)
+///   3. Components (typed Pending<T> -> Column<T> / Sparse<T> with TempId remap)
+///   4. Relations hook (resolved `RelCmd` callback)
+///   5. Despawn (depth-descending so children despawn before parents) + clear()
+namespace ecs_core;
+
+pub const CMD_MAX_LANES: u32       = 8u32
+pub const TEMP_LANE_SHIFT: u32     = 24u32
+pub const TEMP_LANE_MASK: u32      = 0x7Fu32
+pub const TEMP_SEQ_MASK: u32       = 0x00FF_FFFFu32
+
+pub const TAG_OP_CLEAR: u8         = 0u8
+pub const TAG_OP_SET: u8           = 1u8
+
+pub const REL_OP_SET_PARENT: u8    = 0u8
+pub const REL_OP_CLEAR_PARENT: u8  = 1u8
+pub const REL_OP_ATTACH: u8        = 2u8
+pub const REL_OP_DETACH: u8        = 3u8
+
+@overflow(wrap)
+pub fn make_temp_id(lane: u32, seq: u32) -> EntityId {
+    let idx: u32 = TEMP_BIT | ((lane & TEMP_LANE_MASK) << TEMP_LANE_SHIFT) | (seq & TEMP_SEQ_MASK)
+    EntityId { index: idx, gen: 0u32 }
+}
+
+pub fn is_temp_id(id: EntityId) -> bool {
+    EntityId.is_temp(id)
+}
+
+@overflow(wrap)
+pub fn temp_id_lane(id: EntityId) -> u32 {
+    (id.index >> TEMP_LANE_SHIFT) & TEMP_LANE_MASK
+}
+
+@overflow(wrap)
+pub fn temp_id_seq(id: EntityId) -> u32 {
+    id.index & TEMP_SEQ_MASK
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct SpawnCmd {
+    pub temp_index: u32,
+    pub arch: u16,
+    pub tier: u8,
+    pub flags: u8,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct TagCmd {
+    pub target: EntityId,
+    pub tag_id: u16,
+    pub op: u8,
+    pub pad0: u8,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct RelCmd {
+    pub a: EntityId,
+    pub b: EntityId,
+    pub arg: u32,
+    pub part_id: u16,
+    pub op: u8,
+    pub policy: u8,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct DespawnCmd {
+    pub target: EntityId,
+    pub depth: u32,
+    pub flags: u32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct FlushStats {
+    pub spawned: u32,
+    pub tags_applied: u32,
+    pub rels_emitted: u32,
+    pub despawned: u32,
+}
+
+pub struct CmdBuffer {
+    pub lane: u32,
+    pub spawns: Vec<SpawnCmd>,
+    pub tags: Vec<TagCmd>,
+    pub rels: Vec<RelCmd>,
+    pub despawns: Vec<DespawnCmd>,
+    pub lane_counts: [u32; 8],
+    pub lane_offsets: [u32; 8],
+    pub remap: Vec<EntityId>,
+    pub max_despawn_depth: u32,
+    pub remapped: bool,
+}
+
+pub fn CmdBuffer.new(lane: u32) -> CmdBuffer {
+    CmdBuffer.with_capacity(lane, 0u64, 0u64, 0u64, 0u64)
+}
+
+pub fn CmdBuffer.with_capacity(
+    lane: u32,
+    spawn_cap: u64,
+    tag_cap: u64,
+    rel_cap: u64,
+    despawn_cap: u64,
+) -> CmdBuffer {
+    let l: u32 = if lane < CMD_MAX_LANES { lane } else { 0u32 }
+    CmdBuffer {
+        lane: l,
+        spawns: Vec.with_capacity<SpawnCmd>(spawn_cap),
+        tags: Vec.with_capacity<TagCmd>(tag_cap),
+        rels: Vec.with_capacity<RelCmd>(rel_cap),
+        despawns: Vec.with_capacity<DespawnCmd>(despawn_cap),
+        lane_counts: [0u32; 8],
+        lane_offsets: [0u32; 8],
+        remap: Vec.with_capacity<EntityId>(spawn_cap),
+        max_despawn_depth: 0u32,
+        remapped: false,
+    }
+}
+
+/// Records a deferred spawn on `cb.lane` and returns its frame-local `TempId`.
+pub fn CmdBuffer.spawn(mut cb: CmdBuffer) -> EntityId {
+    CmdBuffer.spawn_on_lane(mut cb, cb.lane, 0u16, TIER_T2_FLAT)
+}
+
+pub fn CmdBuffer.spawn_with(mut cb: CmdBuffer, arch: u16, tier: u8) -> EntityId {
+    CmdBuffer.spawn_on_lane(mut cb, cb.lane, arch, tier)
+}
+
+/// Records a deferred spawn on explicit `lane` (`0..CMD_MAX_LANES`).
+@overflow(wrap)
+pub fn CmdBuffer.spawn_on_lane(mut cb: CmdBuffer, lane: u32, arch: u16, tier: u8) -> EntityId {
+    let l: u32 = if lane < CMD_MAX_LANES { lane } else { 0u32 }
+    let l64: u64 = l.to_u64()
+    let seq: u32 = cb.lane_counts[l64]
+    if seq > TEMP_SEQ_MASK {
+        return EntityId.nil()
+    }
+    cb.lane_counts[l64] = seq + 1u32
+    let tid: EntityId = make_temp_id(l, seq)
+    cb.spawns.push(SpawnCmd { temp_index: tid.index, arch: arch, tier: tier, flags: 0u8 })
+    tid
+}
+
+pub fn CmdBuffer.set_tag(mut cb: CmdBuffer, target: EntityId, tag_id: u16) {
+    cb.tags.push(TagCmd { target: target, tag_id: tag_id, op: TAG_OP_SET, pad0: 0u8 })
+}
+
+pub fn CmdBuffer.clear_tag(mut cb: CmdBuffer, target: EntityId, tag_id: u16) {
+    cb.tags.push(TagCmd { target: target, tag_id: tag_id, op: TAG_OP_CLEAR, pad0: 0u8 })
+}
+
+pub fn CmdBuffer.set_parent(mut cb: CmdBuffer, child: EntityId, parent: EntityId) {
+    cb.rels.push(RelCmd {
+        a: child, b: parent, arg: 0u32, part_id: 0u16,
+        op: REL_OP_SET_PARENT, policy: 0u8,
+    })
+}
+
+pub fn CmdBuffer.clear_parent(mut cb: CmdBuffer, child: EntityId) {
+    cb.rels.push(RelCmd {
+        a: child, b: EntityId.nil(), arg: 0u32, part_id: 0u16,
+        op: REL_OP_CLEAR_PARENT, policy: 0u8,
+    })
+}
+
+pub fn CmdBuffer.attach(
+    mut cb: CmdBuffer,
+    item: EntityId,
+    host: EntityId,
+    part_id: u16,
+    policy: u8,
+    arg: u32,
+) {
+    cb.rels.push(RelCmd {
+        a: item, b: host, arg: arg, part_id: part_id,
+        op: REL_OP_ATTACH, policy: policy,
+    })
+}
+
+pub fn CmdBuffer.detach(mut cb: CmdBuffer, item: EntityId) {
+    cb.rels.push(RelCmd {
+        a: item, b: EntityId.nil(), arg: 0u32, part_id: 0u16,
+        op: REL_OP_DETACH, policy: 0u8,
+    })
+}
+
+pub fn CmdBuffer.despawn(mut cb: CmdBuffer, target: EntityId) {
+    CmdBuffer.despawn_at_depth(mut cb, target, 0u32)
+}
+
+pub fn CmdBuffer.despawn_at_depth(mut cb: CmdBuffer, target: EntityId, depth: u32) {
+    let d: u32 = if depth > MAX_DEPTH { MAX_DEPTH } else { depth }
+    if d > cb.max_despawn_depth {
+        cb.max_despawn_depth = d
+    }
+    cb.despawns.push(DespawnCmd { target: target, depth: d, flags: 0u32 })
+}
+
+/// Appends all recorded commands from a distinct worker-lane buffer `src` into
+/// `dst` (preserving each `TempId`'s `(lane, seq)`) and clears `src`.
+pub fn CmdBuffer.merge_from(mut dst: CmdBuffer, mut src: CmdBuffer) {
+    dst.spawns.append_copy(src.spawns)
+    dst.tags.append_copy(src.tags)
+    dst.rels.append_copy(src.rels)
+    dst.despawns.append_copy(src.despawns)
+    let l: u64 = 0u64
+    while l < 8u64 {
+        if src.lane_counts[l] > dst.lane_counts[l] {
+            dst.lane_counts[l] = src.lane_counts[l]
+        }
+        l += 1u64
+    }
+    if src.max_despawn_depth > dst.max_despawn_depth {
+        dst.max_despawn_depth = src.max_despawn_depth
+    }
+    CmdBuffer.clear(mut src)
+}
+
+/// Clears all queued commands and remap entries while retaining heap capacity.
+pub fn CmdBuffer.clear(mut cb: CmdBuffer) {
+    cb.spawns.clear()
+    cb.tags.clear()
+    cb.rels.clear()
+    cb.despawns.clear()
+    cb.remap.clear()
+    cb.lane_counts = [0u32; 8]
+    cb.lane_offsets = [0u32; 8]
+    cb.max_despawn_depth = 0u32
+    cb.remapped = false
+}
+
+/// Resolves a `TempId` to its newly spawned `EntityId` (after `phase1_spawn`).
+/// Non-temp handles are returned unchanged.
+@overflow(wrap)
+pub fn CmdBuffer.resolve(cb: CmdBuffer, id: EntityId) -> EntityId {
+    if !EntityId.is_temp(id) {
+        return id
+    }
+    if !cb.remapped {
+        return EntityId.nil()
+    }
+    let l: u32 = temp_id_lane(id)
+    if l >= CMD_MAX_LANES {
+        return EntityId.nil()
+    }
+    let l64: u64 = l.to_u64()
+    let seq: u32 = temp_id_seq(id)
+    if seq >= cb.lane_counts[l64] {
+        return EntityId.nil()
+    }
+    let off: u64 = cb.lane_offsets[l64].to_u64() + seq.to_u64()
+    if off >= cb.remap.len() {
+        return EntityId.nil()
+    }
+    cb.remap[off]
+}
+
+/// Phase 1: Spawn all queued entities in deterministic `(lane, seq)` order and
+/// populate the O(1) `TempId` remap table.
+@overflow(wrap)
+pub fn CmdBuffer.phase1_spawn(mut cb: CmdBuffer, mut es: Entities) -> u32 {
+    let total: u32 = 0u32
+    let active_lanes: u32 = 0u32
+    let l: u64 = 0u64
+    while l < 8u64 {
+        cb.lane_offsets[l] = total
+        let cnt: u32 = cb.lane_counts[l]
+        if cnt > 0u32 {
+            active_lanes += 1u32
+            total += cnt
+        }
+        l += 1u64
+    }
+    cb.remap.clear()
+    let t64: u64 = total.to_u64()
+    if t64 > cb.remap.cap() {
+        cb.remap.reserve(t64)
+    }
+    let k: u64 = 0u64
+    while k < t64 {
+        cb.remap.push(EntityId.nil())
+        k += 1u64
+    }
+
+    let spawned: u32 = 0u32
+    let n: u64 = cb.spawns.len()
+    if active_lanes <= 1u32 {
+        let i: u64 = 0u64
+        while i < n {
+            let sc: SpawnCmd = cb.spawns[i]
+            let tid: EntityId = EntityId { index: sc.temp_index, gen: 0u32 }
+            let lane_i: u64 = temp_id_lane(tid).to_u64()
+            let seq_i: u64 = temp_id_seq(tid).to_u64()
+            let real: EntityId = Entities.spawn_with(mut es, sc.arch, sc.tier)
+            cb.remap[cb.lane_offsets[lane_i].to_u64() + seq_i] = real
+            if !EntityId.is_nil(real) { spawned += 1u32 }
+            i += 1u64
+        }
+    } else {
+        let lane_cur: u32 = 0u32
+        while lane_cur < CMD_MAX_LANES {
+            if cb.lane_counts[lane_cur.to_u64()] > 0u32 {
+                let i: u64 = 0u64
+                while i < n {
+                    let sc: SpawnCmd = cb.spawns[i]
+                    let tid: EntityId = EntityId { index: sc.temp_index, gen: 0u32 }
+                    if temp_id_lane(tid) == lane_cur {
+                        let seq_i: u64 = temp_id_seq(tid).to_u64()
+                        let real: EntityId = Entities.spawn_with(mut es, sc.arch, sc.tier)
+                        cb.remap[cb.lane_offsets[lane_cur.to_u64()].to_u64() + seq_i] = real
+                        if !EntityId.is_nil(real) { spawned += 1u32 }
+                    }
+                    i += 1u64
+                }
+            }
+            lane_cur += 1u32
+        }
+    }
+    cb.remapped = true
+    spawned
+}
+
+/// Phase 2 (indexed array of TagPlanes): apply queued tag set/clear ops.
+pub fn CmdBuffer.phase2_tags(cb: CmdBuffer, es: Entities, mut planes: Vec<TagPlane>) -> u32 {
+    let applied: u32 = 0u32
+    let i: u64 = 0u64
+    let n: u64 = cb.tags.len()
+    let np: u64 = planes.len()
+    while i < n {
+        let tc: TagCmd = cb.tags[i]
+        let pid: u64 = tc.tag_id.to_u64()
+        if pid < np {
+            let id: EntityId = CmdBuffer.resolve(cb, tc.target)
+            if Entities.is_alive(es, id) {
+                let s: u64 = id.index.to_u64()
+                if tc.op == TAG_OP_SET {
+                    let _ch: bool = TagPlane.set(mut planes[pid], s)
+                    applied += 1u32
+                } else {
+                    let _ch: bool = TagPlane.clear(mut planes[pid], s)
+                    applied += 1u32
+                }
+            }
+        }
+        i += 1u64
+    }
+    applied
+}
+
+/// Phase 2 (single named TagPlane field on a closed-world World).
+pub fn CmdBuffer.phase2_tag_plane(cb: CmdBuffer, es: Entities, tag_id: u16, mut plane: TagPlane) -> u32 {
+    let applied: u32 = 0u32
+    let i: u64 = 0u64
+    let n: u64 = cb.tags.len()
+    while i < n {
+        let tc: TagCmd = cb.tags[i]
+        if tc.tag_id == tag_id {
+            let id: EntityId = CmdBuffer.resolve(cb, tc.target)
+            if Entities.is_alive(es, id) {
+                let s: u64 = id.index.to_u64()
+                if tc.op == TAG_OP_SET {
+                    let _ch: bool = TagPlane.set(mut plane, s)
+                    applied += 1u32
+                } else {
+                    let _ch: bool = TagPlane.clear(mut plane, s)
+                    applied += 1u32
+                }
+            }
+        }
+        i += 1u64
+    }
+    applied
+}
+
+/// Phase 3 (dense Column<T>): apply `pending` with `TempId` remapping and clear `pending`.
+pub fn CmdBuffer.phase3_column<T: std.Copy>(
+    cb: CmdBuffer,
+    es: Entities,
+    mut pending: Pending<T>,
+    mut col: Column<T>,
+    tick: u32,
+) -> u32 {
+    let applied: u32 = 0u32
+    let vi: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = pending.targets.len()
+    while i < n {
+        let id: EntityId = CmdBuffer.resolve(cb, pending.targets[i])
+        let op: u8 = pending.ops[i]
+        if op == PENDING_SET {
+            let v: T = pending.vals[vi].clone()
+            vi += 1u64
+            if Entities.is_alive(es, id) {
+                let _ins: bool = Column.set<T>(mut col, id.index.to_u64(), v, tick)
+                applied += 1u32
+            }
+        } else {
+            if Entities.is_alive(es, id) {
+                if Column.remove<T>(mut col, id.index.to_u64(), tick) {
+                    applied += 1u32
+                }
+            }
+        }
+        i += 1u64
+    }
+    Pending.clear<T>(mut pending)
+    applied
+}
+
+/// Phase 3 (paged Sparse<T>): apply `pending` with `TempId` remapping and clear `pending`.
+pub fn CmdBuffer.phase3_sparse<T: std.Copy>(
+    cb: CmdBuffer,
+    es: Entities,
+    mut pending: Pending<T>,
+    mut sp: Sparse<T>,
+) -> u32 {
+    let applied: u32 = 0u32
+    let vi: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = pending.targets.len()
+    while i < n {
+        let id: EntityId = CmdBuffer.resolve(cb, pending.targets[i])
+        let op: u8 = pending.ops[i]
+        if op == PENDING_SET {
+            let v: T = pending.vals[vi].clone()
+            vi += 1u64
+            if Entities.is_alive(es, id) {
+                let _ins: bool = Sparse.set<T>(mut sp, id.index, v)
+                applied += 1u32
+            }
+        } else {
+            if Entities.is_alive(es, id) {
+                if Sparse.remove<T>(mut sp, id.index) {
+                    applied += 1u32
+                }
+            }
+        }
+        i += 1u64
+    }
+    Pending.clear<T>(mut pending)
+    applied
+}
+
+priv fn rel_needs_live_b(op: u8) -> bool {
+    op == REL_OP_SET_PARENT || op == REL_OP_ATTACH
+}
+
+/// Phase 4: resolve `TempId`s on relation commands and invoke `on_rel` for each
+/// command whose required endpoints are alive.
+pub fn CmdBuffer.phase4_relations(cb: CmdBuffer, es: Entities, on_rel: (RelCmd) -> ()) -> u32 {
+    let emitted: u32 = 0u32
+    let i: u64 = 0u64
+    let n: u64 = cb.rels.len()
+    while i < n {
+        let rc: RelCmd = cb.rels[i]
+        rc.a = CmdBuffer.resolve(cb, rc.a)
+        rc.b = CmdBuffer.resolve(cb, rc.b)
+        if Entities.is_alive(es, rc.a) && (!rel_needs_live_b(rc.op) || Entities.is_alive(es, rc.b)) {
+            on_rel(rc)
+            emitted += 1u32
+        }
+        i += 1u64
+    }
+    emitted
+}
+
+/// Phase 5: despawn queued entities in depth-descending order (`max_depth..0`)
+/// and clear `cb` (retaining heap capacity).
+pub fn CmdBuffer.phase5_despawn(mut cb: CmdBuffer, mut es: Entities) -> u32 {
+    let count: u32 = 0u32
+    let n: u64 = cb.despawns.len()
+    if n > 0u64 {
+        let d: u32 = cb.max_despawn_depth
+        let done: bool = false
+        while !done {
+            let i: u64 = 0u64
+            while i < n {
+                let dc: DespawnCmd = cb.despawns[i]
+                if dc.depth == d {
+                    let id: EntityId = CmdBuffer.resolve(cb, dc.target)
+                    if Entities.despawn(mut es, id) {
+                        count += 1u32
+                    }
+                }
+                i += 1u64
+            }
+            if d == 0u32 {
+                done = true
+            } else {
+                d -= 1u32
+            }
+        }
+    }
+    CmdBuffer.clear(mut cb)
+    count
+}
+
+/// Phase 5 with pre-despawn hook (receives resolved live `EntityId` and its
+/// `SlotLoc` right before `Entities.despawn` clears the slot), then clears `cb`.
+pub fn CmdBuffer.phase5_despawn_with(
+    mut cb: CmdBuffer,
+    mut es: Entities,
+    on_despawn: (EntityId, SlotLoc) -> (),
+) -> u32 {
+    let count: u32 = 0u32
+    let n: u64 = cb.despawns.len()
+    if n > 0u64 {
+        let d: u32 = cb.max_despawn_depth
+        let done: bool = false
+        while !done {
+            let i: u64 = 0u64
+            while i < n {
+                let dc: DespawnCmd = cb.despawns[i]
+                if dc.depth == d {
+                    let id: EntityId = CmdBuffer.resolve(cb, dc.target)
+                    if Entities.is_alive(es, id) {
+                        let loc: SlotLoc = Entities.loc(es, id.index)
+                        on_despawn(id, loc)
+                        if Entities.despawn(mut es, id) {
+                            count += 1u32
+                        }
+                    }
+                }
+                i += 1u64
+            }
+            if d == 0u32 {
+                done = true
+            } else {
+                d -= 1u32
+            }
+        }
+    }
+    CmdBuffer.clear(mut cb)
+    count
+}
+
+/// Unified deterministic 5-phase flush:
+/// Spawn & TempId remap -> Tags -> Components hook -> Relations hook -> Despawn.
+pub fn CmdBuffer.flush(
+    mut cb: CmdBuffer,
+    mut es: Entities,
+    mut planes: Vec<TagPlane>,
+    on_components: (CmdBuffer, Entities) -> (),
+    on_rel: (RelCmd) -> (),
+) -> FlushStats {
+    let spawned: u32 = CmdBuffer.phase1_spawn(mut cb, mut es)
+    let tags_applied: u32 = CmdBuffer.phase2_tags(cb, es, mut planes)
+    on_components(cb, es)
+    let rels_emitted: u32 = 0u32
+    let i: u64 = 0u64
+    let n: u64 = cb.rels.len()
+    while i < n {
+        let rc: RelCmd = cb.rels[i]
+        rc.a = CmdBuffer.resolve(cb, rc.a)
+        rc.b = CmdBuffer.resolve(cb, rc.b)
+        if Entities.is_alive(es, rc.a) && (!rel_needs_live_b(rc.op) || Entities.is_alive(es, rc.b)) {
+            on_rel(rc)
+            rels_emitted += 1u32
+        }
+        i += 1u64
+    }
+    let despawned: u32 = CmdBuffer.phase5_despawn(mut cb, mut es)
+    FlushStats {
+        spawned: spawned,
+        tags_applied: tags_applied,
+        rels_emitted: rels_emitted,
+        despawned: despawned,
+    }
+}

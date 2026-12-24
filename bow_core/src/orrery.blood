@@ -1,0 +1,796 @@
+/// The Helion Orrery: shootable floating solar astrolabe / astral singularity at (0, 28.5, -48).
+/// 3 counter-rotating gimbals, 2-tier swept hitbox, gravity-capture, and 4-phase hit choreography.
+namespace bow_core;
+
+pub const ORRERY_CX: f32 = 0.0f32
+pub const ORRERY_CY: f32 = 28.5f32
+pub const ORRERY_CZ: f32 = -48.0f32
+
+pub const ORRERY_R_CORE: f32 = 2.6f32
+pub const ORRERY_R_EH: f32 = 1.55f32
+pub const ORRERY_R_PH: f32 = 1.68f32
+pub const ORRERY_R_RING: f32 = 6.5f32
+pub const ORRERY_R_RING1: f32 = 4.9f32
+pub const ORRERY_R_RING2: f32 = 3.4f32
+pub const ORRERY_R_MAG: f32 = 4.5f32
+pub const ORRERY_MAG_ACCEL: f32 = 38.0f32
+pub const ORRERY_MAG_MIN_R: f32 = 1.5f32
+
+pub const ORRERY_ARCH_CROWN_Y: f32 = 14.0f32
+pub const ORRERY_ARCH_KNOLL_Y: f32 = 5.2f32
+
+// Counter-rotating gimbal angular velocities (rad/s) and tilts (28 / -52 / 74 deg).
+pub const ORRERY_OMEGA0: f32 = 0.23f32
+pub const ORRERY_OMEGA1: f32 = -0.41f32
+pub const ORRERY_OMEGA2: f32 = 0.73f32
+pub const ORRERY_TILT0: f32 = 28.0f32 * PI / 180.0f32
+pub const ORRERY_TILT1: f32 = -52.0f32 * PI / 180.0f32
+pub const ORRERY_TILT2: f32 = 74.0f32 * PI / 180.0f32
+
+// 4-phase hit choreography timestamps (seconds since core hit).
+pub const ORRERY_HITSTOP_S: f32 = 0.025f32
+pub const ORRERY_INHALE_END: f32 = 0.09f32
+pub const ORRERY_DET_END: f32 = 0.28f32
+pub const ORRERY_SHOCK_END: f32 = 2.40f32
+pub const ORRERY_RECOVER_START: f32 = 0.80f32
+pub const ORRERY_RECOVER_END: f32 = 4.50f32
+pub const ORRERY_IDLE_AGE: f32 = 999.0f32
+
+pub const ORRERY_COMBO_WINDOW: f32 = 8.0f32
+pub const ORRERY_MAX_TIER: u32 = 3u32
+pub const ORRERY_PULSE_HZ: f32 = 0.42f32
+
+// Hit tiers returned by OrrerySim.trace_segment.
+pub const ORRERY_HIT_NONE: u32 = 0u32
+pub const ORRERY_HIT_RING: u32 = 1u32
+pub const ORRERY_HIT_CORE: u32 = 2u32
+
+// Phase IDs for HUD / telemetry / tests.
+pub const ORRERY_PHASE_IDLE: u32 = 0u32
+pub const ORRERY_PHASE_INHALE: u32 = 1u32
+pub const ORRERY_PHASE_DETONATION: u32 = 2u32
+pub const ORRERY_PHASE_SHOCKWAVE: u32 = 3u32
+pub const ORRERY_PHASE_RECOVERY: u32 = 4u32
+
+@repr(C, nopad) @derive(Copy)
+pub struct OrreryHit {
+    pub kind: u32,     // ORRERY_HIT_*
+    pub ring_idx: u32, // 0 = none/core, 1..3 = outer/mid/inner gimbal
+    pub t: f32,        // segment parameter in [0, 1]
+    pub hx: f32,
+    pub hy: f32,
+    pub hz: f32,
+    pub nx: f32,
+    pub ny: f32,
+    pub nz: f32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct OrrerySim {
+    pub theta0: f32,
+    pub theta1: f32,
+    pub theta2: f32,
+    pub spin_kick0: f32,
+    pub spin_kick1: f32,
+    pub spin_kick2: f32,
+    pub time: f32,
+    pub hit_age: f32,
+    pub combo_timer: f32,
+    pub ring_hit_timer: f32,
+    pub core_scale: f32,
+    pub recoil_m: f32,
+    pub shock_r: f32,
+    pub shock_str: f32,
+    pub flash_env: f32,
+    pub light_i: f32,
+    pub lens_mult: f32,
+    pub spin_mult: f32,
+    pub ember_carry: f32,
+    pub spark_carry: f32,
+    pub arc_timer: f32,
+    pub ring_hit_x: f32,
+    pub ring_hit_y: f32,
+    pub ring_hit_z: f32,
+    pub ring_hit_nx: f32,
+    pub ring_hit_ny: f32,
+    pub ring_hit_nz: f32,
+    pub charge_tier: u32,
+    pub ring_hit_idx: u32,
+    pub ring_hit_pending: u32,
+    pub det_pending: u32,
+    pub det_fired: u32,
+    pub stagger_pending: u32,
+    pub hit_count: u32,
+    pub seed: u32,
+    pub hit_seed: u32,
+}
+
+fn orr_wrap_tau(a: f32) -> f32 {
+    let x: f32 = a
+    while x >= TAU { x = x - TAU }
+    while x < 0.0f32 { x = x + TAU }
+    x
+}
+
+/// Earliest intersection parameter t in [0, 1] of segment p0->p1 with sphere (C, r), or -1 if miss.
+fn orr_seg_sphere_t(
+    p0x: f32, p0y: f32, p0z: f32,
+    dx: f32, dy: f32, dz: f32,
+    r: f32,
+) -> f32 {
+    let ox: f32 = p0x - ORRERY_CX
+    let oy: f32 = p0y - ORRERY_CY
+    let oz: f32 = p0z - ORRERY_CZ
+    let r2: f32 = r * r
+    let c: f32 = ox * ox + oy * oy + oz * oz - r2
+    if c <= 0.0f32 { return 0.0f32 }
+    let a: f32 = dx * dx + dy * dy + dz * dz
+    if a <= 0.00000001f32 { return -1.0f32 }
+    let b: f32 = ox * dx + oy * dy + oz * dz
+    if b >= 0.0f32 { return -1.0f32 }
+    let disc: f32 = b * b - a * c
+    if disc < 0.0f32 { return -1.0f32 }
+    let t: f32 = (-b - disc.sqrt()) / a
+    if t >= 0.0f32 && t <= 1.0f32 { t } else { -1.0f32 }
+}
+
+/// World-space point on a tilted gimbal ring of radius `r` at angle `ang`.
+fn orr_ring_point(r: f32, tilt: f32, ang: f32) -> (f32, f32, f32) {
+    let ca: f32 = ang.cos()
+    let sa: f32 = ang.sin()
+    let ct: f32 = tilt.cos()
+    let st: f32 = tilt.sin()
+    let lx: f32 = ca * r
+    let ly: f32 = sa * st * r
+    let lz: f32 = sa * ct * r
+    (ORRERY_CX + lx, ORRERY_CY + ly, ORRERY_CZ + lz)
+}
+
+/// Analytic Friedlander-like shockwave radius: R_sw(tau) = 1.6 + 58*tau / (1 + 0.20*tau).
+pub fn orrery_shock_radius(tau: f32) -> f32 {
+    if tau <= 0.0f32 { return 1.6f32 }
+    1.6f32 + (58.0f32 * tau) / (1.0f32 + 0.20f32 * tau)
+}
+
+pub fn OrrerySim.init(seed: u32) -> OrrerySim {
+    OrrerySim {
+        theta0: 0.0f32,
+        theta1: 1.05f32,
+        theta2: 2.10f32,
+        spin_kick0: 0.0f32,
+        spin_kick1: 0.0f32,
+        spin_kick2: 0.0f32,
+        time: 0.0f32,
+        hit_age: ORRERY_IDLE_AGE,
+        combo_timer: 0.0f32,
+        ring_hit_timer: 0.0f32,
+        core_scale: 1.0f32,
+        recoil_m: 0.0f32,
+        shock_r: 0.0f32,
+        shock_str: 0.0f32,
+        flash_env: 0.0f32,
+        light_i: 1.0f32,
+        lens_mult: 1.0f32,
+        spin_mult: 1.0f32,
+        ember_carry: 0.0f32,
+        spark_carry: 0.0f32,
+        arc_timer: 0.0f32,
+        ring_hit_x: ORRERY_CX,
+        ring_hit_y: ORRERY_CY,
+        ring_hit_z: ORRERY_CZ,
+        ring_hit_nx: 0.0f32,
+        ring_hit_ny: 1.0f32,
+        ring_hit_nz: 0.0f32,
+        charge_tier: 0u32,
+        ring_hit_idx: 0u32,
+        ring_hit_pending: 0u32,
+        det_pending: 0u32,
+        det_fired: 1u32,
+        stagger_pending: 0u32,
+        hit_count: 0u32,
+        seed: seed ^ 0x0AA3A711u32,
+        hit_seed: hash_u32(seed) & 0xFFFFFFu32,
+    }
+}
+
+/// Arrow gravity-capture acceleration inside R_mag = 4.5 m:
+/// a = 38.0 * normalize(C - p) / max(r, 1.5).
+pub fn OrrerySim.gravity_accel(px: f32, py: f32, pz: f32) -> (f32, f32, f32) {
+    let dx: f32 = ORRERY_CX - px
+    let dy: f32 = ORRERY_CY - py
+    let dz: f32 = ORRERY_CZ - pz
+    let r2: f32 = dx * dx + dy * dy + dz * dz
+    if r2 > ORRERY_R_MAG * ORRERY_R_MAG || r2 <= 0.00000001f32 {
+        return (0.0f32, 0.0f32, 0.0f32)
+    }
+    let r: f32 = r2.sqrt()
+    let denom: f32 = if r > ORRERY_MAG_MIN_R { r } else { ORRERY_MAG_MIN_R }
+    let s: f32 = ORRERY_MAG_ACCEL / (r * denom)
+    (dx * s, dy * s, dz * s)
+}
+
+/// 2-tier swept-segment hitbox: checks R_core (2.6 m) first so penetrating shots always
+/// trigger full eruption, otherwise checks R_ring (6.5 m) for glancing sparks + spin kick.
+pub fn OrrerySim.trace_segment(
+    p0x: f32, p0y: f32, p0z: f32,
+    p1x: f32, p1y: f32, p1z: f32,
+) -> OrreryHit {
+    let dx: f32 = p1x - p0x
+    let dy: f32 = p1y - p0y
+    let dz: f32 = p1z - p0z
+
+    let tc: f32 = orr_seg_sphere_t(p0x, p0y, p0z, dx, dy, dz, ORRERY_R_CORE)
+    if tc >= 0.0f32 {
+        let hx: f32 = p0x + dx * tc
+        let hy: f32 = p0y + dy * tc
+        let hz: f32 = p0z + dz * tc
+        let rx: f32 = hx - ORRERY_CX
+        let ry: f32 = hy - ORRERY_CY
+        let rz: f32 = hz - ORRERY_CZ
+        let rl: f32 = (rx * rx + ry * ry + rz * rz).sqrt()
+        let inv: f32 = if rl > 0.0001f32 { 1.0f32 / rl } else { 0.0f32 }
+        return OrreryHit {
+            kind: ORRERY_HIT_CORE, ring_idx: 0u32, t: tc,
+            hx: hx, hy: hy, hz: hz,
+            nx: if rl > 0.0001f32 { rx * inv } else { 0.0f32 },
+            ny: if rl > 0.0001f32 { ry * inv } else { 0.0f32 },
+            nz: if rl > 0.0001f32 { rz * inv } else { 1.0f32 },
+        }
+    }
+
+    let tr: f32 = orr_seg_sphere_t(p0x, p0y, p0z, dx, dy, dz, ORRERY_R_RING)
+    if tr >= 0.0f32 {
+        let hx: f32 = p0x + dx * tr
+        let hy: f32 = p0y + dy * tr
+        let hz: f32 = p0z + dz * tr
+        // Pick struck ring (1=outer 6.5, 2=mid 4.9, 3=inner 3.4) from closest approach.
+        let a: f32 = dx * dx + dy * dy + dz * dz
+        let t_ca: f32 = if a > 0.000001f32 {
+            (-((p0x - ORRERY_CX) * dx + (p0y - ORRERY_CY) * dy + (p0z - ORRERY_CZ) * dz) / a).clamp(0.0f32, 1.0f32)
+        } else {
+            0.0f32
+        }
+        let cx: f32 = p0x + dx * t_ca - ORRERY_CX
+        let cy: f32 = p0y + dy * t_ca - ORRERY_CY
+        let cz: f32 = p0z + dz * t_ca - ORRERY_CZ
+        let d_ca: f32 = (cx * cx + cy * cy + cz * cz).sqrt()
+        let ring_idx: u32 = if d_ca < 4.15f32 { 3u32 } else if d_ca < 5.70f32 { 2u32 } else { 1u32 }
+
+        let rx: f32 = hx - ORRERY_CX
+        let ry: f32 = hy - ORRERY_CY
+        let rz: f32 = hz - ORRERY_CZ
+        let rl: f32 = (rx * rx + ry * ry + rz * rz).sqrt()
+        let inv: f32 = if rl > 0.0001f32 { 1.0f32 / rl } else { 0.0f32 }
+        return OrreryHit {
+            kind: ORRERY_HIT_RING, ring_idx: ring_idx, t: tr,
+            hx: hx, hy: hy, hz: hz,
+            nx: if rl > 0.0001f32 { rx * inv } else { 0.0f32 },
+            ny: if rl > 0.0001f32 { ry * inv } else { 1.0f32 },
+            nz: if rl > 0.0001f32 { rz * inv } else { 0.0f32 },
+        }
+    }
+
+    OrreryHit {
+        kind: ORRERY_HIT_NONE, ring_idx: 0u32, t: 1.0f32,
+        hx: p1x, hy: p1y, hz: p1z,
+        nx: 0.0f32, ny: 1.0f32, nz: 0.0f32,
+    }
+}
+
+@overflow(wrap)
+pub fn OrrerySim.apply_hit(mut o: OrrerySim, hit: OrreryHit) {
+    if hit.kind == ORRERY_HIT_CORE {
+        if o.combo_timer > 0.0f32 {
+            if o.charge_tier < ORRERY_MAX_TIER {
+                o.charge_tier += 1u32
+            }
+        } else {
+            o.charge_tier = 1u32
+        }
+        o.combo_timer = ORRERY_COMBO_WINDOW
+        o.hit_age = 0.0f32
+        o.det_fired = 0u32
+        o.det_pending = 0u32
+        o.hit_count += 1u32
+        o.hit_seed = hash_u32(o.seed ^ (o.hit_count * 0x9E3779B1u32)) & 0xFFFFFFu32
+    } else if hit.kind == ORRERY_HIT_RING {
+        let idx: u32 = if hit.ring_idx >= 1u32 && hit.ring_idx <= 3u32 { hit.ring_idx } else { 1u32 }
+        if idx == 1u32 { o.spin_kick0 = (o.spin_kick0 + 1.85f32).clamp(-8.0f32, 8.0f32) }
+        else if idx == 2u32 { o.spin_kick1 = (o.spin_kick1 - 2.25f32).clamp(-8.0f32, 8.0f32) }
+        else { o.spin_kick2 = (o.spin_kick2 + 2.65f32).clamp(-8.0f32, 8.0f32) }
+        o.ring_hit_idx = idx
+        o.ring_hit_timer = 0.35f32
+        o.ring_hit_pending = 1u32
+        o.ring_hit_x = hit.hx
+        o.ring_hit_y = hit.hy
+        o.ring_hit_z = hit.hz
+        o.ring_hit_nx = hit.nx
+        o.ring_hit_ny = hit.ny
+        o.ring_hit_nz = hit.nz
+        o.hit_count += 1u32
+        o.hit_seed = hash_u32(o.seed ^ (o.hit_count * 0x85EBCA77u32)) & 0xFFFFFFu32
+    }
+}
+
+pub fn OrrerySim.phase(o: OrrerySim) -> u32 {
+    if o.hit_age < ORRERY_INHALE_END { ORRERY_PHASE_INHALE }
+    else if o.hit_age < ORRERY_DET_END { ORRERY_PHASE_DETONATION }
+    else if o.hit_age < ORRERY_RECOVER_START { ORRERY_PHASE_SHOCKWAVE }
+    else if o.hit_age < ORRERY_RECOVER_END { ORRERY_PHASE_RECOVERY }
+    else { ORRERY_PHASE_IDLE }
+}
+
+/// Advances gimbal rotation and the 4-phase hit choreography by `dt` seconds.
+pub fn OrrerySim.step(mut o: OrrerySim, dt_in: f32) {
+    let dt: f32 = dt_in.clamp(0.0f32, 0.1f32)
+    o.time = o.time + dt
+
+    if o.combo_timer > 0.0f32 {
+        o.combo_timer = o.combo_timer - dt
+        if o.combo_timer <= 0.0f32 {
+            o.combo_timer = 0.0f32
+            o.charge_tier = 0u32
+        }
+    }
+
+    if o.ring_hit_timer > 0.0f32 {
+        o.ring_hit_timer = o.ring_hit_timer - dt
+        if o.ring_hit_timer <= 0.0f32 {
+            o.ring_hit_timer = 0.0f32
+            o.ring_hit_idx = 0u32
+        }
+    }
+
+    let kick_decay: f32 = exp_neg(2.8f32 * dt)
+    o.spin_kick0 = o.spin_kick0 * kick_decay
+    o.spin_kick1 = o.spin_kick1 * kick_decay
+    o.spin_kick2 = o.spin_kick2 * kick_decay
+
+    if o.hit_age < ORRERY_IDLE_AGE {
+        o.hit_age = o.hit_age + dt
+        if o.hit_age > ORRERY_IDLE_AGE { o.hit_age = ORRERY_IDLE_AGE }
+    }
+
+    let tier_f: f32 = o.charge_tier.to_f32()
+    let pulse: f32 = (TAU * ORRERY_PULSE_HZ * o.time).sin()
+    let base_light: f32 = 1.0f32 + 0.14f32 * pulse + 0.18f32 * tier_f
+    let base_lens: f32 = 1.0f32 + 0.08f32 * tier_f
+    let base_spin: f32 = 1.0f32 + 0.15f32 * tier_f
+
+    if o.hit_age < ORRERY_INHALE_END {
+        // Phase 1: Inhale (0.00..0.09 s) — 25 ms ring hitstop, core 1.0 -> 0.72, rings -0.6 m, lens x1.6.
+        let u: f32 = smoothstep(0.0f32, ORRERY_INHALE_END, o.hit_age)
+        o.core_scale = lerp(1.0f32, 0.72f32, u)
+        o.recoil_m = lerp(0.0f32, -0.60f32, u)
+        o.lens_mult = lerp(base_lens, 1.60f32, u)
+        o.spin_mult = if o.hit_age < ORRERY_HITSTOP_S { 0.0f32 } else { 0.35f32 }
+        o.flash_env = 0.0f32
+        o.light_i = lerp(base_light, 0.55f32, u)
+        o.shock_r = 0.0f32
+        o.shock_str = 0.0f32
+    } else if o.hit_age < ORRERY_RECOVER_END {
+        let tau: f32 = o.hit_age - ORRERY_INHALE_END
+        if o.det_fired == 0u32 {
+            o.det_fired = 1u32
+            o.det_pending = 1u32
+            if o.charge_tier >= ORRERY_MAX_TIER {
+                o.stagger_pending = 1u32
+            }
+        }
+
+        // 60 ms HDR flash decay (peak 24.0, tier 3 up to 30.0).
+        o.flash_env = exp_neg(tau / 0.06f32)
+        let peak_i: f32 = if o.charge_tier >= ORRERY_MAX_TIER { 29.0f32 } else { 23.0f32 + 1.5f32 * tier_f }
+        o.light_i = base_light + peak_i * o.flash_env
+
+        // Phase 3: Shockwave (0.09..2.40 s)
+        if o.hit_age < ORRERY_SHOCK_END {
+            o.shock_r = orrery_shock_radius(tau)
+            let fade: f32 = 1.0f32 - smoothstep(0.0f32, ORRERY_SHOCK_END - ORRERY_INHALE_END, tau)
+            o.shock_str = fade * (0.85f32 + 0.20f32 * tier_f)
+        } else {
+            o.shock_r = 0.0f32
+            o.shock_str = 0.0f32
+        }
+
+        if o.hit_age < ORRERY_DET_END {
+            // Phase 2: Detonation (0.09..0.28 s) — 4.5x spin, +1.4 m recoil.
+            let rise: f32 = smoothstep(0.0f32, 0.06f32, tau)
+            let settle: f32 = smoothstep(0.06f32, ORRERY_DET_END - ORRERY_INHALE_END, tau)
+            o.core_scale = lerp(lerp(0.72f32, 1.38f32, rise), 1.22f32, settle)
+            o.recoil_m = lerp(-0.60f32, 1.40f32, rise)
+            o.spin_mult = 4.5f32 + 0.60f32 * tier_f
+            o.lens_mult = lerp(1.60f32, base_lens + 0.25f32, (tau / (ORRERY_DET_END - ORRERY_INHALE_END)).clamp(0.0f32, 1.0f32))
+        } else {
+            // Phase 4: Damped spring recovery exp(-1.1*tr) * cos(5.2*tr), continuous from 0.28 s.
+            let tr: f32 = o.hit_age - ORRERY_DET_END
+            let spring: f32 = exp_neg(1.1f32 * tr) * (5.2f32 * tr).cos()
+            o.recoil_m = 1.40f32 * spring
+            o.core_scale = 1.0f32 + 0.22f32 * spring
+            let spin_peak: f32 = (4.5f32 + 0.60f32 * tier_f) - base_spin
+            o.spin_mult = base_spin + spin_peak * exp_neg(1.4f32 * tr)
+            o.lens_mult = base_lens + 0.25f32 * exp_neg(1.8f32 * tr)
+        }
+    } else {
+        // Idle breathing state.
+        o.core_scale = 1.0f32 + 0.03f32 * pulse
+        o.recoil_m = 0.0f32
+        o.shock_r = 0.0f32
+        o.shock_str = 0.0f32
+        o.flash_env = 0.0f32
+        o.light_i = base_light
+        o.lens_mult = base_lens
+        o.spin_mult = base_spin
+    }
+
+    o.theta0 = orr_wrap_tau(o.theta0 + (ORRERY_OMEGA0 * o.spin_mult + o.spin_kick0) * dt)
+    o.theta1 = orr_wrap_tau(o.theta1 + (ORRERY_OMEGA1 * o.spin_mult + o.spin_kick1) * dt)
+    o.theta2 = orr_wrap_tau(o.theta2 + (ORRERY_OMEGA2 * o.spin_mult + o.spin_kick2) * dt)
+}
+
+/// Returns 0..1 camera tremor as the expanding shockwave shell sweeps past `(px, py, pz)`.
+pub fn OrrerySim.shockwave_tremor(o: OrrerySim, px: f32, py: f32, pz: f32) -> f32 {
+    if o.shock_str <= 0.001f32 || o.shock_r <= 0.0f32 { return 0.0f32 }
+    let dx: f32 = px - ORRERY_CX
+    let dy: f32 = py - ORRERY_CY
+    let dz: f32 = pz - ORRERY_CZ
+    let d: f32 = (dx * dx + dy * dy + dz * dz).sqrt()
+    let band: f32 = 1.0f32 - smoothstep(0.0f32, 4.5f32, (d - o.shock_r).abs())
+    (band * o.shock_str).clamp(0.0f32, 1.0f32)
+}
+
+/// Consumes and returns true once when a tier-3 core detonation triggers the horde-stagger blast.
+pub fn OrrerySim.take_stagger_blast(mut o: OrrerySim) -> bool {
+    if o.stagger_pending != 0u32 {
+        o.stagger_pending = 0u32
+        true
+    } else {
+        false
+    }
+}
+
+/// Builds the tier-3 horde-stagger `ecs_core.BlastSlot` centered on the arch knoll below the Orrery.
+pub fn OrrerySim.make_stagger_blast() -> ecs_core.BlastSlot {
+    ecs_core.BlastSlot {
+        x: ORRERY_CX,
+        y: ORRERY_ARCH_KNOLL_Y,
+        z: ORRERY_CZ,
+        radius: 65.0f32,
+        impulse: 22.0f32,
+        kind_gen: ecs_core.pack_blast_kg(ecs_core.DEATH_CAUSE_ORRERY, 0u32, 45u32),
+        sparks: 8192u32,
+        src_arrow: ecs_core.HORDE_SLOT_NIL,
+    }
+}
+
+pub fn OrrerySim.to_vfx_state(o: OrrerySim) -> vfx_core.VfxOrreryState {
+    vfx_core.VfxOrreryState {
+        cx: ORRERY_CX,
+        cy: ORRERY_CY,
+        cz: ORRERY_CZ,
+        core_scale: o.core_scale,
+        theta0: o.theta0,
+        theta1: o.theta1,
+        theta2: o.theta2,
+        recoil_m: o.recoil_m,
+        hit_age: o.hit_age,
+        shock_r: o.shock_r,
+        shock_str: o.shock_str,
+        flash_env: o.flash_env,
+        light_i: o.light_i,
+        lens_mult: o.lens_mult,
+        spin_mult: o.spin_mult,
+        tier_seed: vfx_pack_orrery_tier_seed(o.charge_tier, o.ring_hit_idx, o.hit_seed),
+    }
+}
+
+@overflow(wrap)
+fn orr_emit_gap_stream(
+    mut batch: vfx_core.VfxBatch,
+    r: f32, tilt: f32, ang: f32,
+    ember_cnt: u32, spark_cnt: u32,
+    seed: u32,
+) {
+    let p: (f32, f32, f32) = orr_ring_point(r, tilt, ang)
+    let nx: f32 = p.0 - ORRERY_CX
+    let ny: f32 = p.1 - ORRERY_CY
+    let nz: f32 = p.2 - ORRERY_CZ
+    let oct: u32 = vfx_pack_oct_snorm16(nx, ny, nz)
+    if ember_cnt > 0u32 {
+        let _ok: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+            p0x: p.0, p0y: p.1, p0z: p.2, radius: 0.65f32,
+            p1x: p.0, p1y: p.1, p1z: p.2, scale: 1.0f32,
+            vx: 0.0f32, vy: 1.2f32, vz: 0.0f32, speed_scale: 1.0f32,
+            normal_oct: oct,
+            meta: vfx_pack_cmd_meta(VFX_FX_ORRERY_EMBER, VFX_MAT_ENERGY, 0u32, VFX_PRIO_AMBIENT, 0u32, 127u32),
+            count: ember_cnt,
+            seed: seed,
+        })
+    }
+    if spark_cnt > 0u32 {
+        let _ok2: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+            p0x: p.0, p0y: p.1, p0z: p.2, radius: 0.40f32,
+            p1x: p.0, p1y: p.1, p1z: p.2, scale: 1.0f32,
+            vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: 1.0f32,
+            normal_oct: oct,
+            meta: vfx_pack_cmd_meta(VFX_FX_ORRERY_SPARK, VFX_MAT_ENERGY, 0u32, VFX_PRIO_AMBIENT, 0u32, 127u32),
+            count: spark_cnt,
+            seed: hash_u32(seed ^ 0x51A7u32),
+        })
+    }
+}
+
+/// Writes `VfxOrreryState`, `ProxyLight[0..3]`, `ANOMALY_LENS` + `SHOCKWAVE` distorters,
+/// `VfxForceField` shockwave/inhale shells, fracture-gap ember streams, arcs, and eruption bursts.
+@overflow(wrap)
+pub fn OrrerySim.emit_vfx(mut o: OrrerySim, mut batch: vfx_core.VfxBatch, dt_in: f32) {
+    let dt: f32 = dt_in.clamp(0.0f32, 0.1f32)
+    let tick: u32 = batch.header.tick
+    let bq: f32 = if batch.header.budget_q > 0.0f32 { batch.header.budget_q.clamp(0.15f32, 1.5f32) } else { 1.0f32 }
+    let frame_seed: u32 = hash_u32(o.seed ^ (tick * 0x9E3779B1u32))
+
+    // 1. Authoritative Orrery uniform state.
+    batch.orrery = OrrerySim.to_vfx_state(o)
+
+    // 2. Reserved ProxyLight[0..3].
+    let is_t3: bool = o.charge_tier >= ORRERY_MAX_TIER
+    let cr: f32 = if is_t3 { lerp(3.4f32, 18.0f32, o.flash_env) } else { lerp(3.4f32, 24.0f32, o.flash_env) }
+    let cg: f32 = if is_t3 { lerp(1.9f32, 22.0f32, o.flash_env) } else { lerp(1.9f32, 20.0f32, o.flash_env) }
+    let cb: f32 = if is_t3 { lerp(1.1f32, 30.0f32, o.flash_env) } else { lerp(0.85f32, 15.0f32, o.flash_env) }
+    let li_scale: f32 = o.light_i / (1.0f32 + 5.0f32 * o.flash_env)
+
+    // Slot 0: Core (R = 200 m, r_s = 8 m).
+    let _l0: bool = vfx_batch_set_light(mut batch, VFX_LIGHT_SLOT_ORRERY_CORE, vfx_core.VfxProxyLight {
+        px: ORRERY_CX, py: ORRERY_CY, pz: ORRERY_CZ, inv_r: 1.0f32 / 200.0f32,
+        r: cr * li_scale, g: cg * li_scale, b: cb * li_scale, src_radius: 8.0f32,
+    })
+    // Slot 1: Outer ring violet-cyan accent.
+    let rp0: (f32, f32, f32) = orr_ring_point(ORRERY_R_RING + o.recoil_m, ORRERY_TILT0, o.theta0)
+    let _l1: bool = vfx_batch_set_light(mut batch, VFX_LIGHT_SLOT_ORRERY_AUX, vfx_core.VfxProxyLight {
+        px: rp0.0, py: rp0.1, pz: rp0.2, inv_r: 1.0f32 / 48.0f32,
+        r: 0.45f32 * li_scale, g: 2.2f32 * li_scale, b: 3.8f32 * li_scale, src_radius: 2.0f32,
+    })
+    // Slot 2: Mid ring amber-gold accent.
+    let rp1: (f32, f32, f32) = orr_ring_point(ORRERY_R_RING1 + o.recoil_m * 0.7f32, ORRERY_TILT1, o.theta1)
+    let _l2: bool = vfx_batch_set_light(mut batch, VFX_LIGHT_SLOT_ORRERY_AUX + 1u32, vfx_core.VfxProxyLight {
+        px: rp1.0, py: rp1.1, pz: rp1.2, inv_r: 1.0f32 / 42.0f32,
+        r: 3.6f32 * li_scale, g: 1.45f32 * li_scale, b: 0.28f32 * li_scale, src_radius: 1.6f32,
+    })
+    // Slot 3: Arch-crown / knoll bounce light.
+    let bounce: f32 = 0.65f32 + 0.35f32 * o.light_i + 1.8f32 * o.shock_str
+    let _l3: bool = vfx_batch_set_light(mut batch, VFX_LIGHT_SLOT_ORRERY_AUX + 2u32, vfx_core.VfxProxyLight {
+        px: ORRERY_CX, py: ORRERY_ARCH_CROWN_Y + 0.6f32, pz: ORRERY_CZ, inv_r: 1.0f32 / 56.0f32,
+        r: 1.15f32 * bounce, g: 0.95f32 * bounce, b: 1.65f32 * bounce, src_radius: 4.5f32,
+    })
+
+    // 3. Gravitational lensing distorter (R_E = 1.95 m, R_out = 5.2 m, ca = 0.12).
+    let _dl: bool = vfx_batch_push_distorter(mut batch, vfx_core.VfxDistorter {
+        px: ORRERY_CX, py: ORRERY_CY, pz: ORRERY_CZ,
+        radius: 5.2f32 * o.lens_mult,
+        amp: 0.18f32 * o.lens_mult,
+        param_a: 1.95f32 * o.lens_mult,
+        ca: 0.12f32,
+        param_b: 0.65f32 * o.spin_mult,
+        age: o.time,
+        soft_m: 1.2f32,
+        kind: VFX_DIST_ANOMALY_LENS,
+        seed: o.hit_seed,
+    })
+
+    // 4. Inhale implosion force or expanding shockwave distorter + force shell.
+    if o.hit_age < ORRERY_INHALE_END {
+        let _fi: bool = vfx_batch_push_force(mut batch, vfx_core.VfxForceField {
+            px: ORRERY_CX, py: ORRERY_CY, pz: ORRERY_CZ, inv_r: 1.0f32 / 18.0f32,
+            ax: 0.0f32, ay: 1.0f32, az: 0.0f32,
+            radial_mps: -42.0f32, swirl_mps: 16.0f32, axial_mps: 0.0f32,
+            kind_mask: vfx_pack_force_kind_mask(VFX_FORCE_ATTRACT, VFX_POOL_MASK_ALL),
+            param_u32: vfx_pack_half2(2.0f32, 1.5f32),
+        })
+    } else if o.shock_str > 0.005f32 && o.shock_r > 0.5f32 {
+        let tau: f32 = o.hit_age - ORRERY_INHALE_END
+        let _ds: bool = vfx_batch_push_distorter(mut batch, vfx_core.VfxDistorter {
+            px: ORRERY_CX, py: ORRERY_CY, pz: ORRERY_CZ,
+            radius: o.shock_r,
+            amp: 0.16f32 * o.shock_str,
+            param_a: 2.8f32,
+            ca: 0.09f32 * o.shock_str,
+            param_b: 1.0f32,
+            age: tau,
+            soft_m: 1.5f32,
+            kind: VFX_DIST_SHOCKWAVE,
+            seed: o.hit_seed,
+        })
+        let _fs: bool = vfx_batch_push_force(mut batch, vfx_core.VfxForceField {
+            px: ORRERY_CX, py: ORRERY_CY, pz: ORRERY_CZ, inv_r: 1.0f32 / o.shock_r,
+            ax: 0.0f32, ay: 1.0f32, az: 0.0f32,
+            radial_mps: 34.0f32 * o.shock_str,
+            swirl_mps: 4.0f32 * o.shock_str,
+            axial_mps: 6.0f32 * o.shock_str,
+            kind_mask: vfx_pack_force_kind_mask(VFX_FORCE_SHOCKWAVE_SHELL, VFX_POOL_MASK_ALL),
+            param_u32: vfx_pack_half2(3.2f32, 1.5f32),
+        })
+    }
+
+    // 5. Continuous fracture-gap ember & spark streams (6 gaps across the 3 gimbal rings).
+    let tier_mult: f32 = 1.0f32 + 0.30f32 * o.charge_tier.to_f32()
+    o.ember_carry = o.ember_carry + 18000.0f32 * bq * tier_mult * dt
+    o.spark_carry = o.spark_carry + 180.0f32 * bq * tier_mult * dt
+    let total_embers: u32 = o.ember_carry.floor().to_u32()
+    let total_sparks: u32 = o.spark_carry.floor().to_u32()
+    o.ember_carry = o.ember_carry - total_embers.to_f32()
+    o.spark_carry = o.spark_carry - total_sparks.to_f32()
+    let e_per: u32 = total_embers / 6u32
+    let s_per: u32 = total_sparks / 6u32
+    if e_per > 0u32 || s_per > 0u32 {
+        orr_emit_gap_stream(mut batch, ORRERY_R_RING + o.recoil_m, ORRERY_TILT0, o.theta0, e_per, s_per, frame_seed ^ 1u32)
+        orr_emit_gap_stream(mut batch, ORRERY_R_RING + o.recoil_m, ORRERY_TILT0, o.theta0 + PI, e_per, s_per, frame_seed ^ 2u32)
+        orr_emit_gap_stream(mut batch, ORRERY_R_RING1 + o.recoil_m * 0.7f32, ORRERY_TILT1, o.theta1, e_per, s_per, frame_seed ^ 3u32)
+        orr_emit_gap_stream(mut batch, ORRERY_R_RING1 + o.recoil_m * 0.7f32, ORRERY_TILT1, o.theta1 + PI, e_per, s_per, frame_seed ^ 4u32)
+        orr_emit_gap_stream(mut batch, ORRERY_R_RING2 + o.recoil_m * 0.4f32, ORRERY_TILT2, o.theta2, e_per, s_per, frame_seed ^ 5u32)
+        orr_emit_gap_stream(mut batch, ORRERY_R_RING2 + o.recoil_m * 0.4f32, ORRERY_TILT2, o.theta2 + PI, e_per, s_per, frame_seed ^ 6u32)
+    }
+
+    // 6. Idle crackling lightning arcs (8 arcs refreshed ~every 0.16 s).
+    o.arc_timer = o.arc_timer - dt
+    if o.arc_timer <= 0.0f32 {
+        o.arc_timer = 0.16f32
+        let up_oct: u32 = vfx_pack_oct_snorm16(0.0f32, 1.0f32, 0.0f32)
+        let _ai: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+            p0x: rp0.0, p0y: rp0.1, p0z: rp0.2, radius: ORRERY_R_RING,
+            p1x: ORRERY_CX, p1y: ORRERY_ARCH_CROWN_Y, p1z: ORRERY_CZ, scale: 1.0f32,
+            vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: 1.0f32,
+            normal_oct: up_oct,
+            meta: vfx_pack_cmd_meta(VFX_FX_ORRERY_ARC, VFX_MAT_ENERGY, VFX_CMD_SWEPT, VFX_PRIO_AMBIENT, 0u32, 127u32),
+            count: 8u32,
+            seed: hash_u32(frame_seed ^ 0xA2C0u32),
+        })
+    }
+
+    // 7. Pending glancing ring-hit burst.
+    if o.ring_hit_pending != 0u32 {
+        o.ring_hit_pending = 0u32
+        let n_oct: u32 = vfx_pack_oct_snorm16(o.ring_hit_nx, o.ring_hit_ny, o.ring_hit_nz)
+        let _rh: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+            p0x: o.ring_hit_x, p0y: o.ring_hit_y, p0z: o.ring_hit_z, radius: 0.35f32,
+            p1x: o.ring_hit_x, p1y: o.ring_hit_y, p1z: o.ring_hit_z, scale: 1.2f32,
+            vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: 1.0f32,
+            normal_oct: n_oct,
+            meta: vfx_pack_cmd_meta(VFX_FX_ORRERY_RING_HIT, VFX_MAT_GOLD, 0u32, VFX_PRIO_HERO, 0u32, 127u32),
+            count: 96u32,
+            seed: o.hit_seed ^ 0x1111u32,
+        })
+        let _ra: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+            p0x: o.ring_hit_x, p0y: o.ring_hit_y, p0z: o.ring_hit_z, radius: 1.2f32,
+            p1x: ORRERY_CX, p1y: ORRERY_CY, p1z: ORRERY_CZ, scale: 1.0f32,
+            vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: 1.0f32,
+            normal_oct: n_oct,
+            meta: vfx_pack_cmd_meta(VFX_FX_ORRERY_ARC, VFX_MAT_ENERGY, VFX_CMD_SWEPT, VFX_PRIO_HERO, 0u32, 127u32),
+            count: 2u32,
+            seed: o.hit_seed ^ 0x2222u32,
+        })
+    }
+
+    // 8. Pending full core detonation eruption (HERO priority).
+    if o.det_pending != 0u32 {
+        o.det_pending = 0u32
+        let up_oct: u32 = vfx_pack_oct_snorm16(0.0f32, 1.0f32, 0.0f32)
+        let t: u32 = o.charge_tier
+        let spd_sc: f32 = 1.0f32 + 0.15f32 * t.to_f32()
+        let _e0: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+            p0x: ORRERY_CX, p0y: ORRERY_CY, p0z: ORRERY_CZ, radius: ORRERY_R_CORE,
+            p1x: ORRERY_CX, p1y: ORRERY_CY, p1z: ORRERY_CZ, scale: spd_sc,
+            vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: spd_sc,
+            normal_oct: up_oct,
+            meta: vfx_pack_cmd_meta(VFX_FX_ORRERY_CORE_ERUPT, VFX_MAT_ENERGY, VFX_CMD_SHELL, VFX_PRIO_HERO, 0u32, 127u32),
+            count: 16384u32 + 8192u32 * t,
+            seed: o.hit_seed ^ 0xE001u32,
+        })
+        let _e1: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+            p0x: ORRERY_CX, p0y: ORRERY_CY, p0z: ORRERY_CZ, radius: ORRERY_R_CORE,
+            p1x: ORRERY_CX, p1y: ORRERY_CY, p1z: ORRERY_CZ, scale: 1.35f32,
+            vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: 1.4f32 * spd_sc,
+            normal_oct: up_oct,
+            meta: vfx_pack_cmd_meta(VFX_FX_ORRERY_SPARK, VFX_MAT_ENERGY, VFX_CMD_SHELL, VFX_PRIO_HERO, 0u32, 127u32),
+            count: 512u32 + 256u32 * t,
+            seed: o.hit_seed ^ 0xE002u32,
+        })
+        let _e2: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+            p0x: ORRERY_CX, p0y: ORRERY_CY, p0z: ORRERY_CZ, radius: ORRERY_R_CORE,
+            p1x: ORRERY_CX, p1y: ORRERY_CY, p1z: ORRERY_CZ, scale: spd_sc,
+            vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: spd_sc,
+            normal_oct: up_oct,
+            meta: vfx_pack_cmd_meta(VFX_FX_ORRERY_CORE_PLASMA, VFX_MAT_ENERGY, 0u32, VFX_PRIO_HERO, 0u32, 127u32),
+            count: 48u32 + 24u32 * t,
+            seed: o.hit_seed ^ 0xE003u32,
+        })
+        // 24 arcs snap to the stone arch crown (0, 14.0, -48).
+        let _e3: bool = vfx_batch_push_cmd(mut batch, vfx_core.VfxEmitterCmd {
+            p0x: ORRERY_CX, p0y: ORRERY_CY, p0z: ORRERY_CZ, radius: ORRERY_R_RING,
+            p1x: ORRERY_CX, p1y: ORRERY_ARCH_CROWN_Y, p1z: ORRERY_CZ, scale: 1.4f32,
+            vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: 1.0f32,
+            normal_oct: up_oct,
+            meta: vfx_pack_cmd_meta(VFX_FX_ORRERY_ARC, VFX_MAT_ENERGY, VFX_CMD_SWEPT, VFX_PRIO_HERO, 0u32, 127u32),
+            count: 24u32,
+            seed: o.hit_seed ^ 0xE004u32,
+        })
+    }
+}
+
+test "orrery hitbox, gravity-capture, 4-phase choreography, and tier-3 stagger" {
+    // Gravity capture: outside 4.5 m is zero; at 3.0 m is 38 / 3; at 0.5 m clamps denom to 1.5.
+    let a_out: (f32, f32, f32) = OrrerySim.gravity_accel(5.0f32, ORRERY_CY, ORRERY_CZ)
+    assert a_out.0 == 0.0f32 && a_out.1 == 0.0f32 && a_out.2 == 0.0f32
+    let a_mid: (f32, f32, f32) = OrrerySim.gravity_accel(3.0f32, ORRERY_CY, ORRERY_CZ)
+    assert (a_mid.0 - (-38.0f32 / 3.0f32)).abs() < 0.001f32
+    let a_in: (f32, f32, f32) = OrrerySim.gravity_accel(0.5f32, ORRERY_CY, ORRERY_CZ)
+    assert (a_in.0 - (-38.0f32 / 1.5f32)).abs() < 0.001f32
+
+    // 2-tier swept hitbox: straight through center -> CORE; offset 5.0 m -> RING; offset 7.0 m -> NONE.
+    let hc: OrreryHit = OrrerySim.trace_segment(0.0f32, ORRERY_CY, -30.0f32, 0.0f32, ORRERY_CY, -60.0f32)
+    assert hc.kind == ORRERY_HIT_CORE
+    let hr: OrreryHit = OrrerySim.trace_segment(5.0f32, ORRERY_CY, -30.0f32, 5.0f32, ORRERY_CY, -60.0f32)
+    assert hr.kind == ORRERY_HIT_RING && hr.ring_idx == 2u32
+    let hm: OrreryHit = OrrerySim.trace_segment(7.0f32, ORRERY_CY, -30.0f32, 7.0f32, ORRERY_CY, -60.0f32)
+    assert hm.kind == ORRERY_HIT_NONE
+
+    // Shockwave formula reaches ~85 m at tau = 2.02 s (spawn).
+    assert (orrery_shock_radius(2.02f32) - 85.05f32).abs() < 0.25f32
+
+    // 4-phase choreography + tier 1 -> 2 -> 3 stagger blast.
+    let o: OrrerySim = OrrerySim.init(42u32)
+    OrrerySim.apply_hit(mut o, hc)
+    assert o.charge_tier == 1u32
+    OrrerySim.step(mut o, 0.01f32)
+    assert OrrerySim.phase(o) == ORRERY_PHASE_INHALE && o.spin_mult == 0.0f32
+    OrrerySim.step(mut o, 0.07f32)
+    assert o.core_scale < 0.80f32 && o.recoil_m < -0.45f32 && o.lens_mult > 1.45f32
+    OrrerySim.step(mut o, 0.05f32) // hit_age = 0.13 s (Detonation)
+    assert OrrerySim.phase(o) == ORRERY_PHASE_DETONATION && o.det_pending == 1u32 && o.spin_mult >= 4.5f32
+    assert !OrrerySim.take_stagger_blast(mut o)
+
+    // 2nd and 3rd core hits within 8 s window -> tier 3 triggers stagger blast on detonation.
+    OrrerySim.apply_hit(mut o, hc)
+    assert o.charge_tier == 2u32
+    OrrerySim.apply_hit(mut o, hc)
+    assert o.charge_tier == 3u32
+    OrrerySim.step(mut o, 0.10f32)
+    assert OrrerySim.take_stagger_blast(mut o)
+    assert !OrrerySim.take_stagger_blast(mut o)
+
+    // After > 8 s without hits, combo resets to tier 0 and phase returns to IDLE.
+    let k: u32 = 0u32
+    while k < 85u32 {
+        OrrerySim.step(mut o, 0.10f32)
+        k += 1u32
+    }
+    assert o.charge_tier == 0u32 && OrrerySim.phase(o) == ORRERY_PHASE_IDLE
+}
+
+@budget(max_heap_allocs: 0)
+priv fn orr_test_emit_vfx() -> bool {
+    let o: OrrerySim = OrrerySim.init(99u32)
+    let hc: OrreryHit = OrrerySim.trace_segment(0.0f32, ORRERY_CY, -30.0f32, 0.0f32, ORRERY_CY, -60.0f32)
+    OrrerySim.apply_hit(mut o, hc)
+    OrrerySim.step(mut o, 0.10f32) // crosses 0.09 s -> detonation + shockwave active
+    let batch: vfx_core.VfxBatch = vfx_core.VfxBatch.zero()
+    batch.header.tick = 12u32
+    OrrerySim.emit_vfx(mut o, mut batch, FIXED_DT)
+    if batch.header.light_count < 4u32 { return false }
+    if batch.header.dist_count < 2u32 { return false } // ANOMALY_LENS + SHOCKWAVE
+    if batch.header.force_count < 1u32 { return false } // SHOCKWAVE_SHELL
+    if batch.header.cmd_count < 4u32 { return false } // eruption + sparks + plasma + 24 arcs (+ gaps)
+    if o.det_pending != 0u32 { return false }
+    // Verify inclusive cmd_prefix invariant.
+    let sum: u32 = 0u32
+    let i: u32 = 0u32
+    while i < batch.header.cmd_count {
+        sum += batch.cmds[i.to_u64()].count
+        if batch.cmd_prefix[i.to_u64()] != sum { return false }
+        i += 1u32
+    }
+    (batch.orrery.cy - ORRERY_CY).abs() < 0.001f32 && batch.lights[0u64].src_radius == 8.0f32
+}
+
+test "orrery emit_vfx populates state, lights[0..3], distorters, shockwave force, and bursts" {
+    assert orr_test_emit_vfx()
+}

@@ -1,0 +1,147 @@
+{
+  "schema": 1,
+  "defaults": {
+    "std": "metal3.2",
+    "min_os": "15.0",
+    "opt": "O3",
+    "math": "fast",
+    "preserve_invariance": true,
+    "werror": true,
+    "warnings": ["-Wall", "-Wextra"],
+    "includes": ["bow_mac/mac", "shaders", "shaders/lib"],
+    "defines": {}
+  },
+  "abi_headers": [
+    "bow_mac/mac/host_mac.h",
+    "bow_mac/mac/vfx_abi.h",
+    "bow_mac/mac/horde_abi.h"
+  ],
+  "budgets": {
+    "max_air_tus": 32,
+    "max_axes_per_pipeline": 5,
+    "max_raw_product_per_pipeline": 64,
+    "max_variants_per_pipeline": 16,
+    "max_psos_per_library": 64,
+    "max_total_psos": 192,
+    "air_cache_max_mb": 256
+  },
+  "constants": {
+    "HORDE_IS_DYING": {
+      "index": 0,
+      "type": "bool",
+      "values": [false, true],
+      "default": false,
+      "msl_name": "kHordeIsDying",
+      "description": "Horde dying/dissolve specialization (horde_render.metal)."
+    },
+    "VFX_SPLAT_1XU32": {
+      "index": 1,
+      "type": "bool",
+      "values": [false, true],
+      "default": false,
+      "msl_name": "kVfxFcSplat1xU32",
+      "description": "VFX 1x uint32 splat packing specialization (vfx_common.h)."
+    },
+    "DEBUG_VIEW": {
+      "index": 10,
+      "type": "uint",
+      "values": [0, 1, 2, 3, 4, 5, 6, 7, 8],
+      "default": 0,
+      "dev_only": true,
+      "msl_name": "kDebugView",
+      "description": "Zero-cost surface_contract.h debug view specialization (0 is DCE'd).",
+      "labels": {
+        "0": "off",
+        "1": "albedo",
+        "2": "normal",
+        "3": "roughness",
+        "4": "ao",
+        "5": "shadow",
+        "6": "lighting",
+        "7": "lod",
+        "8": "clusters"
+      }
+    }
+  },
+  "libraries": {
+    "bow": {
+      "units": [
+        { "src": "shaders/bow.metal", "frontend": "msl", "math": "fast" }
+      ],
+      "required_entries": [
+        "fullscreen_vs",
+        "sky_vs",
+        "sky_fs",
+        "terrain_vs",
+        "terrain_fs",
+        "prop_vs",
+        "prop_fs",
+        "composite_fs"
+      ]
+    },
+    "vfx": {
+      "units": [
+        { "src": "shaders/vfx_bake.metal", "math": "fast" },
+        { "src": "shaders/vfx_orrery.metal", "math": "fast" },
+        { "src": "shaders/vfx_post.metal", "math": "relaxed" },
+        { "src": "shaders/vfx_render.metal", "math": "fast" },
+        { "src": "shaders/vfx_sim.metal", "math": "relaxed" },
+        { "src": "shaders/vfx_splat.metal", "math": "relaxed" }
+      ],
+      "required_entries": [
+        "vfx_a2_spark_vs",
+        "vfx_a2_spark_fs",
+        "vfx_a3_puff_vs",
+        "vfx_a3_puff_fs",
+        "vfx_a4_mesh_vs",
+        "vfx_a4_mesh_fs"
+      ]
+    },
+    "horde": {
+      "units": [
+        { "src": "shaders/horde_sim.metal", "math": "safe" },
+        { "src": "shaders/horde_render.metal", "math": "fast" },
+        { "src": "shaders/impostor_bake.metal", "math": "safe" }
+      ],
+      "required_entries": [
+        "horde_prepare_frame",
+        "horde_step",
+        "horde_arrow_ccd",
+        "horde_cull_classify",
+        "horde_impostor_vs",
+        "horde_impostor_fs"
+      ]
+    },
+    "pbr": {
+      "optional": true,
+      "units": [
+        {
+          "src": "shaders/tex_bake_terrain.metal",
+          "math": "fast",
+          "optional": true,
+          "required_entries": ["pbr_bake_terrain", "pbr_bake_detail", "pbr_bake_brdf_lut"]
+        },
+        {
+          "src": "shaders/tex_bake_arch.metal",
+          "math": "fast",
+          "optional": true,
+          "required_entries": ["pbr_bake_arch"]
+        },
+        {
+          "src": "shaders/tex_bake_foliage.metal",
+          "math": "fast",
+          "optional": true,
+          "required_entries": ["pbr_bake_foliage", "pbr_bake_sky_ibl"]
+        },
+        {
+          "src": "shaders/post_gtao_vol.metal",
+          "math": "relaxed",
+          "optional": true,
+          "required_entries": ["gtao_main_cs", "gtao_blur_cs", "vol_sun_cs", "vol_blur_cs"]
+        }
+      ],
+      "required_entries": []
+    }
+  },
+  "pipelines": {}
+}

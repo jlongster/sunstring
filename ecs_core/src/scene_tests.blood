@@ -1,0 +1,424 @@
+/// Unit, oracle-parity, and zero-alloc budget tests for scene.blood, bvh4.blood, and flow_field.blood.
+namespace ecs_core;
+
+@overflow(wrap)
+priv fn stest_rng(mut s: u32) -> f32 {
+    s = s * 1664525u32 + 1013904223u32
+    let x: u32 = (s ^ (s >> 16u32)) * 0x45D9F3Bu32
+    let y: u32 = x ^ (x >> 16u32)
+    (y & 0x00FFFFFFu32).to_f32() / 16777215.0f32
+}
+
+priv fn stest_rand_trs(mut rng: u32) -> Trs32 {
+    let px: f32 = (stest_rng(mut rng) - 0.5f32) * 20.0f32
+    let py: f32 = (stest_rng(mut rng) - 0.5f32) * 10.0f32
+    let pz: f32 = (stest_rng(mut rng) - 0.5f32) * 20.0f32
+    let qx: f32 = stest_rng(mut rng) * 2.0f32 - 1.0f32
+    let qy: f32 = stest_rng(mut rng) * 2.0f32 - 1.0f32
+    let qz: f32 = stest_rng(mut rng) * 2.0f32 - 1.0f32
+    let qw: f32 = stest_rng(mut rng) * 2.0f32 - 1.0f32
+    let sc: f32 = 0.5f32 + stest_rng(mut rng) * 1.5f32
+    Trs32.from_pos_quat_scale(px, py, pz, qx, qy, qz, qw, sc)
+}
+
+priv fn stest_assert_0ulp_parity(h: HierarchyTable, mut oracle: Vec<Trs32>) {
+    HierarchyTable.propagate_full_into(h, mut oracle)
+    let i: u64 = 0u64
+    let n: u64 = h.cap.to_u64()
+    while i < n {
+        if h.alive[i] != 0u8 {
+            assert Trs32.bits_eq(h.world[i], oracle[i])
+        }
+        i += 1u64
+    }
+}
+
+test "E2 struct layouts and Trs32 math / to_mat4 parity" {
+    assert std.mem.size_of<Bvh4Node>() == 128u64 && std.mem.align_of<Bvh4Node>() == 4u64
+    assert std.mem.size_of<Trs32>() == 32u64 && std.mem.align_of<Trs32>() == 4u64
+    assert std.mem.size_of<HierNode>() == 16u64 && std.mem.align_of<HierNode>() == 4u64
+    assert std.mem.size_of<Attachment>() == 48u64 && std.mem.align_of<Attachment>() == 4u64
+    assert std.mem.size_of<Aabb>() == 32u64 && std.mem.align_of<Aabb>() == 4u64
+    assert std.mem.size_of<RayHit>() == 16u64 && std.mem.align_of<RayHit>() == 4u64
+    assert std.mem.size_of<SdfObstacle>() == 16u64 && std.mem.align_of<SdfObstacle>() == 4u64
+
+    let rng: u32 = 0x1234_5678u32
+    let a: Trs32 = stest_rand_trs(mut rng)
+    let b: Trs32 = stest_rand_trs(mut rng)
+    let ab: Trs32 = Trs32.compose(a, b)
+    let m: [f32; 16] = Trs32.to_mat4(ab)
+    let vx: f32 = 1.25f32; let vy: f32 = -0.75f32; let vz: f32 = 2.5f32
+    let p_trs: (f32, f32, f32) = Trs32.transform_point(ab, vx, vy, vz)
+    let mx: f32 = m[0u64] * vx + m[4u64] * vy + m[8u64] * vz + m[12u64]
+    let my: f32 = m[1u64] * vx + m[5u64] * vy + m[9u64] * vz + m[13u64]
+    let mz: f32 = m[2u64] * vx + m[6u64] * vy + m[10u64] * vz + m[14u64]
+    assert (p_trs.0 - mx).abs() < 1.0e-4f32
+    assert (p_trs.1 - my).abs() < 1.0e-4f32
+    assert (p_trs.2 - mz).abs() < 1.0e-4f32
+
+    // from_pos_yaw(0,0,0, +pi/2) rotates +Z -> +X in RH coords.
+    let ty: Trs32 = Trs32.from_pos_yaw(3.0f32, 4.0f32, 5.0f32, 1.5707963f32)
+    let pz: (f32, f32, f32) = Trs32.transform_point(ty, 0.0f32, 0.0f32, 1.0f32)
+    assert (pz.0 - 4.0f32).abs() < 1.0e-5f32
+    assert (pz.1 - 4.0f32).abs() < 1.0e-5f32
+    assert (pz.2 - 5.0f32).abs() < 1.0e-5f32
+}
+
+test "HierarchyTable flat-bypass and 0-ULP incremental vs full propagation" {
+    let cap: u32 = 64u32
+    let h: HierarchyTable = HierarchyTable.init(cap)
+    let oracle: Vec<Trs32> = Vec.filled(cap.to_u64(), Trs32.identity())
+    let rng: u32 = 0xCAFE_BABEu32
+
+    // Spawn 32 unparented T1/T2 nodes: MUST NOT enter levels!
+    let i: u32 = 0u32
+    while i < 32u32 {
+        let tier: u8 = if (i & 1u32) == 0u32 { SCENE_TIER_T1 } else { SCENE_TIER_T2 }
+        assert HierarchyTable.spawn_root(mut h, i, tier, stest_rand_trs(mut rng))
+        i += 1u32
+    }
+    assert HierarchyTable.total_hier_nodes(h) == 0u32
+    assert HierarchyTable.propagate(mut h) == 0u32
+
+    // Build a multi-branch T3 tree of depth 0..7 using slots 0..15.
+    let d: u32 = 1u32
+    while d < 8u32 {
+        assert HierarchyTable.set_parent(mut h, d, d - 1u32) == SCENE_ERR_OK
+        d += 1u32
+    }
+    assert HierarchyTable.set_parent(mut h, 8u32, 2u32) == SCENE_ERR_OK
+    assert HierarchyTable.set_parent(mut h, 9u32, 8u32) == SCENE_ERR_OK
+    assert HierarchyTable.set_parent(mut h, 10u32, 8u32) == SCENE_ERR_OK
+    assert HierarchyTable.set_parent(mut h, 11u32, 0u32) == SCENE_ERR_OK
+    assert HierarchyTable.set_parent(mut h, 12u32, 11u32) == SCENE_ERR_OK
+    assert HierarchyTable.total_hier_nodes(h) == 12u32
+
+    let u0: u32 = HierarchyTable.propagate(mut h)
+    assert u0 == 12u32
+    stest_assert_0ulp_parity(h, mut oracle)
+
+    // Second propagate with no edits updates 0 nodes.
+    assert HierarchyTable.propagate(mut h) == 0u32
+
+    // Random incremental edits, reparents, and flat-root moves over 25 rounds: exact 0-ULP parity.
+    let round: u32 = 0u32
+    while round < 25u32 {
+        let s: u32 = (stest_rng(mut rng) * 31.99f32).floor().to_u32()
+        HierarchyTable.set_local(mut h, s, stest_rand_trs(mut rng))
+        if round == 5u32 {
+            // Reparent subtree (8 -> 9, 10) from slot 2 (d=2) to slot 4 (d=4) => 8 at d=5, 9/10 at d=6.
+            assert HierarchyTable.set_parent(mut h, 8u32, 4u32) == SCENE_ERR_OK
+        }
+        if round == 12u32 {
+            // Reparent subtree (8 -> 9, 10) back to flat root 20 (d=0) => 8 at d=1, 9/10 at d=2.
+            assert HierarchyTable.set_parent(mut h, 8u32, 20u32) == SCENE_ERR_OK
+        }
+        if round == 18u32 {
+            // Detach slot 11 (with child 12).
+            assert HierarchyTable.detach(mut h, 11u32)
+        }
+        let _u: u32 = HierarchyTable.propagate(mut h)
+        stest_assert_0ulp_parity(h, mut oracle)
+        round += 1u32
+    }
+
+    // Also verify in-place propagate_full matches.
+    let _uf: u32 = HierarchyTable.propagate_full(mut h)
+    stest_assert_0ulp_parity(h, mut oracle)
+}
+
+test "HierarchyTable cycle rejection, MAX_DEPTH, despawn_cascade and despawn_orphan" {
+    let h: HierarchyTable = HierarchyTable.init(32u32)
+    let i: u32 = 0u32
+    while i < 16u32 {
+        assert HierarchyTable.spawn_root(mut h, i, SCENE_TIER_T2, Trs32.from_pos_yaw(i.to_f32(), 0.0f32, 0.0f32, 0.1f32))
+        i += 1u32
+    }
+    // Chain 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 (depths 0..7, MAX_DEPTH = 8).
+    let d: u32 = 1u32
+    while d < 8u32 {
+        assert HierarchyTable.set_parent(mut h, d, d - 1u32) == SCENE_ERR_OK
+        d += 1u32
+    }
+    // Self-cycle and deep ancestor cycle rejected without mutating state.
+    assert HierarchyTable.set_parent(mut h, 0u32, 0u32) == SCENE_ERR_CYCLE
+    assert HierarchyTable.set_parent(mut h, 0u32, 7u32) == SCENE_ERR_CYCLE
+    assert HierarchyTable.set_parent(mut h, 2u32, 6u32) == SCENE_ERR_CYCLE
+    assert h.parent[0u64] == SLOT_NIL && h.parent[2u64] == 1u32
+
+    // MAX_DEPTH rejection: adding 8 under 7 (would be depth 8 >= MAX_DEPTH).
+    assert HierarchyTable.set_parent(mut h, 8u32, 7u32) == SCENE_ERR_MAX_DEPTH
+    // Subtree-height MAX_DEPTH rejection: 8 -> 9 (height 1) under 6 (depth 6) => 9 at depth 8.
+    assert HierarchyTable.set_parent(mut h, 9u32, 8u32) == SCENE_ERR_OK
+    assert HierarchyTable.set_parent(mut h, 8u32, 6u32) == SCENE_ERR_MAX_DEPTH
+    // Under 5 (depth 5) => 8 at 6, 9 at 7: allowed!
+    assert HierarchyTable.set_parent(mut h, 8u32, 5u32) == SCENE_ERR_OK
+    let _u: u32 = HierarchyTable.propagate(mut h)
+
+    // despawn_orphan on slot 5 detaches children 6 (with 7) and 8 (with 9), preserving their world pos.
+    let w6_before: Trs32 = HierarchyTable.get_world(h, 6u32)
+    let w7_before: Trs32 = HierarchyTable.get_world(h, 7u32)
+    let orphaned: u32 = HierarchyTable.despawn_orphan(mut h, 5u32)
+    assert orphaned == 2u32
+    assert !HierarchyTable.is_alive(h, 5u32)
+    assert HierarchyTable.is_alive(h, 6u32) && h.depth[6u64] == 0u8
+    assert HierarchyTable.is_alive(h, 7u32) && h.depth[7u64] == 1u8
+    assert HierarchyTable.is_alive(h, 8u32) && h.depth[8u64] == 0u8
+    assert HierarchyTable.is_alive(h, 9u32) && h.depth[9u64] == 1u8
+    let _u2: u32 = HierarchyTable.propagate(mut h)
+    assert Trs32.bits_eq(HierarchyTable.get_world(h, 6u32), w6_before)
+    assert Trs32.bits_eq(HierarchyTable.get_world(h, 7u32), w7_before)
+
+    // despawn_cascade on slot 2 removes 2, 3, 4 and keeps 0, 1 alive.
+    let removed: Vec<u32> = Vec.with_capacity(16u64)
+    let rcnt: u32 = HierarchyTable.despawn_cascade(mut h, 2u32, mut removed)
+    assert rcnt == 3u32 && removed.len() == 3u64
+    assert !HierarchyTable.is_alive(h, 2u32) && !HierarchyTable.is_alive(h, 3u32) && !HierarchyTable.is_alive(h, 4u32)
+    assert HierarchyTable.is_alive(h, 0u32) && HierarchyTable.is_alive(h, 1u32)
+    assert HierarchyTable.total_hier_nodes(h) == 3u32 // only 1, 7, 9 remain parented
+}
+
+test "AttachmentTable 1-hop resolve, cap 16/host, Cascade/Drop/Transfer, stale gen" {
+    let at: AttachmentTable = AttachmentTable.init(8u32, 32u32)
+    let host_world: Vec<Trs32> = Vec.filled(8u64, Trs32.identity())
+    let host_gen: Vec<u32> = Vec.filled(8u64, 1u32)
+    let h0: EntityId = EntityId { index: 0u32, gen: 1u32 }
+    let h1: EntityId = EntityId { index: 1u32, gen: 1u32 }
+    let h2: EntityId = EntityId { index: 2u32, gen: 1u32 }
+
+    // Cap 16 per host.
+    let k: u32 = 0u32
+    while k < 16u32 {
+        let s: u32 = AttachmentTable.attach(mut at, h0, 0u16, Trs32.from_pos_yaw(0.0f32, 1.0f32, 0.0f32, 0.0f32), 0.5f32, SCENE_ATTACH_CASCADE, k)
+        assert s != SLOT_NIL
+        k += 1u32
+    }
+    assert AttachmentTable.attach(mut at, h0, 0u16, Trs32.identity(), 0.5f32, SCENE_ATTACH_CASCADE, 99u32) == SLOT_NIL
+
+    // Attach 3 arrows on h1 with Cascade, Drop, Transfer.
+    let loc: Trs32 = Trs32.from_pos_yaw(0.0f32, 0.0f32, 2.0f32, 0.0f32)
+    let s_cas: u32 = AttachmentTable.attach(mut at, h1, 1u16, loc, 0.6f32, SCENE_ATTACH_CASCADE, 101u32)
+    let s_drp: u32 = AttachmentTable.attach(mut at, h1, 1u16, loc, 0.6f32, SCENE_ATTACH_DROP, 102u32)
+    let s_xfr: u32 = AttachmentTable.attach(mut at, h1, 2u16, loc, 0.6f32, SCENE_ATTACH_TRANSFER, 103u32)
+    assert s_cas != SLOT_NIL && s_drp != SLOT_NIL && s_xfr != SLOT_NIL
+
+    // Move h1 to (10, 0, 0) rotated +pi/2 around Y => local (0,0,2) maps to (12, 0, 0).
+    host_world[1u64] = Trs32.from_pos_yaw(10.0f32, 0.0f32, 0.0f32, 1.5707963f32)
+    let r1: u32 = AttachmentTable.resolve(mut at, host_world, host_gen, 0.1f32)
+    assert r1 == 19u32
+    let w_drp: Trs32 = at.world[s_drp.to_u64()]
+    assert (w_drp.px - 12.0f32).abs() < 1.0e-4f32 && w_drp.pz.abs() < 1.0e-4f32
+    assert (at.items[s_drp.to_u64()].wobble_t - 0.5f32).abs() < 1.0e-5f32
+
+    // Despawn h1 transferring to h2.
+    let dropped: Vec<u32> = Vec.with_capacity(8u64)
+    let cascaded: Vec<u32> = Vec.with_capacity(8u64)
+    let handled: u32 = AttachmentTable.on_host_despawn(mut at, h1, h2, mut dropped, mut cascaded)
+    assert handled == 3u32 && dropped.len() == 1u64 && cascaded.len() == 1u64
+    assert dropped[0u64] == s_drp && cascaded[0u64] == s_cas
+    assert at.items[s_xfr.to_u64()].host.index == 2u32
+    assert at.host_count[1u64] == 0u8 && at.host_count[2u64] == 1u8
+
+    // Stale generation on h0 clears all 16 attachments during resolve.
+    host_gen[0u64] = 2u32
+    host_world[2u64] = Trs32.from_pos_yaw(-5.0f32, 3.0f32, 0.0f32, 0.0f32)
+    let r2: u32 = AttachmentTable.resolve(mut at, host_world, host_gen, 0.1f32)
+    assert r2 == 1u32 && at.active_count == 1u32
+    assert (at.world[s_xfr.to_u64()].px - -5.0f32).abs() < 1.0e-4f32
+    assert (at.world[s_xfr.to_u64()].pz - 2.0f32).abs() < 1.0e-4f32
+}
+
+test "Bvh4 ray_cast and query_sphere match brute-force oracle (200 deterministic rays)" {
+    let rng: u32 = 0xB017_2026u32
+    let boxes: Vec<Aabb> = Vec.with_capacity(180u64)
+    let i: u32 = 0u32
+    while i < 180u32 {
+        let cx: f32 = (stest_rng(mut rng) - 0.5f32) * 120.0f32
+        let cy: f32 = stest_rng(mut rng) * 20.0f32
+        let cz: f32 = (stest_rng(mut rng) - 0.5f32) * 120.0f32
+        let hx: f32 = 0.25f32 + stest_rng(mut rng) * 3.0f32
+        let hy: f32 = 0.25f32 + stest_rng(mut rng) * 3.5f32
+        let hz: f32 = 0.25f32 + stest_rng(mut rng) * 3.0f32
+        boxes.push(Aabb.new(cx - hx, cy - hy, cz - hz, cx + hx, cy + hy, cz + hz, 1000u32 + i, 1u32 << (i & 3u32)))
+        i += 1u32
+    }
+    let bvh: Bvh4 = Bvh4.build(boxes)
+    assert bvh.nodes.len() > 0u64
+
+    let hits: u32 = 0u32
+    let r: u32 = 0u32
+    while r < 200u32 {
+        let ox: f32 = (stest_rng(mut rng) - 0.5f32) * 130.0f32
+        let oy: f32 = stest_rng(mut rng) * 22.0f32
+        let oz: f32 = (stest_rng(mut rng) - 0.5f32) * 130.0f32
+        let dx: f32 = stest_rng(mut rng) * 2.0f32 - 1.0f32
+        let dy: f32 = (stest_rng(mut rng) * 2.0f32 - 1.0f32) * 0.4f32
+        let dz: f32 = stest_rng(mut rng) * 2.0f32 - 1.0f32
+        // Include axis-aligned rays (zero components) to stress NaN-safe slab test.
+        if (r & 15u32) == 0u32 { dx = 0.0f32; dy = 0.0f32; dz = 1.0f32 }
+        if (r & 15u32) == 1u32 { dx = 1.0f32; dy = 0.0f32; dz = 0.0f32 }
+        let t_max: f32 = 20.0f32 + stest_rng(mut rng) * 180.0f32
+        let got: RayHit = Bvh4.ray_cast(bvh, ox, oy, oz, dx, dy, dz, t_max)
+        let exp: RayHit = bvh4_ray_cast_brute(boxes, ox, oy, oz, dx, dy, dz, t_max)
+        assert got.hit == exp.hit
+        if got.hit == 1u32 {
+            assert got.prim_index == exp.prim_index
+            assert got.prim_id == exp.prim_id
+            assert got.t.to_bits() == exp.t.to_bits()
+            hits += 1u32
+        }
+        r += 1u32
+    }
+    assert hits > 40u32
+
+    // Sphere queries vs brute-force (20 spheres).
+    let out_b: Vec<u32> = Vec.with_capacity(180u64)
+    let out_r: Vec<u32> = Vec.with_capacity(180u64)
+    let q: u32 = 0u32
+    while q < 20u32 {
+        out_b.clear()
+        out_r.clear()
+        let cx: f32 = (stest_rng(mut rng) - 0.5f32) * 100.0f32
+        let cy: f32 = stest_rng(mut rng) * 18.0f32
+        let cz: f32 = (stest_rng(mut rng) - 0.5f32) * 100.0f32
+        let rad: f32 = 2.0f32 + stest_rng(mut rng) * 20.0f32
+        let cb: u32 = Bvh4.query_sphere(bvh, cx, cy, cz, rad, mut out_b)
+        let cr: u32 = bvh4_query_sphere_brute(boxes, cx, cy, cz, rad, mut out_r)
+        assert cb == cr
+        out_b.sort()
+        out_r.sort()
+        let k: u64 = 0u64
+        while k < out_b.len() {
+            assert out_b[k] == out_r[k]
+            k += 1u64
+        }
+        q += 1u32
+    }
+}
+
+test "FlowField routes through stone arch and around pond; terrain_sdf keeps 4.46 m span open" {
+    let ff: FlowField = FlowField.init()
+    let obs: Vec<SdfObstacle> = Vec.new()
+    // Add one soft tree trunk (r = 0.45 < 0.7) to verify soft +40 cost (not blocked).
+    obs.push(SdfObstacle { x: 25.5f32, z: 10.5f32, radius: 0.45f32, is_soft: 1u32 })
+    FlowField.bake_static_cost(mut ff, obs)
+
+    // Soft tree is traversable, not blocked.
+    let tc: (u32, u32) = FlowField.world_to_cell(25.5f32, 10.5f32)
+    let tcost: u8 = ff.cost[((tc.1 << 8u32) | tc.0).to_u64()]
+    assert tcost >= 45u8 && tcost < FF_COST_BLOCKED
+
+    // Arch pillars blocked, center span open.
+    let pl: (u32, u32) = FlowField.world_to_cell(-3.15f32, -48.0f32)
+    let pr: (u32, u32) = FlowField.world_to_cell(3.15f32, -48.0f32)
+    let pm: (u32, u32) = FlowField.world_to_cell(0.0f32, -48.0f32)
+    assert ff.cost[((pl.1 << 8u32) | pl.0).to_u64()] == FF_COST_BLOCKED
+    assert ff.cost[((pr.1 << 8u32) | pr.0).to_u64()] == FF_COST_BLOCKED
+    assert ff.cost[((pm.1 << 8u32) | pm.0).to_u64()] < FF_COST_BLOCKED
+
+    // Pond center blocked.
+    let pc: (u32, u32) = FlowField.world_to_cell(FF_POND_X, FF_POND_Z)
+    assert ff.cost[((pc.1 << 8u32) | pc.0).to_u64()] == FF_COST_BLOCKED
+
+    // Goal at spawn (0, 34).
+    let settled: u32 = FlowField.rebuild(mut ff, FF_SPAWN_X, FF_SPAWN_Z)
+    assert settled > 50000u32
+
+    // 1) Trace from behind the stone arch (0, -56) -> MUST pass through |x| < 2.23 at z = -48.
+    let ax: f32 = 0.0f32
+    let az: f32 = -56.0f32
+    let crossed_arch: bool = false
+    let step: u32 = 0u32
+    while step < 80u32 {
+        let dir: (f32, f32) = FlowField.sample_dir(ff, ax, az)
+        let prev_z: f32 = az
+        ax = ax + dir.0 * 0.45f32
+        az = az + dir.1 * 0.45f32
+        if prev_z <= -48.0f32 && az >= -48.0f32 {
+            assert ax.abs() < 2.23f32
+            crossed_arch = true
+            break
+        }
+        step += 1u32
+    }
+    assert crossed_arch
+
+    // 2) Trace from north of the pond (-11, -24) toward spawn (0, 34) -> MUST skirt around pond!
+    let px: f32 = -11.0f32
+    let pz: f32 = -24.0f32
+    let reached: bool = false
+    let s2: u32 = 0u32
+    while s2 < 320u32 {
+        let cc: (u32, u32) = FlowField.world_to_cell(px, pz)
+        assert ff.cost[((cc.1 << 8u32) | cc.0).to_u64()] < FF_COST_BLOCKED
+        assert ff_terrain_height(px, pz) > -0.20f32
+        let gdx: f32 = px - FF_SPAWN_X
+        let gdz: f32 = pz - FF_SPAWN_Z
+        if gdx * gdx + gdz * gdz < 2.5f32 * 2.5f32 {
+            reached = true
+            break
+        }
+        let dir: (f32, f32) = FlowField.sample_dir(ff, px, pz)
+        px = px + dir.0 * 0.45f32
+        pz = pz + dir.1 * 0.45f32
+        s2 += 1u32
+    }
+    assert reached
+
+    // 3) Verify 512x512 terrain_sdf baker: {h, sdf, gx, gz}.
+    let sdf: Vec<f32> = bake_terrain_sdf(obs)
+    assert sdf.len() == 512u64 * 512u64 * 4u64
+    // Arch center (0.25, -47.75): ix = 256, iz = 160 -> sdf > 1.8 m (open span!), h ~ 5.2 m.
+    let mid_i: u64 = ((160u64 * 512u64) + 256u64) * 4u64
+    assert (sdf[mid_i] - 5.2f32).abs() < 0.05f32
+    assert sdf[mid_i + 1u64] > 1.8f32
+    // Right arch pillar (~+3.25, -47.75): ix = 262, iz = 160 -> sdf < 0 (inside pillar).
+    let pil_i: u64 = ((160u64 * 512u64) + 262u64) * 4u64
+    assert sdf[pil_i + 1u64] < -0.4f32
+    let gx: f32 = sdf[pil_i + 2u64]
+    let gz: f32 = sdf[pil_i + 3u64]
+    assert ((gx * gx + gz * gz).sqrt() - 1.0f32).abs() < 1.0e-3f32
+    // Soft tree trunk (25.5, 10.5) -> ix = 307, iz = 277 (center 25.75, 10.75, d=0.353 < 0.45).
+    let tr_i: u64 = ((277u64 * 512u64) + 307u64) * 4u64
+    assert sdf[tr_i + 1u64] < 0.0f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn stest_warm_propagate_and_flow(
+    mut h: HierarchyTable,
+    mut at: AttachmentTable,
+    host_gen: [u32],
+    mut ff: FlowField,
+) -> (u32, u32, u32) {
+    HierarchyTable.set_local(mut h, 0u32, Trs32.from_pos_yaw(1.0f32, 2.0f32, 3.0f32, 0.25f32))
+    let u: u32 = HierarchyTable.propagate(mut h)
+    let r: u32 = AttachmentTable.resolve_from_hierarchy(mut at, h, host_gen, 0.008333f32)
+    let s: u32 = FlowField.rebuild(mut ff, 2.0f32, 30.0f32)
+    (u, r, s)
+}
+
+test "zero-alloc warm HierarchyTable.propagate, AttachmentTable.resolve, and FlowField.rebuild" {
+    let h: HierarchyTable = HierarchyTable.init(32u32)
+    let i: u32 = 0u32
+    while i < 8u32 {
+        assert HierarchyTable.spawn_root(mut h, i, SCENE_TIER_T2, Trs32.identity())
+        if i > 0u32 {
+            assert HierarchyTable.set_parent(mut h, i, i - 1u32) == SCENE_ERR_OK
+        }
+        i += 1u32
+    }
+    let at: AttachmentTable = AttachmentTable.init(32u32, 16u32)
+    let host_gen: Vec<u32> = Vec.filled(32u64, 1u32)
+    let _s: u32 = AttachmentTable.attach(mut at, EntityId { index: 3u32, gen: 1u32 }, 0u16, Trs32.identity(), 0.4f32, SCENE_ATTACH_CASCADE, 1u32)
+    let ff: FlowField = FlowField.init()
+    let empty_obs: Vec<SdfObstacle> = Vec.new()
+    FlowField.bake_static_cost(mut ff, empty_obs)
+
+    // Warmup outside @budget wrapper.
+    let _wu: u32 = HierarchyTable.propagate(mut h)
+    let _wr: u32 = AttachmentTable.resolve_from_hierarchy(mut at, h, host_gen, 0.008f32)
+    let _ws: u32 = FlowField.rebuild(mut ff, 0.0f32, 34.0f32)
+
+    let res: (u32, u32, u32) = stest_warm_propagate_and_flow(mut h, mut at, host_gen, mut ff)
+    assert res.0 == 7u32 && res.1 == 1u32 && res.2 > 50000u32
+}

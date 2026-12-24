@@ -1,0 +1,1849 @@
+/// Deterministic 120 Hz fixed-step first-person controller + RH Metal [0,1] mat4 math.
+namespace bow_core;
+
+pub const FIXED_DT: f32 = 1.0f32 / 120.0f32
+pub const EYE_HEIGHT: f32 = 1.72f32
+pub const PLAYER_RADIUS: f32 = 0.45f32
+pub const WALK_SPEED: f32 = 6.0f32
+pub const SPRINT_SPEED: f32 = 10.5f32
+pub const JUMP_VEL: f32 = 7.5f32
+pub const GRAVITY: f32 = 16.5f32
+pub const GOD_FLY_SPEED: f32 = 26.0f32
+pub const GOD_BOOST_SPEED: f32 = 90.0f32
+pub const GOD_ACCEL_RATE: f32 = 10.0f32
+pub const GOD_BRAKE_RATE: f32 = 8.0f32
+pub const GOD_MIN_CLEARANCE: f32 = 1.0f32
+pub const GOD_MAX_Y: f32 = 260.0f32
+pub const GOD_MAX_RADIUS: f32 = 240.0f32
+pub const COYOTE_TIME: f32 = 0.12f32
+pub const JUMP_BUFFER: f32 = 0.10f32
+pub const MOUSE_SENS: f32 = 0.0022f32
+pub const PITCH_LIMIT: f32 = 1.45f32
+pub const FOV_WALK_RAD: f32 = 68.0f32 * PI / 180.0f32
+pub const FOV_SPRINT_RAD: f32 = 75.0f32 * PI / 180.0f32
+pub const FOV_AIM_RAD: f32 = 54.0f32 * PI / 180.0f32
+pub const DRAW_TIME: f32 = 0.60f32
+pub const DRAW_MIN_FIRE: f32 = 0.10f32
+pub const DRAW_WALK_MULT: f32 = 0.65f32
+pub const RELOAD_TIME: f32 = 0.20f32
+pub const HITMARKER_TIME: f32 = 0.22f32
+pub const ARROW_SPEED_MIN: f32 = 18.0f32
+pub const ARROW_SPEED_MAX: f32 = 64.0f32
+pub const ARROW_GRAVITY: f32 = 14.5f32
+pub const ARROW_WOBBLE_TIME: f32 = 0.60f32
+pub const TARGET_CY: f32 = 1.42f32
+pub const TARGET_CZ: f32 = 0.08f32
+pub const TARGET_R: f32 = 0.74f32
+pub const TARGET_HALF_T: f32 = 0.10f32
+pub const TARGET_TILT: f32 = -0.16f32
+pub const NEAR_Z: f32 = 0.12f32
+pub const FAR_Z: f32 = 520.0f32
+pub const SHADOW_HALF: f32 = 74.0f32
+pub const SHADOW_RES: f32 = 2048.0f32
+
+// Archway pillar offsets in world space (arch centered at (0, -48), yaw = 0).
+pub const ARCH_PILLAR_HALF_X: f32 = 3.15f32
+pub const ARCH_PILLAR_R: f32 = 0.92f32
+
+pub const FNV_OFFSET: u64 = 0xcbf29ce484222325u64
+pub const FNV_PRIME: u64 = 0x100000001b3u64
+
+pub fn mat4_zero() -> [f32; 16] {
+    [
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32,
+    ]
+}
+
+pub fn mat4_identity() -> [f32; 16] {
+    [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 1.0f32,
+    ]
+}
+
+/// Column-major matrix multiply: out = a * b.
+pub fn mat4_mul(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
+    let out: [f32; 16] = mat4_zero()
+    let c: u64 = 0u64
+    while c < 4u64 {
+        let cb: u64 = c * 4u64
+        let b0: f32 = b[cb + 0u64]
+        let b1: f32 = b[cb + 1u64]
+        let b2: f32 = b[cb + 2u64]
+        let b3: f32 = b[cb + 3u64]
+        let r: u64 = 0u64
+        while r < 4u64 {
+            out[cb + r] = a[r] * b0 + a[4u64 + r] * b1 + a[8u64 + r] * b2 + a[12u64 + r] * b3
+            r += 1u64
+        }
+        c += 1u64
+    }
+    out
+}
+
+/// Right-handed look-at (column-major) returning (view, inv_view).
+pub fn look_at_rh_pair(
+    ex: f32, ey: f32, ez: f32,
+    fx_in: f32, fy_in: f32, fz_in: f32,
+    ux_in: f32, uy_in: f32, uz_in: f32,
+) -> ([f32; 16], [f32; 16]) {
+    let fl: f32 = (fx_in * fx_in + fy_in * fy_in + fz_in * fz_in).sqrt()
+    let fi: f32 = if fl > 0.000001f32 { 1.0f32 / fl } else { 1.0f32 }
+    let fx: f32 = fx_in * fi; let fy: f32 = fy_in * fi; let fz: f32 = fz_in * fi
+
+    // s = normalize(cross(f, up))
+    let sx0: f32 = fy * uz_in - fz * uy_in
+    let sy0: f32 = fz * ux_in - fx * uz_in
+    let sz0: f32 = fx * uy_in - fy * ux_in
+    let sl: f32 = (sx0 * sx0 + sy0 * sy0 + sz0 * sz0).sqrt()
+    let si: f32 = if sl > 0.000001f32 { 1.0f32 / sl } else { 1.0f32 }
+    let sx: f32 = sx0 * si; let sy: f32 = sy0 * si; let sz: f32 = sz0 * si
+
+    // u = cross(s, f)
+    let ux: f32 = sy * fz - sz * fy
+    let uy: f32 = sz * fx - sx * fz
+    let uz: f32 = sx * fy - sy * fx
+
+    let tx: f32 = -(sx * ex + sy * ey + sz * ez)
+    let ty: f32 = -(ux * ex + uy * ey + uz * ez)
+    let tz: f32 = fx * ex + fy * ey + fz * ez
+
+    let v: [f32; 16] = [
+        sx, ux, -fx, 0.0f32,
+        sy, uy, -fy, 0.0f32,
+        sz, uz, -fz, 0.0f32,
+        tx, ty,  tz, 1.0f32,
+    ]
+    let iv: [f32; 16] = [
+         sx,  sy,  sz, 0.0f32,
+         ux,  uy,  uz, 0.0f32,
+        -fx, -fy, -fz, 0.0f32,
+         ex,  ey,  ez, 1.0f32,
+    ]
+    (v, iv)
+}
+
+/// Right-handed perspective projection for Metal NDC depth [0, 1], returning (proj, inv_proj).
+pub fn perspective_rh_zo_pair(fov_y: f32, aspect: f32, n: f32, f: f32) -> ([f32; 16], [f32; 16]) {
+    let half: f32 = fov_y * 0.5f32
+    let t: f32 = half.sin() / half.cos()
+    let sy: f32 = 1.0f32 / t
+    let sx: f32 = sy / aspect
+    let nf: f32 = n - f
+    let p: [f32; 16] = [
+        sx, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, sy, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, f / nf, -1.0f32,
+        0.0f32, 0.0f32, (f * n) / nf, 0.0f32,
+    ]
+    let ip: [f32; 16] = [
+        1.0f32 / sx, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32 / sy, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, nf / (f * n),
+        0.0f32, 0.0f32, -1.0f32, 1.0f32 / n,
+    ]
+    (p, ip)
+}
+
+/// Right-handed orthographic projection for Metal NDC depth [0, 1].
+pub fn ortho_rh_zo(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> [f32; 16] {
+    [
+        2.0f32 / (r - l), 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 2.0f32 / (t - b), 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32 / (n - f), 0.0f32,
+        -(r + l) / (r - l), -(t + b) / (t - b), n / (n - f), 1.0f32,
+    ]
+}
+
+fn build_light_vp(fx: f32, fy: f32, fz: f32) -> [f32; 16] {
+    // Light travels from sun toward scene.
+    let dx: f32 = -SUN_X; let dy: f32 = -SUN_Y; let dz: f32 = -SUN_Z
+    let rot_pair: ([f32; 16], [f32; 16]) = look_at_rh_pair(
+        0.0f32, 0.0f32, 0.0f32, dx, dy, dz, 0.0f32, 1.0f32, 0.0f32,
+    )
+    let rot: [f32; 16] = rot_pair.0
+    let irot: [f32; 16] = rot_pair.1
+    // Project focus into light space and snap X/Y to shadow texel grid to prevent shimmer.
+    let lx: f32 = rot[0u64] * fx + rot[4u64] * fy + rot[8u64] * fz
+    let ly: f32 = rot[1u64] * fx + rot[5u64] * fy + rot[9u64] * fz
+    let lz: f32 = rot[2u64] * fx + rot[6u64] * fy + rot[10u64] * fz
+    let texel: f32 = (SHADOW_HALF * 2.0f32) / SHADOW_RES
+    let slx: f32 = (lx / texel + 0.5f32).floor() * texel
+    let sly: f32 = (ly / texel + 0.5f32).floor() * texel
+    let wx: f32 = irot[0u64] * slx + irot[4u64] * sly + irot[8u64] * lz
+    let wy: f32 = irot[1u64] * slx + irot[5u64] * sly + irot[9u64] * lz
+    let wz: f32 = irot[2u64] * slx + irot[6u64] * sly + irot[10u64] * lz
+    let ex: f32 = wx - dx * 135.0f32
+    let ey: f32 = wy - dy * 135.0f32
+    let ez: f32 = wz - dz * 135.0f32
+    let lv: [f32; 16] = look_at_rh_pair(ex, ey, ez, dx, dy, dz, 0.0f32, 1.0f32, 0.0f32).0
+    let lp: [f32; 16] = ortho_rh_zo(-SHADOW_HALF, SHADOW_HALF, -SHADOW_HALF, SHADOW_HALF, 1.0f32, 270.0f32)
+    mat4_mul(lp, lv)
+}
+
+pub fn zero_input() -> BowInput {
+    BowInput {
+        dt_raw: 0.0f32, look_dx: 0.0f32, look_dy: 0.0f32, reserved0: 0.0f32,
+        buttons: 0u32, width: 0u32, height: 0u32, reserved1: 0u32,
+    }
+}
+
+pub fn zero_stats() -> BowStats {
+    BowStats {
+        gpu_ms: 0.0f32, fps: 0.0f32, prop_count: 0u32, grass_count: 0u32,
+        pollen_count: 0u32, dropped_frames: 0u32, tick_done: 0u32, reserved0: 0u32,
+    }
+}
+
+pub fn zero_frame() -> BowFrame {
+    let id: [f32; 16] = mat4_identity()
+    BowFrame {
+        view_proj: id, inv_view_proj: id, light_view_proj: id, view_mat: id, proj_mat: id,
+        cam_x: 0.0f32, cam_y: 0.0f32, cam_z: 0.0f32, time: 0.0f32,
+        sun_x: SUN_X, sun_y: SUN_Y, sun_z: SUN_Z, water_y: WATER_Y,
+        player_x: 0.0f32, player_y: 0.0f32, player_z: 0.0f32, speed: 0.0f32,
+        sway_x: 0.0f32, sway_y: 0.0f32, bob_x: 0.0f32, bob_y: 0.0f32,
+        yaw: 0.0f32, pitch: 0.0f32, fov_rad: FOV_WALK_RAD, aspect: 16.0f32 / 9.0f32,
+        tick: 0u32, flags: 0u32, width: 1280u32, height: 720u32,
+        draw: 0.0f32, twang: 0.0f32, recoil: 0.0f32, reload: 0.0f32,
+        hit_timer: 0.0f32, hit_kind: 0u32, score: 0u32, last_hit: 0u32,
+        arrow_count: 0u32, event_count: 0u32, aim_blend: 0.0f32, tremor: 0.0f32,
+        arrow_kind: 0u32, horde_target: 0u32, horde_alive: 0u32, kills: 0u32,
+        combo: 1u32, combo_timer: 0.0f32, orrery_tier: 0u32, magnet_on: 0u32,
+        perfect_draw: 0.0f32, solar_charges: 2u32, vortex_cd: 0.0f32, volley_cd: 0.0f32,
+        sim_dt: 0.0f32, hitstop_t: 0.0f32, shock_r: 0.0f32, shock_str: 0.0f32,
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct ArrowSlot {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub dz: f32,
+    pub wobble: f32,
+    pub age: f32,
+    pub state: u32,
+    pub id: u32,
+    pub splashed: u32,
+}
+
+pub fn zero_arrow() -> ArrowSlot {
+    ArrowSlot {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32,
+        vx: 0.0f32, vy: 0.0f32, vz: 0.0f32,
+        dx: 0.0f32, dy: 0.0f32, dz: -1.0f32,
+        wobble: 0.0f32, age: 0.0f32,
+        state: ARROW_NONE, id: 0u32, splashed: 0u32,
+    }
+}
+
+pub fn zero_event() -> BowEvent {
+    BowEvent {
+        x: 0.0f32, y: 0.0f32, z: 0.0f32,
+        nx: 0.0f32, ny: 1.0f32, nz: 0.0f32,
+        kind: EVT_NONE, intensity: 0.0f32,
+    }
+}
+
+@repr(C) @derive(Copy)
+pub struct Sim {
+    pub seed: u32,
+    pub tick: u32,
+    pub prev_buttons: u32,
+    pub grounded: u32,
+    pub width: u32,
+    pub height: u32,
+    pub prop_count: u32,
+    pub drawing: u32,
+    pub draw_cancelled: u32,
+    pub arrow_head: u32,
+    pub next_arrow_id: u32,
+    pub event_count: u32,
+    pub score: u32,
+    pub last_hit: u32,
+    pub hit_kind: u32,
+    pub pad0: u32,
+    pub acc: f32,
+    pub time: f32,
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub coyote: f32,
+    pub jump_buf: f32,
+    pub bob_phase: f32,
+    pub bob_amp: f32,
+    pub fov_rad: f32,
+    pub sway_x: f32,
+    pub sway_y: f32,
+    pub aspect: f32,
+    pub draw_t: f32,
+    pub draw: f32,
+    pub aim_blend: f32,
+    pub twang_t: f32,
+    pub twang_amp: f32,
+    pub recoil: f32,
+    pub reload_t: f32,
+    pub hit_timer: f32,
+    pub god_mode: u32,
+    pub on_platform: u32,
+    pub platform_count: u32,
+    pub jumppad_fired: u32,
+    pub jumppad_cd: f32,
+    pub jumppad_fx: f32,
+    pub jumppad_fy: f32,
+    pub jumppad_fz: f32,
+    pub digest: u64,
+    pub props: [BowProp; 384],
+    pub arrows: [ArrowSlot; 64],
+    pub events: [BowEvent; 8],
+    pub platforms: [BowPlatform; 48],
+}
+
+pub fn Sim.init(seed: u32) -> Sim {
+    let props: [BowProp; 384] = [zero_prop(); 384]
+    let n: u32 = generate_props(seed, mut props)
+    let platforms: [BowPlatform; 48] = [zero_platform(); 48]
+    let pn: u32 = generate_platforms(mut platforms)
+    let sy: f32 = terrain_height(SPAWN_X, SPAWN_Z)
+    Sim {
+        seed: seed,
+        tick: 0u32,
+        prev_buttons: 0u32,
+        grounded: 1u32,
+        width: 1280u32,
+        height: 720u32,
+        prop_count: n,
+        drawing: 0u32,
+        draw_cancelled: 0u32,
+        arrow_head: 0u32,
+        next_arrow_id: 1u32,
+        event_count: 0u32,
+        score: 0u32,
+        last_hit: 0u32,
+        hit_kind: 0u32,
+        pad0: 0u32,
+        acc: 0.0f32,
+        time: 0.0f32,
+        px: SPAWN_X,
+        py: sy,
+        pz: SPAWN_Z,
+        vx: 0.0f32,
+        vy: 0.0f32,
+        vz: 0.0f32,
+        yaw: 0.0f32,
+        pitch: -0.06981317f32, // -4 deg gentle overlook tilt
+        coyote: COYOTE_TIME,
+        jump_buf: 0.0f32,
+        bob_phase: 0.0f32,
+        bob_amp: 0.0f32,
+        fov_rad: FOV_WALK_RAD,
+        sway_x: 0.0f32,
+        sway_y: 0.0f32,
+        aspect: 1280.0f32 / 720.0f32,
+        draw_t: 0.0f32,
+        draw: 0.0f32,
+        aim_blend: 0.0f32,
+        twang_t: 0.0f32,
+        twang_amp: 0.0f32,
+        recoil: 0.0f32,
+        reload_t: 0.0f32,
+        hit_timer: 0.0f32,
+        god_mode: 0u32,
+        on_platform: 0u32,
+        platform_count: pn,
+        jumppad_fired: 0u32,
+        jumppad_cd: 0.0f32,
+        jumppad_fx: 0.0f32,
+        jumppad_fy: 0.0f32,
+        jumppad_fz: 0.0f32,
+        digest: FNV_OFFSET,
+        props: props,
+        arrows: [zero_arrow(); 64],
+        events: [zero_event(); 8],
+        platforms: platforms,
+    }
+}
+
+fn reset_bow_state(mut s: Sim) {
+    s.drawing = 0u32
+    s.draw_cancelled = 0u32
+    s.draw_t = 0.0f32
+    s.draw = 0.0f32
+    s.aim_blend = 0.0f32
+    s.twang_t = 0.0f32
+    s.twang_amp = 0.0f32
+    s.recoil = 0.0f32
+    s.reload_t = 0.0f32
+    s.hit_timer = 0.0f32
+    s.hit_kind = 0u32
+    s.score = 0u32
+    s.last_hit = 0u32
+    s.arrow_head = 0u32
+    s.event_count = 0u32
+    let i: u32 = 0u32
+    while i < MAX_ARROWS {
+        s.arrows[i.to_u64()] = zero_arrow()
+        i += 1u32
+    }
+}
+
+pub fn Sim.set_pose(mut s: Sim, x: f32, z: f32, yaw_rad: f32, pitch_rad: f32) {
+    s.px = x
+    s.pz = z
+    s.py = terrain_height(x, z)
+    s.vx = 0.0f32
+    s.vy = 0.0f32
+    s.vz = 0.0f32
+    s.yaw = yaw_rad
+    s.pitch = pitch_rad.clamp(-PITCH_LIMIT, PITCH_LIMIT)
+    s.grounded = 1u32
+    s.god_mode = 0u32
+    s.on_platform = 0u32
+    s.jumppad_cd = 0.0f32
+    s.jumppad_fired = 0u32
+    s.coyote = COYOTE_TIME
+    s.jump_buf = 0.0f32
+    s.bob_amp = 0.0f32
+    s.sway_x = 0.0f32
+    s.sway_y = 0.0f32
+}
+
+/// Sets exact 3D pose: when `god_mode != 0`, `y` is the camera eye Y (`py = y - EYE_HEIGHT`);
+/// when `god_mode == 0`, `y` is the player's feet Y (`py = y`). Clears velocity.
+pub fn Sim.set_pose3(mut s: Sim, x: f32, y: f32, z: f32, yaw_rad: f32, pitch_rad: f32, god_mode: u32) {
+    s.px = x
+    s.pz = z
+    s.vx = 0.0f32
+    s.vy = 0.0f32
+    s.vz = 0.0f32
+    s.yaw = yaw_rad
+    s.pitch = pitch_rad.clamp(-PITCH_LIMIT, PITCH_LIMIT)
+    s.jump_buf = 0.0f32
+    s.bob_amp = 0.0f32
+    s.sway_x = 0.0f32
+    s.sway_y = 0.0f32
+    s.jumppad_cd = 0.0f32
+    s.jumppad_fired = 0u32
+    if god_mode != 0u32 {
+        s.py = y - EYE_HEIGHT
+        s.god_mode = 1u32
+        s.grounded = 0u32
+        s.on_platform = 0u32
+        s.coyote = 0.0f32
+    } else {
+        s.py = y
+        s.god_mode = 0u32
+        let fl: (f32, bool) = sim_floor_at(s, x, z, y)
+        if (y - fl.0).abs() <= 0.05f32 {
+            s.grounded = 1u32
+            s.on_platform = if fl.1 { 1u32 } else { 0u32 }
+            s.coyote = COYOTE_TIME
+        } else {
+            s.grounded = 0u32
+            s.on_platform = 0u32
+            s.coyote = 0.0f32
+        }
+    }
+}
+
+pub fn Sim.toggle_god_mode(mut s: Sim) {
+    if s.god_mode == 0u32 {
+        s.god_mode = 1u32
+        s.grounded = 0u32
+        s.on_platform = 0u32
+        s.coyote = 0.0f32
+        s.jump_buf = 0.0f32
+        s.bob_amp = 0.0f32
+    } else {
+        s.god_mode = 0u32
+        s.vy = 0.0f32
+        s.grounded = 0u32
+        s.on_platform = 0u32
+        s.coyote = 0.0f32
+        s.jump_buf = 0.0f32
+    }
+}
+
+/// Returns `(floor_y, is_platform)` for a player at `(x, z)` whose previous feet Y was `prev_py`.
+pub fn sim_floor_at(s: Sim, x: f32, z: f32, prev_py: f32) -> (f32, bool) {
+    let floor_y: f32 = terrain_height(x, z)
+    let is_plat: bool = false
+    let i: u32 = 0u32
+    while i < s.platform_count {
+        let p: BowPlatform = s.platforms[i.to_u64()]
+        if p.kind != PLAT_JUMPPAD {
+            if (x - p.cx).abs() <= p.hx + PLAYER_RADIUS && (z - p.cz).abs() <= p.hz + PLAYER_RADIUS {
+                if p.top_y <= prev_py + PLAT_STEP_UP_MAX && p.top_y > floor_y {
+                    floor_y = p.top_y
+                    is_plat = true
+                }
+            }
+        }
+        i += 1u32
+    }
+    (floor_y, is_plat)
+}
+
+fn push_out_aabb_xz(
+    mut px: f32, mut pz: f32, mut vx: f32, mut vz: f32,
+    cx: f32, cz: f32, ex: f32, ez: f32,
+) {
+    let dx: f32 = px - cx
+    let dz: f32 = pz - cz
+    let ox: f32 = ex - dx.abs()
+    let oz: f32 = ez - dz.abs()
+    if ox > 0.0f32 && oz > 0.0f32 {
+        if ox < oz {
+            if dx >= 0.0f32 {
+                px = cx + ex
+                if vx < 0.0f32 { vx = 0.0f32 }
+            } else {
+                px = cx - ex
+                if vx > 0.0f32 { vx = 0.0f32 }
+            }
+        } else {
+            if dz >= 0.0f32 {
+                pz = cz + ez
+                if vz < 0.0f32 { vz = 0.0f32 }
+            } else {
+                pz = cz - ez
+                if vz > 0.0f32 { vz = 0.0f32 }
+            }
+        }
+    }
+}
+
+fn push_out_circle(mut px: f32, mut pz: f32, mut vx: f32, mut vz: f32, cx: f32, cz: f32, r_sum: f32) {
+    let dx: f32 = px - cx
+    let dz: f32 = pz - cz
+    let d2: f32 = dx * dx + dz * dz
+    if d2 < r_sum * r_sum {
+        let d: f32 = d2.sqrt()
+        let nx: f32 = if d > 0.0001f32 { dx / d } else { 1.0f32 }
+        let nz: f32 = if d > 0.0001f32 { dz / d } else { 0.0f32 }
+        px = cx + nx * r_sum
+        pz = cz + nz * r_sum
+        let vn: f32 = vx * nx + vz * nz
+        if vn < 0.0f32 {
+            vx = vx - vn * nx
+            vz = vz - vn * nz
+        }
+    }
+}
+
+fn resolve_collisions(mut s: Sim, prev_py: f32) {
+    let px: f32 = s.px
+    let pz: f32 = s.pz
+    let vx: f32 = s.vx
+    let vz: f32 = s.vz
+
+    // Two archway pillars at (ARCH_X +/- 3.15, ARCH_Z) so the player can walk right through!
+    push_out_circle(mut px, mut pz, mut vx, mut vz, ARCH_X - ARCH_PILLAR_HALF_X, ARCH_Z, PLAYER_RADIUS + ARCH_PILLAR_R)
+    push_out_circle(mut px, mut pz, mut vx, mut vz, ARCH_X + ARCH_PILLAR_HALF_X, ARCH_Z, PLAYER_RADIUS + ARCH_PILLAR_R)
+
+    let i: u32 = 0u32
+    while i < s.prop_count {
+        let p: BowProp = s.props[i.to_u64()]
+        if p.radius > 0.0f32 {
+            push_out_circle(mut px, mut pz, mut vx, mut vz, p.x, p.z, PLAYER_RADIUS + p.radius)
+        }
+        i += 1u32
+    }
+
+    // Elevated platform horizontal AABB push-out (smooth wall slide).
+    let pi: u32 = 0u32
+    while pi < s.platform_count {
+        let pl: BowPlatform = s.platforms[pi.to_u64()]
+        if pl.kind == PLAT_TOWER || pl.kind == PLAT_STEP {
+            if prev_py + PLAT_STEP_UP_MAX < pl.top_y && prev_py + EYE_HEIGHT > pl.base_y {
+                push_out_aabb_xz(mut px, mut pz, mut vx, mut vz, pl.cx, pl.cz, pl.hx + PLAYER_RADIUS, pl.hz + PLAYER_RADIUS)
+            }
+        } else if pl.kind == PLAT_BRIDGE {
+            let slab_bot: f32 = pl.top_y - pl.deck_thick
+            let slab_top_block: f32 = pl.top_y - PLAT_STEP_UP_MAX
+            if prev_py + EYE_HEIGHT > slab_bot && prev_py < slab_top_block {
+                push_out_aabb_xz(mut px, mut pz, mut vx, mut vz, pl.cx, pl.cz, pl.hx + PLAYER_RADIUS, pl.hz + PLAYER_RADIUS)
+            }
+        }
+        pi += 1u32
+    }
+
+    // Gentle push-out from deepest pond center (y < -0.75 m) while allowing shallow wading.
+    let gh: f32 = terrain_height(px, pz)
+    if gh < -0.75f32 {
+        let dx: f32 = px - POND_X
+        let dz: f32 = pz - POND_Z
+        let d: f32 = (dx * dx + dz * dz).sqrt()
+        let nx: f32 = if d > 0.001f32 { dx / d } else { 1.0f32 }
+        let nz: f32 = if d > 0.001f32 { dz / d } else { 0.0f32 }
+        let push: f32 = (-0.75f32 - gh) * 1.6f32 + 0.04f32
+        px = px + nx * push
+        pz = pz + nz * push
+        let vn: f32 = vx * nx + vz * nz
+        if vn < 0.0f32 {
+            vx = vx - vn * nx
+            vz = vz - vn * nz
+        }
+    }
+
+    // Clamp to valley walk radius.
+    let r2: f32 = px * px + pz * pz
+    if r2 > WALK_RADIUS * WALK_RADIUS {
+        let r: f32 = r2.sqrt()
+        let nx: f32 = px / r
+        let nz: f32 = pz / r
+        px = nx * WALK_RADIUS
+        pz = nz * WALK_RADIUS
+        let vn: f32 = vx * nx + vz * nz
+        if vn > 0.0f32 {
+            vx = vx - vn * nx
+            vz = vz - vn * nz
+        }
+    }
+
+    s.px = px
+    s.pz = pz
+    s.vx = vx
+    s.vz = vz
+}
+
+// ---- Swept Arrow Ballistics & Collision ----
+
+@derive(Copy)
+struct HitInfo {
+    t: f32,
+    nx: f32,
+    ny: f32,
+    nz: f32,
+    kind: u32,
+    pts: u32,
+}
+
+fn push_event(mut s: Sim, x: f32, y: f32, z: f32, nx: f32, ny: f32, nz: f32, kind: u32, intensity: f32) {
+    if s.event_count < MAX_EVENTS {
+        s.events[s.event_count.to_u64()] = BowEvent {
+            x: x, y: y, z: z, nx: nx, ny: ny, nz: nz, kind: kind, intensity: intensity,
+        }
+        s.event_count += 1u32
+    }
+}
+
+fn seg_vs_cyl(
+    ax: f32, ay: f32, az: f32, dx: f32, dy: f32, dz: f32,
+    cx: f32, cz: f32, r: f32, y0: f32, y1: f32, kind: u32,
+    mut best: HitInfo,
+) {
+    let ox: f32 = ax - cx
+    let oz: f32 = az - cz
+    let a: f32 = dx * dx + dz * dz
+    if a > 0.00000001f32 {
+        let b: f32 = 2.0f32 * (ox * dx + oz * dz)
+        let c: f32 = ox * ox + oz * oz - r * r
+        let disc: f32 = b * b - 4.0f32 * a * c
+        if disc >= 0.0f32 {
+            let t: f32 = (-b - disc.sqrt()) / (2.0f32 * a)
+            if t >= 0.0f32 && t < best.t {
+                let hy: f32 = ay + dy * t
+                if hy >= y0 && hy <= y1 {
+                    let inv_r: f32 = 1.0f32 / r
+                    best.t = t
+                    best.nx = (ox + dx * t) * inv_r
+                    best.ny = 0.0f32
+                    best.nz = (oz + dz * t) * inv_r
+                    best.kind = kind
+                    best.pts = 0u32
+                }
+            }
+        }
+    }
+    if dy < -0.000001f32 && ay >= y1 {
+        let tc: f32 = (y1 - ay) / dy
+        if tc >= 0.0f32 && tc < best.t {
+            let hx: f32 = ox + dx * tc
+            let hz: f32 = oz + dz * tc
+            if hx * hx + hz * hz <= r * r {
+                best.t = tc
+                best.nx = 0.0f32; best.ny = 1.0f32; best.nz = 0.0f32
+                best.kind = kind; best.pts = 0u32
+            }
+        }
+    }
+}
+
+fn seg_vs_ellipsoid(
+    ax: f32, ay: f32, az: f32, dx: f32, dy: f32, dz: f32,
+    cx: f32, cy: f32, cz: f32, rx: f32, ry: f32, rz: f32, kind: u32,
+    mut best: HitInfo,
+) {
+    let ox: f32 = (ax - cx) / rx
+    let oy: f32 = (ay - cy) / ry
+    let oz: f32 = (az - cz) / rz
+    let sx: f32 = dx / rx
+    let sy: f32 = dy / ry
+    let sz: f32 = dz / rz
+    let a: f32 = sx * sx + sy * sy + sz * sz
+    if a <= 0.00000001f32 { return }
+    let b: f32 = 2.0f32 * (ox * sx + oy * sy + oz * sz)
+    let c: f32 = ox * ox + oy * oy + oz * oz - 1.0f32
+    let disc: f32 = b * b - 4.0f32 * a * c
+    if disc < 0.0f32 { return }
+    let t: f32 = (-b - disc.sqrt()) / (2.0f32 * a)
+    if t >= 0.0f32 && t < best.t {
+        let gnx: f32 = (ox + sx * t) / rx
+        let gny: f32 = (oy + sy * t) / ry
+        let gnz: f32 = (oz + sz * t) / rz
+        let gl: f32 = (gnx * gnx + gny * gny + gnz * gnz).sqrt()
+        let gi: f32 = if gl > 0.00001f32 { 1.0f32 / gl } else { 1.0f32 }
+        best.t = t
+        best.nx = gnx * gi; best.ny = gny * gi; best.nz = gnz * gi
+        best.kind = kind; best.pts = 0u32
+    }
+}
+
+fn seg_vs_aabb(
+    ax: f32, ay: f32, az: f32, dx: f32, dy: f32, dz: f32,
+    mnx: f32, mny: f32, mnz: f32, mxx: f32, mxy: f32, mxz: f32, kind: u32,
+    mut best: HitInfo,
+) {
+    let tmin: f32 = 0.0f32
+    let tmax: f32 = best.t
+    let hnx: f32 = 0.0f32; let hny: f32 = 1.0f32; let hnz: f32 = 0.0f32
+
+    if dx.abs() < 0.0000001f32 {
+        if ax < mnx || ax > mxx { return }
+    } else {
+        let inv: f32 = 1.0f32 / dx
+        let t1: f32 = (mnx - ax) * inv
+        let t2: f32 = (mxx - ax) * inv
+        let sn: f32 = -1.0f32
+        if t1 > t2 { let tmp: f32 = t1; t1 = t2; t2 = tmp; sn = 1.0f32 }
+        if t1 > tmin { tmin = t1; hnx = sn; hny = 0.0f32; hnz = 0.0f32 }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax { return }
+    }
+    if dy.abs() < 0.0000001f32 {
+        if ay < mny || ay > mxy { return }
+    } else {
+        let inv: f32 = 1.0f32 / dy
+        let t1: f32 = (mny - ay) * inv
+        let t2: f32 = (mxy - ay) * inv
+        let sn: f32 = -1.0f32
+        if t1 > t2 { let tmp: f32 = t1; t1 = t2; t2 = tmp; sn = 1.0f32 }
+        if t1 > tmin { tmin = t1; hnx = 0.0f32; hny = sn; hnz = 0.0f32 }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax { return }
+    }
+    if dz.abs() < 0.0000001f32 {
+        if az < mnz || az > mxz { return }
+    } else {
+        let inv: f32 = 1.0f32 / dz
+        let t1: f32 = (mnz - az) * inv
+        let t2: f32 = (mxz - az) * inv
+        let sn: f32 = -1.0f32
+        if t1 > t2 { let tmp: f32 = t1; t1 = t2; t2 = tmp; sn = 1.0f32 }
+        if t1 > tmin { tmin = t1; hnx = 0.0f32; hny = 0.0f32; hnz = sn }
+        if t2 < tmax { tmax = t2 }
+        if tmin > tmax { return }
+    }
+    if tmin >= 0.0f32 && tmin < best.t {
+        best.t = tmin
+        best.nx = hnx; best.ny = hny; best.nz = hnz
+        best.kind = kind; best.pts = 0u32
+    }
+}
+
+/// Returns (cx, cy, cz, nx, ny, nz) of a PROP_TARGET's painted front disc in world space.
+pub fn target_front_disc(p: BowProp) -> (f32, f32, f32, f32, f32, f32) {
+    let ct: f32 = TARGET_TILT.cos()
+    let st: f32 = TARGET_TILT.sin()
+    let cy_p: f32 = p.yaw.cos()
+    let sy_p: f32 = p.yaw.sin()
+    let lfy: f32 = (TARGET_CY - TARGET_HALF_T * st) * p.scale
+    let lfz: f32 = (TARGET_CZ + TARGET_HALF_T * ct) * p.scale
+    (p.x + lfz * sy_p, p.y + lfy, p.z + lfz * cy_p, ct * sy_p, -st, ct * cy_p)
+}
+
+fn seg_vs_target(
+    ax: f32, ay: f32, az: f32, dx: f32, dy: f32, dz: f32,
+    p: BowProp, mut best: HitInfo,
+) {
+    let ct: f32 = TARGET_TILT.cos()
+    let st: f32 = TARGET_TILT.sin()
+    let cy_p: f32 = p.yaw.cos()
+    let sy_p: f32 = p.yaw.sin()
+    let wnx: f32 = ct * sy_p
+    let wny: f32 = -st
+    let wnz: f32 = ct * cy_p
+    let wr: f32 = TARGET_R * p.scale
+    let denom: f32 = dx * wnx + dy * wny + dz * wnz
+    if denom < -0.000001f32 {
+        let lfy: f32 = (TARGET_CY - TARGET_HALF_T * st) * p.scale
+        let lfz: f32 = (TARGET_CZ + TARGET_HALF_T * ct) * p.scale
+        let wfx: f32 = p.x + lfz * sy_p
+        let wfy: f32 = p.y + lfy
+        let wfz: f32 = p.z + lfz * cy_p
+        let t: f32 = ((wfx - ax) * wnx + (wfy - ay) * wny + (wfz - az) * wnz) / denom
+        if t >= 0.0f32 && t < best.t {
+            let rx: f32 = ax + dx * t - wfx
+            let ry: f32 = ay + dy * t - wfy
+            let rz: f32 = az + dz * t - wfz
+            let d2: f32 = rx * rx + ry * ry + rz * rz
+            if d2 <= wr * wr {
+                let rn: f32 = d2.sqrt() / wr
+                let pts: u32 = if rn <= 0.22f32 { 10u32 }
+                    else if rn <= 0.48f32 { 8u32 }
+                    else if rn <= 0.74f32 { 6u32 }
+                    else { 4u32 }
+                best.t = t
+                best.nx = wnx; best.ny = wny; best.nz = wnz
+                best.kind = if pts == 10u32 { EVT_BULLSEYE } else { EVT_TARGET }
+                best.pts = pts
+            }
+        }
+    } else if denom > 0.000001f32 {
+        let lby: f32 = (TARGET_CY + TARGET_HALF_T * st) * p.scale
+        let lbz: f32 = (TARGET_CZ - TARGET_HALF_T * ct) * p.scale
+        let wbx: f32 = p.x + lbz * sy_p
+        let wby: f32 = p.y + lby
+        let wbz: f32 = p.z + lbz * cy_p
+        let t: f32 = ((wbx - ax) * wnx + (wby - ay) * wny + (wbz - az) * wnz) / denom
+        if t >= 0.0f32 && t < best.t {
+            let rx: f32 = ax + dx * t - wbx
+            let ry: f32 = ay + dy * t - wby
+            let rz: f32 = az + dz * t - wbz
+            if rx * rx + ry * ry + rz * rz <= wr * wr {
+                best.t = t
+                best.nx = -wnx; best.ny = -wny; best.nz = -wnz
+                best.kind = EVT_TARGET; best.pts = 0u32
+            }
+        }
+    }
+}
+
+fn trace_single_prop(p: BowProp, ax: f32, ay: f32, az: f32, dx: f32, dy: f32, dz: f32, mut best: HitInfo) {
+    if p.kind == PROP_TARGET {
+        seg_vs_target(ax, ay, az, dx, dy, dz, p, mut best)
+    } else if p.kind == PROP_ARCH {
+        seg_vs_cyl(ax, ay, az, dx, dy, dz, p.x - ARCH_PILLAR_HALF_X, p.z, 0.86f32, p.y - 0.4f32, p.y + 7.20f32, EVT_STONE, mut best)
+        seg_vs_cyl(ax, ay, az, dx, dy, dz, p.x + ARCH_PILLAR_HALF_X, p.z, 0.86f32, p.y - 0.4f32, p.y + 7.20f32, EVT_STONE, mut best)
+        seg_vs_aabb(ax, ay, az, dx, dy, dz, p.x - 4.55f32, p.y + 7.20f32, p.z - 0.88f32, p.x + 4.55f32, p.y + 8.38f32, p.z + 0.88f32, EVT_STONE, mut best)
+        seg_vs_aabb(ax, ay, az, dx, dy, dz, p.x - 1.40f32, p.y + 8.38f32, p.z - 0.66f32, p.x + 1.40f32, p.y + 8.80f32, p.z + 0.66f32, EVT_STONE, mut best)
+    } else if p.kind == PROP_STONE {
+        seg_vs_cyl(ax, ay, az, dx, dy, dz, p.x, p.z, 0.48f32 * p.scale, p.y - 0.4f32 * p.scale, p.y + 3.40f32 * p.scale, EVT_STONE, mut best)
+    } else if p.kind == PROP_BOULDER {
+        seg_vs_ellipsoid(ax, ay, az, dx, dy, dz, p.x, p.y + 0.52f32 * p.scale, p.z, 0.96f32 * p.scale, 0.72f32 * p.scale, 0.92f32 * p.scale, EVT_STONE, mut best)
+    } else if p.kind == PROP_PINE {
+        seg_vs_cyl(ax, ay, az, dx, dy, dz, p.x, p.z, 0.28f32 * p.scale, p.y - 0.3f32 * p.scale, p.y + 6.5f32 * p.scale, EVT_WOOD, mut best)
+    } else if p.kind == PROP_AUTUMN {
+        seg_vs_cyl(ax, ay, az, dx, dy, dz, p.x, p.z, 0.30f32 * p.scale, p.y - 0.3f32 * p.scale, p.y + 3.6f32 * p.scale, EVT_WOOD, mut best)
+    }
+}
+
+/// Swept segment vs all solid platform AABBs (`PLAT_JUMPPAD` is non-blocking for arrows).
+fn trace_platforms(s: Sim, ax: f32, ay: f32, az: f32, dx: f32, dy: f32, dz: f32, mut best: HitInfo) {
+    let bx: f32 = ax + dx
+    let bz: f32 = az + dz
+    let mnx: f32 = if ax < bx { ax } else { bx }
+    let mxx: f32 = if ax > bx { ax } else { bx }
+    let mnz: f32 = if az < bz { az } else { bz }
+    let mxz: f32 = if az > bz { az } else { bz }
+    let i: u32 = 0u32
+    while i < s.platform_count {
+        let p: BowPlatform = s.platforms[i.to_u64()]
+        if p.kind != PLAT_JUMPPAD {
+            if p.cx + p.hx >= mnx && p.cx - p.hx <= mxx && p.cz + p.hz >= mnz && p.cz - p.hz <= mxz {
+                let y0: f32 = if p.kind == PLAT_BRIDGE && p.deck_thick > 0.0f32 { p.top_y - p.deck_thick } else { p.base_y }
+                seg_vs_aabb(
+                    ax, ay, az, dx, dy, dz,
+                    p.cx - p.hx, y0, p.cz - p.hz,
+                    p.cx + p.hx, p.top_y, p.cz + p.hz,
+                    EVT_STONE, mut best,
+                )
+            }
+        }
+        i += 1u32
+    }
+}
+
+fn trace_props(s: Sim, ax: f32, ay: f32, az: f32, dx: f32, dy: f32, dz: f32) -> HitInfo {
+    let best: HitInfo = HitInfo { t: 1.000001f32, nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, kind: EVT_NONE, pts: 0u32 }
+    let bx: f32 = ax + dx
+    let bz: f32 = az + dz
+    let mnx: f32 = if ax < bx { ax } else { bx }
+    let mxx: f32 = if ax > bx { ax } else { bx }
+    let mnz: f32 = if az < bz { az } else { bz }
+    let mxz: f32 = if az > bz { az } else { bz }
+
+    let i: u32 = 0u32
+    while i < s.prop_count {
+        let p: BowProp = s.props[i.to_u64()]
+        let pad: f32 = if p.kind == PROP_ARCH { 5.0f32 } else { 1.4f32 * p.scale }
+        if p.x + pad >= mnx && p.x - pad <= mxx && p.z + pad >= mnz && p.z - pad <= mxz {
+            trace_single_prop(p, ax, ay, az, dx, dy, dz, mut best)
+        }
+        i += 1u32
+    }
+    trace_platforms(s, ax, ay, az, dx, dy, dz, mut best)
+    best
+}
+
+fn alloc_arrow_slot(mut s: Sim) -> u32 {
+    let start: u32 = s.arrow_head
+    let chosen: u32 = start
+    let k: u32 = 0u32
+    while k < MAX_ARROWS {
+        let idx: u32 = (start + k) % MAX_ARROWS
+        if s.arrows[idx.to_u64()].state != ARROW_FLYING {
+            chosen = idx
+            break
+        }
+        k += 1u32
+    }
+    s.arrow_head = (chosen + 1u32) % MAX_ARROWS
+    chosen
+}
+
+fn fire_arrow(mut s: Sim) {
+    let d: f32 = s.draw.clamp(0.0f32, 1.0f32)
+    let speed: f32 = lerp(ARROW_SPEED_MIN, ARROW_SPEED_MAX, d * d)
+
+    let bob_x: f32 = s.bob_phase.cos() * 0.024f32 * s.bob_amp
+    let bob_y: f32 = (s.bob_phase * 2.0f32).sin().abs() * 0.042f32 * s.bob_amp
+    let cp: f32 = s.pitch.cos()
+    let sp: f32 = s.pitch.sin()
+    let sy: f32 = s.yaw.sin()
+    let cy: f32 = s.yaw.cos()
+    let fx: f32 = sy * cp
+    let fy: f32 = sp
+    let fz: f32 = -cy * cp
+    let rx: f32 = cy
+    let rz: f32 = sy
+    let ux: f32 = -rz * fy
+    let uy: f32 = rz * fx - rx * fz
+    let uz: f32 = rx * fy
+
+    let ex: f32 = s.px + rx * bob_x
+    let ey: f32 = s.py + EYE_HEIGHT + bob_y
+    let ez: f32 = s.pz + rz * bob_x
+
+    // Spawn slightly right/below eye and converge onto the exact center-reticle ray.
+    let ox: f32 = ex + rx * 0.14f32 - ux * 0.07f32 + fx * 0.35f32
+    let oy: f32 = ey - uy * 0.07f32 + fy * 0.35f32
+    let oz: f32 = ez + rz * 0.14f32 - uz * 0.07f32 + fz * 0.35f32
+
+    let ray_len: f32 = 60.0f32
+    let rh: HitInfo = trace_props(s, ex, ey, ez, fx * ray_len, fy * ray_len, fz * ray_len)
+    let conv: f32 = if rh.kind != EVT_NONE { (rh.t * ray_len).clamp(3.5f32, 60.0f32) } else { 35.0f32 }
+    let tx: f32 = ex + fx * conv - ox
+    let ty: f32 = ey + fy * conv - oy
+    let tz: f32 = ez + fz * conv - oz
+    let tl: f32 = (tx * tx + ty * ty + tz * tz).sqrt()
+    let ti: f32 = if tl > 0.0001f32 { 1.0f32 / tl } else { 1.0f32 }
+    let adx: f32 = tx * ti
+    let ady: f32 = ty * ti
+    let adz: f32 = tz * ti
+
+    let slot: u32 = alloc_arrow_slot(mut s)
+    let aid: u32 = s.next_arrow_id
+    s.next_arrow_id += 1u32
+    s.arrows[slot.to_u64()] = ArrowSlot {
+        px: ox, py: oy, pz: oz,
+        vx: adx * speed, vy: ady * speed, vz: adz * speed,
+        dx: adx, dy: ady, dz: adz,
+        wobble: 0.0f32, age: 0.0f32,
+        state: ARROW_FLYING, id: aid, splashed: 0u32,
+    }
+
+    s.twang_t = 0.0001f32
+    s.twang_amp = 0.35f32 + 0.65f32 * d
+    s.recoil = 0.30f32 + 0.70f32 * d
+    s.reload_t = RELOAD_TIME
+    s.drawing = 0u32
+    s.draw_t = 0.0f32
+    s.draw = 0.0f32
+}
+
+fn step_arrows(mut s: Sim) {
+    let i: u32 = 0u32
+    while i < MAX_ARROWS {
+        let a: ArrowSlot = s.arrows[i.to_u64()]
+        if a.state == ARROW_STUCK {
+            a.age = a.age + FIXED_DT
+            if a.wobble > 0.0f32 {
+                a.wobble = (a.wobble - FIXED_DT / ARROW_WOBBLE_TIME).clamp(0.0f32, 1.0f32)
+            }
+            s.arrows[i.to_u64()] = a
+        } else if a.state == ARROW_FLYING {
+            let ax: f32 = a.px; let ay: f32 = a.py; let az: f32 = a.pz
+            let underwater: bool = ay < WATER_Y && a.splashed != 0u32
+            let grav: f32 = if underwater { ARROW_GRAVITY * 0.45f32 } else { ARROW_GRAVITY }
+            a.vy = a.vy - grav * FIXED_DT
+            if underwater {
+                let wdamp: f32 = exp_neg(4.5f32 * FIXED_DT)
+                a.vx = a.vx * wdamp; a.vy = a.vy * wdamp; a.vz = a.vz * wdamp
+            }
+            let dx: f32 = a.vx * FIXED_DT
+            let dy: f32 = a.vy * FIXED_DT
+            let dz: f32 = a.vz * FIXED_DT
+            let nx: f32 = ax + dx; let ny: f32 = ay + dy; let nz: f32 = az + dz
+
+            let best: HitInfo = trace_props(s, ax, ay, az, dx, dy, dz)
+
+            // Terrain swept check with 4-step bisection.
+            if ny <= terrain_height(nx, nz) {
+                let lo: f32 = 0.0f32
+                let hi: f32 = 1.0f32
+                let b: u32 = 0u32
+                while b < 4u32 {
+                    let mid: f32 = (lo + hi) * 0.5f32
+                    let mx: f32 = ax + dx * mid
+                    let my: f32 = ay + dy * mid
+                    let mz: f32 = az + dz * mid
+                    if my <= terrain_height(mx, mz) { hi = mid } else { lo = mid }
+                    b += 1u32
+                }
+                let tt: f32 = (lo + hi) * 0.5f32
+                if tt < best.t {
+                    let hx: f32 = ax + dx * tt
+                    let hz: f32 = az + dz * tt
+                    let e: f32 = 0.35f32
+                    let gx: f32 = terrain_height(hx + e, hz) - terrain_height(hx - e, hz)
+                    let gz: f32 = terrain_height(hx, hz + e) - terrain_height(hx, hz - e)
+                    let tnx: f32 = -gx; let tny: f32 = 2.0f32 * e; let tnz: f32 = -gz
+                    let tl: f32 = (tnx * tnx + tny * tny + tnz * tnz).sqrt()
+                    let ti: f32 = if tl > 0.0001f32 { 1.0f32 / tl } else { 1.0f32 }
+                    best.t = tt
+                    best.nx = tnx * ti; best.ny = tny * ti; best.nz = tnz * ti
+                    best.kind = EVT_DIRT; best.pts = 0u32
+                }
+            }
+
+            // Pond water surface crossing.
+            if a.splashed == 0u32 && ay > WATER_Y && ny <= WATER_Y {
+                let tw: f32 = (ay - WATER_Y) / (ay - ny)
+                if tw >= 0.0f32 && tw < best.t {
+                    let wx: f32 = ax + dx * tw
+                    let wz: f32 = az + dz * tw
+                    if terrain_height(wx, wz) < WATER_Y {
+                        let spd_w: f32 = (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz).sqrt()
+                        push_event(mut s, wx, WATER_Y, wz, 0.0f32, 1.0f32, 0.0f32, EVT_WATER, (spd_w / ARROW_SPEED_MAX).clamp(0.25f32, 1.0f32))
+                        a.splashed = 1u32
+                        a.vx = a.vx * 0.52f32; a.vy = a.vy * 0.52f32; a.vz = a.vz * 0.52f32
+                    }
+                }
+            }
+
+            let spd: f32 = (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz).sqrt()
+            if spd > 0.001f32 {
+                a.dx = a.vx / spd; a.dy = a.vy / spd; a.dz = a.vz / spd
+            }
+
+            if best.kind != EVT_NONE && best.t <= 1.0f32 {
+                let hx: f32 = ax + dx * best.t
+                let hy: f32 = ay + dy * best.t
+                let hz: f32 = az + dz * best.t
+                a.px = hx; a.py = hy; a.pz = hz
+                a.vx = 0.0f32; a.vy = 0.0f32; a.vz = 0.0f32
+                a.state = ARROW_STUCK
+                a.wobble = 1.0f32
+                a.age = 0.0f32
+                let inten: f32 = (spd / ARROW_SPEED_MAX).clamp(0.3f32, 1.0f32)
+                push_event(mut s, hx, hy, hz, best.nx, best.ny, best.nz, best.kind, inten)
+                if best.pts > 0u32 {
+                    s.score += best.pts
+                    s.last_hit = best.pts
+                    s.hit_timer = HITMARKER_TIME
+                    s.hit_kind = if best.pts == 10u32 { 2u32 } else { 1u32 }
+                }
+            } else {
+                a.px = nx; a.py = ny; a.pz = nz
+                a.age = a.age + FIXED_DT
+                if a.age > 12.0f32 || nx * nx + nz * nz > 260.0f32 * 260.0f32 || ny < -30.0f32 {
+                    a.state = ARROW_NONE
+                }
+            }
+            s.arrows[i.to_u64()] = a
+        }
+        i += 1u32
+    }
+}
+
+@overflow(wrap)
+fn fnv_u32(h_in: u64, v: u32) -> u64 {
+    let h0: u64 = (h_in ^ (v & 0xFFu32).to_u64()) * FNV_PRIME
+    let h1: u64 = (h0 ^ ((v >> 8u32) & 0xFFu32).to_u64()) * FNV_PRIME
+    let h2: u64 = (h1 ^ ((v >> 16u32) & 0xFFu32).to_u64()) * FNV_PRIME
+    (h2 ^ ((v >> 24u32) & 0xFFu32).to_u64()) * FNV_PRIME
+}
+
+@overflow(wrap)
+fn fnv_state(h: u64, f: BowFrame) -> u64 {
+    let x: u64 = h
+    x = fnv_u32(x, f.player_x.to_bits())
+    x = fnv_u32(x, f.player_y.to_bits())
+    x = fnv_u32(x, f.player_z.to_bits())
+    x = fnv_u32(x, f.cam_x.to_bits())
+    x = fnv_u32(x, f.cam_y.to_bits())
+    x = fnv_u32(x, f.cam_z.to_bits())
+    x = fnv_u32(x, f.yaw.to_bits())
+    x = fnv_u32(x, f.pitch.to_bits())
+    x = fnv_u32(x, f.fov_rad.to_bits())
+    x = fnv_u32(x, f.speed.to_bits())
+    x = fnv_u32(x, f.tick)
+    x = fnv_u32(x, f.flags)
+    x
+}
+
+/// Shared 120 Hz fixed-step player locomotion, platform physics, jump-pads, and God Mode free-fly.
+pub fn Sim.step_player_move(
+    mut s: Sim,
+    buttons: u32,
+    in_fwd: f32,
+    in_right: f32,
+    raw_sprint: bool,
+    want_sprint: bool,
+) {
+    if s.jumppad_cd > 0.0f32 {
+        s.jumppad_cd = (s.jumppad_cd - FIXED_DT).clamp(0.0f32, PLAT_JUMPPAD_CD)
+    }
+
+    let sy: f32 = s.yaw.sin()
+    let cy: f32 = s.yaw.cos()
+
+    if s.god_mode != 0u32 {
+        s.grounded = 0u32
+        s.on_platform = 0u32
+        s.coyote = 0.0f32
+        s.jump_buf = 0.0f32
+        s.bob_amp = 0.0f32
+
+        let cp: f32 = s.pitch.cos()
+        let sp: f32 = s.pitch.sin()
+        let fx: f32 = sy * cp
+        let fy: f32 = sp
+        let fz: f32 = -cy * cp
+        let rx: f32 = cy
+        let rz: f32 = sy
+        let in_up: f32 = (if (buttons & (BTN_JUMP | BTN_FLY_UP)) != 0u32 { 1.0f32 } else { 0.0f32 })
+            - (if (buttons & BTN_FLY_DOWN) != 0u32 { 1.0f32 } else { 0.0f32 })
+
+        let wx: f32 = fx * in_fwd + rx * in_right
+        let wy: f32 = fy * in_fwd + in_up
+        let wz: f32 = fz * in_fwd + rz * in_right
+        let wl: f32 = (wx * wx + wy * wy + wz * wz).sqrt()
+        let nx: f32 = if wl > 0.001f32 { wx / wl } else { 0.0f32 }
+        let ny: f32 = if wl > 0.001f32 { wy / wl } else { 0.0f32 }
+        let nz: f32 = if wl > 0.001f32 { wz / wl } else { 0.0f32 }
+
+        let boost: bool = (buttons & BTN_SPRINT) != 0u32
+        let target_spd: f32 = if boost { GOD_BOOST_SPEED } else { GOD_FLY_SPEED }
+        let rate: f32 = if wl > 0.001f32 { GOD_ACCEL_RATE } else { GOD_BRAKE_RATE }
+        let alpha: f32 = 1.0f32 - exp_neg(rate * FIXED_DT)
+        s.vx = s.vx + (nx * target_spd - s.vx) * alpha
+        s.vy = s.vy + (ny * target_spd - s.vy) * alpha
+        s.vz = s.vz + (nz * target_spd - s.vz) * alpha
+
+        s.px = s.px + s.vx * FIXED_DT
+        s.py = s.py + s.vy * FIXED_DT
+        s.pz = s.pz + s.vz * FIXED_DT
+
+        let r2: f32 = s.px * s.px + s.pz * s.pz
+        if r2 > GOD_MAX_RADIUS * GOD_MAX_RADIUS {
+            let r: f32 = r2.sqrt()
+            let rnx: f32 = s.px / r
+            let rnz: f32 = s.pz / r
+            s.px = rnx * GOD_MAX_RADIUS
+            s.pz = rnz * GOD_MAX_RADIUS
+            let vn: f32 = s.vx * rnx + s.vz * rnz
+            if vn > 0.0f32 {
+                s.vx = s.vx - vn * rnx
+                s.vz = s.vz - vn * rnz
+            }
+        }
+        let min_y: f32 = terrain_height(s.px, s.pz) + GOD_MIN_CLEARANCE
+        if s.py < min_y {
+            s.py = min_y
+            if s.vy < 0.0f32 { s.vy = 0.0f32 }
+        } else if s.py > GOD_MAX_Y {
+            s.py = GOD_MAX_Y
+            if s.vy > 0.0f32 { s.vy = 0.0f32 }
+        }
+
+        let spd3: f32 = (s.vx * s.vx + s.vy * s.vy + s.vz * s.vz).sqrt()
+        let target_fov: f32 = if s.draw > 0.001f32 {
+            lerp(FOV_WALK_RAD, FOV_AIM_RAD, s.draw)
+        } else if boost && spd3 > 10.0f32 {
+            FOV_SPRINT_RAD
+        } else {
+            FOV_WALK_RAD
+        }
+        let fov_rate: f32 = if s.drawing != 0u32 { 12.0f32 } else { 9.0f32 }
+        let fa: f32 = 1.0f32 - exp_neg(fov_rate * FIXED_DT)
+        s.fov_rad = s.fov_rad + (target_fov - s.fov_rad) * fa
+        return
+    }
+
+    // Horizontal forward = (sin(yaw), -cos(yaw)), right = (cos(yaw), sin(yaw)).
+    let wx: f32 = sy * in_fwd + cy * in_right
+    let wz: f32 = -cy * in_fwd + sy * in_right
+    let wl: f32 = (wx * wx + wz * wz).sqrt()
+    let nx: f32 = if wl > 0.001f32 { wx / wl } else { 0.0f32 }
+    let nz: f32 = if wl > 0.001f32 { wz / wl } else { 0.0f32 }
+
+    let is_drawing_now: bool = s.drawing != 0u32 || s.draw > 0.05f32
+    let sub_sprint: bool = raw_sprint && !is_drawing_now
+    let target_spd: f32 = if sub_sprint { SPRINT_SPEED }
+        else if is_drawing_now { WALK_SPEED * lerp(1.0f32, DRAW_WALK_MULT, s.draw.clamp(0.35f32, 1.0f32)) }
+        else { WALK_SPEED }
+    let tvx: f32 = nx * target_spd
+    let tvz: f32 = nz * target_spd
+    let rate: f32 = if s.grounded != 0u32 {
+        if wl > 0.001f32 { 14.0f32 } else { 16.0f32 }
+    } else {
+        if wl > 0.001f32 { 3.2f32 } else { 0.8f32 }
+    }
+    let alpha: f32 = 1.0f32 - exp_neg(rate * FIXED_DT)
+    s.vx = s.vx + (tvx - s.vx) * alpha
+    s.vz = s.vz + (tvz - s.vz) * alpha
+
+    if s.grounded != 0u32 {
+        s.coyote = COYOTE_TIME
+    } else {
+        s.coyote = (s.coyote - FIXED_DT).clamp(0.0f32, COYOTE_TIME)
+    }
+    if s.jump_buf > 0.0f32 {
+        s.jump_buf = (s.jump_buf - FIXED_DT).clamp(0.0f32, JUMP_BUFFER)
+    }
+    if s.jump_buf > 0.0f32 && s.coyote > 0.0f32 {
+        s.vy = JUMP_VEL
+        s.grounded = 0u32
+        s.on_platform = 0u32
+        s.coyote = 0.0f32
+        s.jump_buf = 0.0f32
+    }
+
+    let prev_py: f32 = s.py
+    s.vy = s.vy - GRAVITY * FIXED_DT
+    s.px = s.px + s.vx * FIXED_DT
+    s.pz = s.pz + s.vz * FIXED_DT
+    s.py = s.py + s.vy * FIXED_DT
+
+    resolve_collisions(mut s, prev_py)
+
+    let fl: (f32, bool) = sim_floor_at(s, s.px, s.pz, prev_py)
+    let gh: f32 = fl.0
+    // Stick smoothly to gentle downward slopes while grounded.
+    let snap_down: bool = s.grounded != 0u32 && s.vy <= 0.0f32 && (s.py - gh) < 0.22f32
+    if s.py <= gh || snap_down {
+        s.py = gh
+        if s.vy < 0.0f32 { s.vy = 0.0f32 }
+        s.grounded = 1u32
+        s.on_platform = if fl.1 { 1u32 } else { 0u32 }
+    } else {
+        s.grounded = 0u32
+        s.on_platform = 0u32
+    }
+
+    // Updraft jump-pad trigger.
+    if s.jumppad_cd <= 0.0f32 {
+        let pad_r: f32 = PLAYER_RADIUS * 0.5f32
+        let ji: u32 = 0u32
+        while ji < s.platform_count {
+            let jp: BowPlatform = s.platforms[ji.to_u64()]
+            if jp.kind == PLAT_JUMPPAD {
+                if (s.px - jp.cx).abs() <= jp.hx + pad_r
+                    && (s.pz - jp.cz).abs() <= jp.hz + pad_r
+                    && (s.py - jp.top_y).abs() < 1.2f32 {
+                    s.vy = jp.launch_vy
+                    s.vx = s.vx + jp.nudge_x
+                    s.vz = s.vz + jp.nudge_z
+                    s.grounded = 0u32
+                    s.on_platform = 0u32
+                    s.coyote = 0.0f32
+                    s.jump_buf = 0.0f32
+                    s.jumppad_cd = PLAT_JUMPPAD_CD
+                    s.jumppad_fired = 1u32
+                    s.jumppad_fx = jp.cx
+                    s.jumppad_fy = jp.top_y
+                    s.jumppad_fz = jp.cz
+                    break
+                }
+            }
+            ji += 1u32
+        }
+    }
+
+    let hspd: f32 = (s.vx * s.vx + s.vz * s.vz).sqrt()
+    let moving_ground: bool = s.grounded != 0u32 && hspd > 0.25f32
+    let target_bob: f32 = if moving_ground { (hspd / SPRINT_SPEED).clamp(0.0f32, 1.0f32) } else { 0.0f32 }
+    let ba: f32 = 1.0f32 - exp_neg(10.0f32 * FIXED_DT)
+    s.bob_amp = s.bob_amp + (target_bob - s.bob_amp) * ba
+    if moving_ground {
+        let freq: f32 = if want_sprint { 12.2f32 } else { 8.6f32 }
+        s.bob_phase = s.bob_phase + FIXED_DT * freq
+        if s.bob_phase > TAU * 16.0f32 { s.bob_phase = s.bob_phase - TAU * 16.0f32 }
+    }
+
+    let target_fov: f32 = if s.draw > 0.001f32 {
+        lerp(FOV_WALK_RAD, FOV_AIM_RAD, s.draw)
+    } else if sub_sprint && hspd > 3.5f32 {
+        FOV_SPRINT_RAD
+    } else {
+        FOV_WALK_RAD
+    }
+    let fov_rate: f32 = if s.drawing != 0u32 { 12.0f32 } else { 9.0f32 }
+    let fa: f32 = 1.0f32 - exp_neg(fov_rate * FIXED_DT)
+    s.fov_rad = s.fov_rad + (target_fov - s.fov_rad) * fa
+}
+
+pub fn Sim.step(mut s: Sim, input: BowInput, stats_in: BowStats, mut frame: BowFrame) -> u32 {
+    let _fps: f32 = stats_in.fps
+    let dt: f32 = input.dt_raw.clamp(0.0f32, 0.1f32)
+    if input.width > 0u32 { s.width = input.width }
+    if input.height > 0u32 { s.height = input.height }
+    let hh: u32 = if s.height == 0u32 { 1u32 } else { s.height }
+    s.aspect = s.width.to_f32() / hh.to_f32()
+
+    let buttons: u32 = input.buttons
+    let pressed: u32 = buttons & (~s.prev_buttons)
+    s.prev_buttons = buttons
+
+    s.event_count = 0u32
+    s.jumppad_fired = 0u32
+    let did_reset: bool = (pressed & BTN_RESET) != 0u32
+    if did_reset {
+        Sim.set_pose(mut s, SPAWN_X, SPAWN_Z, 0.0f32, -0.06981317f32)
+        reset_bow_state(mut s)
+    } else if (pressed & BTN_GOD_MODE) != 0u32 {
+        Sim.toggle_god_mode(mut s)
+    }
+    let want_quit: bool = (buttons & BTN_QUIT) != 0u32
+
+    // Immediate responsive mouse look (yaw=0 faces -Z; +dx turns right; +dy looks down).
+    let dyaw: f32 = input.look_dx * MOUSE_SENS
+    let dpitch: f32 = -input.look_dy * MOUSE_SENS
+    s.yaw = s.yaw + dyaw
+    if s.yaw > PI { s.yaw = s.yaw - TAU }
+    if s.yaw < -PI { s.yaw = s.yaw + TAU }
+    s.pitch = (s.pitch + dpitch).clamp(-PITCH_LIMIT, PITCH_LIMIT)
+
+    // Viewmodel look-lag sway (smoothly damped back to 0).
+    let sway_damp: f32 = exp_neg(dt * 10.5f32)
+    s.sway_x = (s.sway_x * sway_damp - dyaw * 0.42f32).clamp(-0.065f32, 0.065f32)
+    s.sway_y = (s.sway_y * sway_damp - dpitch * 0.35f32).clamp(-0.055f32, 0.055f32)
+
+    if (pressed & BTN_JUMP) != 0u32 {
+        s.jump_buf = JUMP_BUFFER
+    }
+
+    let in_fwd: f32 = (if (buttons & BTN_FWD) != 0u32 { 1.0f32 } else { 0.0f32 })
+        - (if (buttons & BTN_BACK) != 0u32 { 1.0f32 } else { 0.0f32 })
+    let in_right: f32 = (if (buttons & BTN_RIGHT) != 0u32 { 1.0f32 } else { 0.0f32 })
+        - (if (buttons & BTN_LEFT) != 0u32 { 1.0f32 } else { 0.0f32 })
+    let hold_draw: bool = (buttons & BTN_DRAW) != 0u32
+    let press_cancel: bool = (pressed & BTN_CANCEL) != 0u32
+    if press_cancel && s.drawing != 0u32 {
+        s.drawing = 0u32
+        s.draw_cancelled = 1u32
+    }
+    if !hold_draw {
+        s.draw_cancelled = 0u32
+        if s.drawing != 0u32 {
+            if s.draw >= DRAW_MIN_FIRE {
+                fire_arrow(mut s)
+            } else {
+                s.drawing = 0u32
+            }
+        }
+    }
+    let raw_sprint: bool = (buttons & BTN_SPRINT) != 0u32 && in_fwd > 0.0f32
+    let want_sprint: bool = raw_sprint && s.drawing == 0u32 && s.draw <= 0.05f32 && !(hold_draw && s.draw_cancelled == 0u32 && s.reload_t <= 0.0f32)
+
+    s.acc = s.acc + dt
+    let substeps: u32 = 0u32
+    while substeps < 6u32 && s.acc + 0.0000001f32 >= FIXED_DT {
+        s.acc = s.acc - FIXED_DT
+        if s.acc < 0.0f32 { s.acc = 0.0f32 }
+
+        // Bow draw / reload / twang / recoil / hitmarker timers.
+        if s.reload_t > 0.0f32 {
+            s.reload_t = (s.reload_t - FIXED_DT).clamp(0.0f32, RELOAD_TIME)
+        }
+        if s.hit_timer > 0.0f32 {
+            s.hit_timer = (s.hit_timer - FIXED_DT).clamp(0.0f32, HITMARKER_TIME)
+        }
+        if s.twang_t > 0.0f32 {
+            s.twang_t = s.twang_t + FIXED_DT
+            if s.twang_t > 0.45f32 { s.twang_t = 0.0f32 }
+        }
+        s.recoil = s.recoil * exp_neg(16.0f32 * FIXED_DT)
+        if s.recoil < 0.0005f32 { s.recoil = 0.0f32 }
+
+        if hold_draw && s.draw_cancelled == 0u32 && s.reload_t <= 0.0f32 {
+            s.drawing = 1u32
+            s.draw_t = (s.draw_t + FIXED_DT / DRAW_TIME).clamp(0.0f32, 1.0f32)
+            let inv: f32 = 1.0f32 - s.draw_t
+            s.draw = 1.0f32 - inv * inv
+        } else {
+            s.drawing = 0u32
+            if s.draw_t > 0.0f32 {
+                s.draw_t = (s.draw_t - FIXED_DT * 5.0f32).clamp(0.0f32, 1.0f32)
+                let inv: f32 = 1.0f32 - s.draw_t
+                s.draw = 1.0f32 - inv * inv
+            } else {
+                s.draw = 0.0f32
+            }
+        }
+        let aim_rate: f32 = if s.drawing != 0u32 { 16.0f32 } else { 10.0f32 }
+        let aa: f32 = 1.0f32 - exp_neg(aim_rate * FIXED_DT)
+        s.aim_blend = s.aim_blend + (s.draw - s.aim_blend) * aa
+
+        Sim.step_player_move(mut s, buttons, in_fwd, in_right, raw_sprint, want_sprint)
+
+        step_arrows(mut s)
+
+        s.time = s.time + FIXED_DT
+        s.tick += 1u32
+        substeps += 1u32
+    }
+    if substeps == 6u32 && s.acc >= FIXED_DT { s.acc = 0.0f32 }
+
+    let hspd: f32 = if s.god_mode != 0u32 {
+        (s.vx * s.vx + s.vy * s.vy + s.vz * s.vz).sqrt()
+    } else {
+        (s.vx * s.vx + s.vz * s.vz).sqrt()
+    }
+    let bob_x: f32 = s.bob_phase.cos() * 0.024f32 * s.bob_amp
+    let bob_y: f32 = (s.bob_phase * 2.0f32).sin().abs() * 0.042f32 * s.bob_amp
+
+    let cp: f32 = s.pitch.cos()
+    let sp: f32 = s.pitch.sin()
+    let sy: f32 = s.yaw.sin()
+    let cy: f32 = s.yaw.cos()
+    let fx: f32 = sy * cp
+    let fy: f32 = sp
+    let fz: f32 = -cy * cp
+    let rx: f32 = cy
+    let rz: f32 = sy
+
+    let cam_x: f32 = s.px + rx * bob_x
+    let cam_y: f32 = s.py + EYE_HEIGHT + bob_y
+    let cam_z: f32 = s.pz + rz * bob_x
+
+    let vp_pair: ([f32; 16], [f32; 16]) = look_at_rh_pair(cam_x, cam_y, cam_z, fx, fy, fz, 0.0f32, 1.0f32, 0.0f32)
+    let view: [f32; 16] = vp_pair.0
+    let inv_view: [f32; 16] = vp_pair.1
+    let pr_pair: ([f32; 16], [f32; 16]) = perspective_rh_zo_pair(s.fov_rad, s.aspect, NEAR_Z, FAR_Z)
+    let proj: [f32; 16] = pr_pair.0
+    let inv_proj: [f32; 16] = pr_pair.1
+    let view_proj: [f32; 16] = mat4_mul(proj, view)
+    let inv_view_proj: [f32; 16] = mat4_mul(inv_view, inv_proj)
+
+    // Center shadow frustum slightly ahead of the player.
+    let focus_x: f32 = s.px + sy * 26.0f32
+    let focus_z: f32 = s.pz - cy * 26.0f32
+    let focus_y: f32 = if s.god_mode != 0u32 { terrain_height(focus_x, focus_z) } else { s.py }
+    let light_vp: [f32; 16] = build_light_vp(focus_x, focus_y, focus_z)
+
+    let flags: u32 = 0u32
+    if s.grounded != 0u32 { flags = flags | FLAG_GROUNDED }
+    let is_sprint_flag: bool = if s.god_mode != 0u32 { (buttons & BTN_SPRINT) != 0u32 && hspd > 10.0f32 } else { want_sprint && hspd > 3.5f32 }
+    if is_sprint_flag { flags = flags | FLAG_SPRINTING }
+    if did_reset { flags = flags | FLAG_RESET }
+    if want_quit { flags = flags | FLAG_QUIT }
+    if s.drawing != 0u32 { flags = flags | FLAG_DRAWING }
+    if s.god_mode != 0u32 { flags = flags | FLAG_GOD_MODE }
+    if s.grounded != 0u32 && s.on_platform != 0u32 { flags = flags | FLAG_ON_PLATFORM }
+
+    let arrow_count: u32 = 0u32
+    let ai: u32 = 0u32
+    while ai < MAX_ARROWS {
+        if s.arrows[ai.to_u64()].state != ARROW_NONE { arrow_count += 1u32 }
+        ai += 1u32
+    }
+    let twang: f32 = if s.twang_t > 0.0f32 {
+        (s.twang_t * 75.0f32).sin() * exp_neg(s.twang_t * 18.0f32) * s.twang_amp
+    } else {
+        0.0f32
+    }
+    let tremor: f32 = if s.drawing != 0u32 && s.draw > 0.95f32 {
+        ((s.draw - 0.95f32) / 0.05f32).clamp(0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+
+    frame.view_proj = view_proj
+    frame.inv_view_proj = inv_view_proj
+    frame.light_view_proj = light_vp
+    frame.view_mat = view
+    frame.proj_mat = proj
+    frame.cam_x = cam_x; frame.cam_y = cam_y; frame.cam_z = cam_z; frame.time = s.time
+    frame.sun_x = SUN_X; frame.sun_y = SUN_Y; frame.sun_z = SUN_Z; frame.water_y = WATER_Y
+    frame.player_x = s.px; frame.player_y = s.py; frame.player_z = s.pz; frame.speed = hspd
+    frame.sway_x = s.sway_x; frame.sway_y = s.sway_y; frame.bob_x = bob_x; frame.bob_y = bob_y
+    frame.yaw = s.yaw; frame.pitch = s.pitch; frame.fov_rad = s.fov_rad; frame.aspect = s.aspect
+    frame.tick = s.tick; frame.flags = flags; frame.width = s.width; frame.height = s.height
+    frame.draw = s.draw; frame.twang = twang; frame.recoil = s.recoil
+    frame.reload = (s.reload_t / RELOAD_TIME).clamp(0.0f32, 1.0f32)
+    frame.hit_timer = s.hit_timer; frame.hit_kind = s.hit_kind
+    frame.score = s.score; frame.last_hit = s.last_hit
+    frame.arrow_count = arrow_count; frame.event_count = s.event_count
+    frame.aim_blend = s.aim_blend; frame.tremor = tremor
+    frame.arrow_kind = 0u32; frame.horde_target = 0u32; frame.horde_alive = 0u32; frame.kills = 0u32
+    frame.combo = 1u32; frame.combo_timer = 0.0f32; frame.orrery_tier = 0u32; frame.magnet_on = 0u32
+    frame.perfect_draw = 0.0f32; frame.solar_charges = 2u32; frame.vortex_cd = 0.0f32; frame.volley_cd = 0.0f32
+    frame.sim_dt = dt; frame.hitstop_t = 0.0f32; frame.shock_r = 0.0f32; frame.shock_str = 0.0f32
+
+    s.digest = fnv_state(s.digest, frame)
+    substeps
+}
+
+// ---- Focused unit tests ----
+
+fn mk_in(buttons: u32, dx: f32, dy: f32) -> BowInput {
+    BowInput {
+        dt_raw: FIXED_DT, look_dx: dx, look_dy: dy, reserved0: 0.0f32,
+        buttons: buttons, width: 1920u32, height: 1080u32, reserved1: 0u32,
+    }
+}
+
+test "ABI struct sizes and alignments match locked C/MSL contract" {
+    assert std.mem.size_of<BowInput>() == 32u64 && std.mem.align_of<BowInput>() == 4u64
+    assert std.mem.size_of<BowProp>() == 32u64 && std.mem.align_of<BowProp>() == 4u64
+    assert std.mem.size_of<BowStats>() == 32u64 && std.mem.align_of<BowStats>() == 4u64
+    assert std.mem.size_of<BowFrame>() == 528u64 && std.mem.align_of<BowFrame>() == 4u64
+    assert std.mem.size_of<BowArrow>() == 48u64 && std.mem.align_of<BowArrow>() == 4u64
+    assert std.mem.size_of<BowEvent>() == 32u64 && std.mem.align_of<BowEvent>() == 4u64
+    assert std.mem.size_of<BowPlatform>() == 48u64 && std.mem.align_of<BowPlatform>() == 4u64
+}
+
+test "terrain_height, path_factor, and prop layout invariants" {
+    let hs: f32 = terrain_height(SPAWN_X, SPAWN_Z)
+    let hp: f32 = terrain_height(POND_X, POND_Z)
+    let ha: f32 = terrain_height(ARCH_X, ARCH_Z)
+    let hm: f32 = terrain_height(165.0f32, 0.0f32)
+    assert hs > 3.5f32 && hs < 5.5f32
+    assert hp < -1.0f32 && hp > -2.0f32
+    assert (ha - 5.2f32).abs() < 0.05f32
+    assert hm > 30.0f32
+    assert path_factor(path_center_x(0.0f32), 0.0f32) > 0.7f32
+    assert path_factor(40.0f32, 0.0f32) == 0.0f32
+
+    let s: Sim = Sim.init(0xB017u32)
+    assert s.prop_count >= 280u32 && s.prop_count <= MAX_PROPS
+    assert s.props[0u64].kind == PROP_ARCH
+}
+
+test "WASD walk, sprint FOV kick, and exact ground following" {
+    let s: Sim = Sim.init(0xB017u32)
+    let fr: BowFrame = zero_frame()
+    let z0: f32 = s.pz
+    let i: u32 = 0u32
+    while i < 60u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(BTN_FWD, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        i += 1u32
+    }
+    let walk_dist: f32 = z0 - s.pz
+    assert walk_dist > 2.0f32 && walk_dist < 3.2f32
+    assert (s.py - terrain_height(s.px, s.pz)).abs() < 0.001f32
+    let walk_spd: f32 = fr.speed
+    assert walk_spd > 5.5f32 && walk_spd <= WALK_SPEED + 0.01f32
+
+    let j: u32 = 0u32
+    while j < 60u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(BTN_FWD | BTN_SPRINT, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        j += 1u32
+    }
+    assert fr.speed > 9.5f32 && fr.speed <= SPRINT_SPEED + 0.01f32
+    assert fr.fov_rad > FOV_WALK_RAD + 0.06f32
+    assert (fr.flags & FLAG_SPRINTING) != 0u32
+}
+
+test "jump, gravity, and coyote time" {
+    let s: Sim = Sim.init(0xB017u32)
+    let fr: BowFrame = zero_frame()
+    let y0: f32 = s.py
+    let _j: u32 = Sim.step(mut s, mk_in(BTN_JUMP, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    assert s.grounded == 0u32 && s.vy > 6.8f32
+    let peak: f32 = y0
+    let i: u32 = 0u32
+    while i < 120u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        if s.py > peak { peak = s.py }
+        i += 1u32
+    }
+    assert peak - y0 > 1.55f32 && peak - y0 < 1.85f32
+    assert s.grounded == 1u32
+
+    // Coyote time: step slightly airborne with fresh coyote window, then press jump.
+    s.py = terrain_height(s.px, s.pz) + 0.5f32
+    s.grounded = 0u32
+    s.coyote = 0.08f32
+    s.vy = -1.0f32
+    let _c: u32 = Sim.step(mut s, mk_in(BTN_JUMP, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    assert s.vy > 5.5f32 && s.coyote == 0.0f32
+}
+
+test "mouse-look pitch clamp and view_proj inverse parity" {
+    let s: Sim = Sim.init(0xB017u32)
+    let fr: BowFrame = zero_frame()
+    let _u: u32 = Sim.step(mut s, mk_in(0u32, 100.0f32, -5000.0f32), zero_stats(), mut fr)
+    assert (fr.pitch - PITCH_LIMIT).abs() < 0.0001f32
+    assert fr.yaw > 0.1f32
+    let _d: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 10000.0f32), zero_stats(), mut fr)
+    assert (fr.pitch + PITCH_LIMIT).abs() < 0.0001f32
+
+    let prod: [f32; 16] = mat4_mul(fr.view_proj, fr.inv_view_proj)
+    assert (prod[0u64] - 1.0f32).abs() < 0.002f32
+    assert (prod[5u64] - 1.0f32).abs() < 0.002f32
+    assert (prod[10u64] - 1.0f32).abs() < 0.002f32
+    assert (prod[15u64] - 1.0f32).abs() < 0.002f32
+}
+
+test "cylinder collision pushes player out of arch pillar and allows arch center" {
+    let s: Sim = Sim.init(0xB017u32)
+    let fr: BowFrame = zero_frame()
+    Sim.set_pose(mut s, ARCH_X - ARCH_PILLAR_HALF_X + 0.1f32, ARCH_Z, 0.0f32, 0.0f32)
+    let _n: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    let dx: f32 = s.px - (ARCH_X - ARCH_PILLAR_HALF_X)
+    let dz: f32 = s.pz - ARCH_Z
+    let dist: f32 = (dx * dx + dz * dz).sqrt()
+    assert dist >= PLAYER_RADIUS + ARCH_PILLAR_R - 0.001f32
+
+    // Center of the arch is unobstructed.
+    Sim.set_pose(mut s, ARCH_X, ARCH_Z, 0.0f32, 0.0f32)
+    let _m: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    assert (s.px - ARCH_X).abs() < 0.001f32 && (s.pz - ARCH_Z).abs() < 0.001f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn warm_ticks_1000(seed: u32) -> u64 {
+    let s: Sim = Sim.init(seed)
+    let st: BowStats = zero_stats()
+    let fr: BowFrame = zero_frame()
+    let i: u32 = 0u32
+    while i < 1000u32 {
+        let btns: u32 = if (i % 180u32) < 120u32 { BTN_FWD } else { BTN_RIGHT | BTN_SPRINT }
+        let b2: u32 = if i == 200u32 || i == 600u32 { btns | BTN_JUMP } else { btns }
+        let dx: f32 = if (i % 90u32) < 45u32 { 1.5f32 } else { -1.2f32 }
+        let _n: u32 = Sim.step(mut s, mk_in(b2, dx, 0.2f32), st, mut fr)
+        i += 1u32
+    }
+    s.digest
+}
+
+test "1,000 warm ticks zero-alloc budget and deterministic digest parity" {
+    let d0: u64 = warm_ticks_1000(0xB017u32)
+    let d1: u64 = warm_ticks_1000(0xB017u32)
+    assert d0 == d1 && d0 != 0u64
+}
+
+fn solve_asin(y_in: f32) -> f32 {
+    let y: f32 = y_in.clamp(-0.999f32, 0.999f32)
+    let lo: f32 = -1.5f32
+    let hi: f32 = 1.5f32
+    let i: u32 = 0u32
+    while i < 24u32 {
+        let m: f32 = (lo + hi) * 0.5f32
+        if m.sin() < y { lo = m } else { hi = m }
+        i += 1u32
+    }
+    (lo + hi) * 0.5f32
+}
+
+test "bow draw ramp, tap ignore, RMB cancel, and speed scaling on release" {
+    let s: Sim = Sim.init(0xB017u32)
+    let fr: BowFrame = zero_frame()
+    Sim.set_pose(mut s, SPAWN_X, SPAWN_Z, 0.0f32, 0.25f32)
+
+    // Short tap (< 0.10 draw): 2 ticks at 120 Hz -> draw_t = 2/72 = 0.0278, draw ~ 0.055.
+    let _t0: u32 = Sim.step(mut s, mk_in(BTN_DRAW, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    let _t1: u32 = Sim.step(mut s, mk_in(BTN_DRAW, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    assert fr.draw > 0.0f32 && fr.draw < DRAW_MIN_FIRE
+    let _t2: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    assert fr.arrow_count == 0u32
+
+    // Draw halfway, then RMB cancel while still holding LMB -> no arrow, relaxes to 0.
+    let i: u32 = 0u32
+    while i < 36u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(BTN_DRAW, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        i += 1u32
+    }
+    assert fr.draw > 0.65f32 && fr.fov_rad < FOV_WALK_RAD - 0.08f32
+    let _c: u32 = Sim.step(mut s, mk_in(BTN_DRAW | BTN_CANCEL, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    assert s.drawing == 0u32 && fr.arrow_count == 0u32
+    let k: u32 = 0u32
+    while k < 30u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(BTN_DRAW, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        k += 1u32
+    }
+    assert fr.draw == 0.0f32 && fr.arrow_count == 0u32
+    let _rel: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    assert fr.arrow_count == 0u32
+
+    // Partial draw release vs full draw release -> speed scales up with draw.
+    let p: u32 = 0u32
+    while p < 18u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(BTN_DRAW, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        p += 1u32
+    }
+    let _f1: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    assert fr.arrow_count == 1u32 && fr.recoil > 0.2f32 && fr.reload > 0.5f32
+    let a0: ArrowSlot = s.arrows[0u64]
+    let spd_mid: f32 = (a0.vx * a0.vx + a0.vy * a0.vy + a0.vz * a0.vz).sqrt()
+    assert spd_mid > 22.0f32 && spd_mid < 40.0f32
+
+    // Wait out reload, then full draw (80 ticks > 0.60 s).
+    let w: u32 = 0u32
+    while w < 110u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(BTN_DRAW, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        w += 1u32
+    }
+    assert fr.draw > 0.999f32 && fr.tremor > 0.9f32
+    let _f2: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    assert fr.arrow_count == 2u32
+    let a1: ArrowSlot = s.arrows[1u64]
+    let spd_full: f32 = (a1.vx * a1.vx + a1.vy * a1.vy + a1.vz * a1.vz).sqrt()
+    assert spd_full > 62.0f32 && spd_full > spd_mid + 20.0f32
+}
+
+test "arrow ballistic gravity drop and terrain stick" {
+    let s: Sim = Sim.init(0xB017u32)
+    let fr: BowFrame = zero_frame()
+    Sim.set_pose(mut s, SPAWN_X, SPAWN_Z, 0.0f32, 0.0f32)
+    let i: u32 = 0u32
+    while i < 40u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(BTN_DRAW, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        i += 1u32
+    }
+    let _rel: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    let vy0: f32 = s.arrows[0u64].vy
+    let saw_drop: bool = false
+    let saw_dirt: bool = false
+    let t: u32 = 0u32
+    while t < 240u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        if s.arrows[0u64].state == ARROW_FLYING && s.arrows[0u64].vy < vy0 - 2.0f32 {
+            saw_drop = true
+        }
+        if s.event_count > 0u32 && s.events[0u64].kind == EVT_DIRT {
+            saw_dirt = true
+        }
+        if s.arrows[0u64].state == ARROW_STUCK { break }
+        t += 1u32
+    }
+    let a: ArrowSlot = s.arrows[0u64]
+    assert saw_drop && saw_dirt && a.state == ARROW_STUCK && a.wobble > 0.9f32
+    assert (a.py - terrain_height(a.px, a.pz)).abs() < 0.08f32
+}
+
+test "archery target bullseye and outer ring scoring, events, wobble, and reset" {
+    let s: Sim = Sim.init(0xB017u32)
+    let fr: BowFrame = zero_frame()
+    let tp: BowProp = s.props[3u64]
+    assert tp.kind == PROP_TARGET
+    let disc: (f32, f32, f32, f32, f32, f32) = target_front_disc(tp)
+    let cx: f32 = disc.0; let cy: f32 = disc.1; let cz: f32 = disc.2
+    let sy_p: f32 = tp.yaw.sin(); let cy_p: f32 = tp.yaw.cos()
+
+    // Stand 10 m straight in front of target 0, facing -normal_xz (yaw = -tp.yaw).
+    let dist: f32 = 10.0f32
+    let px: f32 = cx + sy_p * dist
+    let pz: f32 = cz + cy_p * dist
+    let ey: f32 = terrain_height(px, pz) + EYE_HEIGHT
+    let tof: f32 = dist / ARROW_SPEED_MAX
+    let drop: f32 = 0.5f32 * ARROW_GRAVITY * tof * tof
+    let dy: f32 = (cy + drop) - ey
+    let len: f32 = (dist * dist + dy * dy).sqrt()
+    let pitch: f32 = solve_asin(dy / len)
+    Sim.set_pose(mut s, px, pz, -tp.yaw, pitch)
+
+    // Full draw & fire at bullseye.
+    let i: u32 = 0u32
+    while i < 75u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(BTN_DRAW, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        i += 1u32
+    }
+    let _f: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    let got_bull: bool = false
+    let t: u32 = 0u32
+    while t < 40u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        if s.event_count > 0u32 && s.events[0u64].kind == EVT_BULLSEYE { got_bull = true; break }
+        t += 1u32
+    }
+    assert got_bull && s.score == 10u32 && s.last_hit == 10u32 && s.hit_kind == 2u32
+    assert s.arrows[0u64].state == ARROW_STUCK && s.arrows[0u64].wobble > 0.9f32
+
+    // Second shot aimed ~0.50 m left/right (outer slate/cream ring, r/R ~ 0.64 -> 6 pts).
+    let yaw_off: f32 = 0.050f32
+    Sim.set_pose(mut s, px, pz, -tp.yaw + yaw_off, pitch)
+    let j: u32 = 0u32
+    while j < 105u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(BTN_DRAW, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        j += 1u32
+    }
+    let _f2: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    let got_ring: bool = false
+    let t2: u32 = 0u32
+    while t2 < 40u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), zero_stats(), mut fr)
+        if s.event_count > 0u32 && s.events[0u64].kind == EVT_TARGET { got_ring = true; break }
+        t2 += 1u32
+    }
+    assert got_ring && s.last_hit == 6u32 && s.score == 16u32 && s.hit_kind == 1u32
+
+    // R respawn clears arrows, score, and draw.
+    let _r: u32 = Sim.step(mut s, mk_in(BTN_RESET, 0.0f32, 0.0f32), zero_stats(), mut fr)
+    assert fr.arrow_count == 0u32 && fr.score == 0u32 && fr.last_hit == 0u32 && fr.draw == 0.0f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn warm_shoot_ring_70(seed: u32) -> (u32, u32, u32) {
+    let s: Sim = Sim.init(seed)
+    let st: BowStats = zero_stats()
+    let fr: BowFrame = zero_frame()
+    // Aim straight down into the meadow so every arrow sticks quickly and wraps the 64-slot ring.
+    Sim.set_pose(mut s, SPAWN_X, SPAWN_Z, 0.0f32, -0.85f32)
+    let shots: u32 = 0u32
+    let hits: u32 = 0u32
+    while shots < 70u32 {
+        let d: u32 = 0u32
+        while d < 32u32 {
+            let _n: u32 = Sim.step(mut s, mk_in(BTN_DRAW, 0.0f32, 0.0f32), st, mut fr)
+            hits += fr.event_count
+            d += 1u32
+        }
+        let _r: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), st, mut fr)
+        hits += fr.event_count
+        shots += 1u32
+    }
+    let settle: u32 = 0u32
+    while settle < 30u32 {
+        let _n: u32 = Sim.step(mut s, mk_in(0u32, 0.0f32, 0.0f32), st, mut fr)
+        hits += fr.event_count
+        settle += 1u32
+    }
+    (fr.arrow_count, s.next_arrow_id - 1u32, hits)
+}
+
+test "64-arrow ring buffer wrap and zero-alloc draw/shoot/hit budget" {
+    let res: (u32, u32, u32) = warm_shoot_ring_70(0xB017u32)
+    assert res.0 == MAX_ARROWS && res.1 == 70u32 && res.2 == 70u32
+}

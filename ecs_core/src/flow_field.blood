@@ -1,0 +1,737 @@
+/// 256x256 Dial's bucket-queue Dijkstra Flow Field (1.0 m/texel, [-128, 128] m, RG8Snorm)
+/// and 512x512 terrain/prop 2D SDF baker (0.5 m/texel, [-128, 128] m, {h, sdf, gx, gz}).
+/// Matches bow/bow_mac/mac/horde_abi.h (HORDE_FLOW_DIM=256, HORDE_SDF_DIM=512, HORDE_WORLD_HALF=128).
+namespace ecs_core;
+
+pub const FF_DIM: u32 = 256u32
+pub const FF_CELLS: u32 = 65536u32
+pub const FF_WORLD_HALF: f32 = 128.0f32
+pub const FF_WORLD_SIZE: f32 = 256.0f32
+pub const FF_CELL_SIZE: f32 = 1.0f32
+
+pub const FF_SDF_DIM: u32 = 512u32
+pub const FF_SDF_CELLS: u32 = 262144u32
+pub const FF_SDF_CELL_SIZE: f32 = 0.5f32
+pub const FF_SDF_MAX_DIST: f32 = 16.0f32
+
+pub const FF_COST_BLOCKED: u8 = 255u8
+pub const FF_COST_SOFT_TREE: u32 = 40u32
+pub const FF_DIST_INF: u32 = 0xFFFF_FFFFu32
+
+// Circular Dial's bucket ring: cardinal weight = cost * 5, diagonal = cost * 7.
+// Max edge weight = 254 * 7 = 1778 < 2048 (power-of-two mask 0x7FF).
+pub const FF_BUCKETS: u32 = 2048u32
+pub const FF_BUCKET_MASK: u32 = 2047u32
+pub const FF_BUCKET_NONE: u16 = 0xFFFFu16
+pub const FF_W_CARD: u32 = 5u32
+pub const FF_W_DIAG: u32 = 7u32
+
+// Exact valley landmarks mirroring bow_core/src/world.blood & sim.blood.
+pub const FF_PI: f32 = 3.14159265f32
+pub const FF_TAU: f32 = 6.28318530f32
+pub const FF_SPAWN_X: f32 = 0.0f32
+pub const FF_SPAWN_Z: f32 = 34.0f32
+pub const FF_ARCH_X: f32 = 0.0f32
+pub const FF_ARCH_Z: f32 = -48.0f32
+pub const FF_ARCH_PILLAR_HALF_X: f32 = 3.15f32
+pub const FF_ARCH_PILLAR_R: f32 = 0.92f32
+pub const FF_POND_X: f32 = -11.0f32
+pub const FF_POND_Z: f32 = -6.0f32
+pub const FF_POND_R: f32 = 15.0f32
+pub const FF_POND_SDF_R: f32 = 11.5f32
+
+/// 16 B 2D cylindrical obstacle (align 4). `is_soft != 0` or `radius < 0.7` adds soft flow cost (+40)
+/// while still baking exact contact distance into `terrain_sdf`.
+@repr(C, nopad) @derive(Copy)
+pub struct SdfObstacle {
+    pub x: f32,
+    pub z: f32,
+    pub radius: f32,
+    pub is_soft: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic valley terrain/path/pond math (mirrors bow_core/src/world.blood)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+priv fn ff_hash_u32(x: u32) -> u32 {
+    let a: u32 = (x ^ 61u32) ^ (x >> 16u32)
+    let b: u32 = a + (a << 3u32)
+    let c: u32 = b ^ (b >> 4u32)
+    let d: u32 = c * 0x27D4EB2Du32
+    d ^ (d >> 15u32)
+}
+
+@overflow(wrap)
+priv fn ff_hash2(ix: u32, iz: u32) -> f32 {
+    let h: u32 = ff_hash_u32(ix * 0x9E3779B1u32 ^ iz * 0x85EBCA77u32 ^ 0xC2B2AE3Du32)
+    (h & 0x00FFFFFFu32).to_f32() / 16777215.0f32
+}
+
+priv fn ff_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t: f32 = ((x - e0) / (e1 - e0)).clamp(0.0f32, 1.0f32)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+
+priv fn ff_lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+priv fn ff_exp_neg(x: f32) -> f32 {
+    if x <= 0.0f32 { return 1.0f32 }
+    if x > 14.0f32 { return 0.0f32 }
+    let x2: f32 = x * x
+    let x3: f32 = x2 * x
+    let x4: f32 = x2 * x2
+    1.0f32 / (1.0f32 + x + 0.5f32 * x2 + 0.1666667f32 * x3 + 0.0416667f32 * x4)
+}
+
+priv fn ff_vnoise(x: f32, z: f32) -> f32 {
+    let sx: f32 = (x + 1024.0f32).clamp(0.0f32, 4096.0f32)
+    let sz: f32 = (z + 1024.0f32).clamp(0.0f32, 4096.0f32)
+    let fx: f32 = sx.floor()
+    let fz: f32 = sz.floor()
+    let ix: u32 = fx.to_u32()
+    let iz: u32 = fz.to_u32()
+    let ux: f32 = sx - fx
+    let uz: f32 = sz - fz
+    let u: f32 = ux * ux * (3.0f32 - 2.0f32 * ux)
+    let v: f32 = uz * uz * (3.0f32 - 2.0f32 * uz)
+    let a: f32 = ff_hash2(ix, iz)
+    let b: f32 = ff_hash2(ix + 1u32, iz)
+    let c: f32 = ff_hash2(ix, iz + 1u32)
+    let d: f32 = ff_hash2(ix + 1u32, iz + 1u32)
+    ff_lerp(ff_lerp(a, b, u), ff_lerp(c, d, u), v)
+}
+
+priv fn ff_fbm3(x: f32, z: f32) -> f32 {
+    let v0: f32 = ff_vnoise(x, z) * 0.55f32
+    let v1: f32 = ff_vnoise(x * 2.03f32 + 17.1f32, z * 2.03f32 - 9.4f32) * 0.30f32
+    let v2: f32 = ff_vnoise(x * 4.11f32 - 31.7f32, z * 4.11f32 + 23.3f32) * 0.15f32
+    v0 + v1 + v2
+}
+
+priv fn ff_ridge2(x: f32, z: f32) -> f32 {
+    let r0: f32 = 1.0f32 - (ff_vnoise(x, z) * 2.0f32 - 1.0f32).abs()
+    let r1: f32 = 1.0f32 - (ff_vnoise(x * 2.17f32 + 11.3f32, z * 2.17f32 + 5.7f32) * 2.0f32 - 1.0f32).abs()
+    r0 * r0 * 0.68f32 + r1 * r1 * 0.32f32
+}
+
+pub fn ff_path_center_x(z: f32) -> f32 {
+    let t: f32 = ((38.0f32 - z) / 86.0f32).clamp(0.0f32, 1.0f32)
+    let bend: f32 = (t * FF_PI).sin()
+    let sway: f32 = (t * FF_TAU).sin() * -1.4f32
+    bend * 7.2f32 + sway * (1.0f32 - (t * 2.0f32 - 1.0f32).abs())
+}
+
+pub fn ff_path_factor(x: f32, z: f32) -> f32 {
+    let z_mask: f32 = ff_smoothstep(42.0f32, 36.0f32, z) * ff_smoothstep(-53.0f32, -46.0f32, z)
+    if z_mask <= 0.0001f32 { return 0.0f32 }
+    let cx: f32 = ff_path_center_x(z)
+    let wobble: f32 = (ff_vnoise(x * 0.14f32, z * 0.14f32) - 0.5f32) * 0.85f32
+    let d: f32 = (x - cx).abs() + wobble
+    let arch_d: f32 = ((x - FF_ARCH_X) * (x - FF_ARCH_X) + (z - FF_ARCH_Z) * (z - FF_ARCH_Z)).sqrt()
+    let arch_pad: f32 = 1.0f32 - ff_smoothstep(2.5f32, 6.2f32, arch_d)
+    let half_w: f32 = 2.05f32
+    let p: f32 = (1.0f32 - ff_smoothstep(half_w * 0.55f32, half_w * 1.35f32, d)) * z_mask
+    if arch_pad > p { arch_pad } else { p }
+}
+
+pub fn ff_pond_dist(x: f32, z: f32) -> f32 {
+    let dx: f32 = (x - FF_POND_X) * 1.02f32
+    let dz: f32 = (z - FF_POND_Z) * 0.90f32
+    let r: f32 = (dx * dx + dz * dz).sqrt()
+    let warp: f32 = (ff_vnoise(x * 0.085f32 + 4.2f32, z * 0.085f32 - 3.1f32) - 0.5f32) * 3.8f32
+    r + warp
+}
+
+pub fn ff_terrain_height(x: f32, z: f32) -> f32 {
+    let r: f32 = (x * x + z * z).sqrt()
+    let n_low: f32 = ff_fbm3(x * 0.018f32 + 3.1f32, z * 0.018f32 - 2.4f32)
+    let n_mid: f32 = ff_vnoise(x * 0.055f32 - 7.0f32, z * 0.055f32 + 5.2f32)
+    let h: f32 = 1.35f32 + (n_low - 0.45f32) * 4.2f32 + (n_mid - 0.5f32) * 0.65f32
+
+    let flank: f32 = ff_smoothstep(20.0f32, 72.0f32, x.abs())
+    h = h + flank * (6.8f32 + n_low * 6.5f32)
+
+    let sdx: f32 = x - FF_SPAWN_X
+    let sdz: f32 = z - FF_SPAWN_Z
+    let sr2: f32 = (sdx * sdx) / (26.0f32 * 26.0f32) + (sdz * sdz) / (19.0f32 * 19.0f32)
+    let spawn_mound: f32 = ff_exp_neg(sr2)
+    h = ff_lerp(h, 4.55f32 + (n_mid - 0.5f32) * 0.2f32, spawn_mound * 0.88f32)
+
+    let adx: f32 = x - FF_ARCH_X
+    let adz: f32 = z - FF_ARCH_Z
+    let ar2: f32 = (adx * adx) / (18.0f32 * 18.0f32) + (adz * adz) / (15.0f32 * 15.0f32)
+    let arch_knoll: f32 = ff_exp_neg(ar2)
+    h = ff_lerp(h, 5.2f32, arch_knoll * 0.90f32)
+    let ar: f32 = (adx * adx + adz * adz).sqrt()
+    let arch_flat: f32 = 1.0f32 - ff_smoothstep(4.5f32, 9.5f32, ar)
+    h = ff_lerp(h, 5.2f32, arch_flat)
+
+    let pf: f32 = ff_path_factor(x, z)
+    let path_t: f32 = ((34.0f32 - z) / 82.0f32).clamp(0.0f32, 1.0f32)
+    let path_dip: f32 = (path_t * FF_PI).sin()
+    let path_target: f32 = ff_lerp(4.5f32, 5.2f32, path_t) - path_dip * 3.15f32
+    h = ff_lerp(h, path_target, pf * 0.48f32)
+
+    let pd: f32 = ff_pond_dist(x, z)
+    let pond_mask: f32 = 1.0f32 - ff_smoothstep(FF_POND_R * 0.35f32, FF_POND_R * 1.28f32, pd)
+    let pond_depth: f32 = -1.62f32 + (n_mid - 0.5f32) * 0.12f32
+    h = ff_lerp(h, pond_depth, pond_mask)
+
+    if r > 68.0f32 {
+        let m_t: f32 = ff_smoothstep(70.0f32, 195.0f32, r)
+        let m_inner: f32 = ff_smoothstep(72.0f32, 132.0f32, r)
+        let rg1: f32 = ff_ridge2(x * 0.0115f32 + 1.7f32, z * 0.0115f32 + 6.3f32)
+        let rg2: f32 = ff_ridge2(x * 0.024f32 - 8.2f32, z * 0.024f32 + 2.9f32)
+        let m_h: f32 = m_inner * (10.0f32 + rg2 * 14.0f32) + m_t * (18.0f32 + rg1 * 38.0f32)
+        let notch: f32 = 1.0f32
+        if z < -20.0f32 {
+            let inv_r: f32 = 1.0f32 / r
+            let dx_n: f32 = x * inv_r
+            let dz_n: f32 = z * inv_r
+            let dot_n: f32 = dx_n * 0.24f32 + dz_n * -0.97077f32
+            let gap: f32 = ff_smoothstep(0.86f32, 0.992f32, dot_n)
+            notch = 1.0f32 - gap * 0.72f32
+        }
+        h = h + m_h * notch
+    }
+    h
+}
+
+pub fn ff_terrain_slope(x: f32, z: f32) -> f32 {
+    let e: f32 = 0.75f32
+    let hx: f32 = (ff_terrain_height(x + e, z) - ff_terrain_height(x - e, z)) / (2.0f32 * e)
+    let hz: f32 = (ff_terrain_height(x, z + e) - ff_terrain_height(x, z - e)) / (2.0f32 * e)
+    (hx * hx + hz * hz).sqrt()
+}
+
+// ---------------------------------------------------------------------------
+// FlowField (256x256 @ 1 m, intrusive Dial's bucket-queue Dijkstra)
+// ---------------------------------------------------------------------------
+
+pub struct FlowField {
+    pub cost: Vec<u8>,
+    pub discomfort: Vec<u8>,
+    pub dist: Vec<u32>,
+    pub dir_rg8: Vec<i8>,
+    pub bucket_head: Vec<u32>,
+    pub q_next: Vec<u32>,
+    pub q_prev: Vec<u32>,
+    pub in_bucket: Vec<u16>,
+    pub goal_x: u32,
+    pub goal_z: u32,
+}
+
+/// Allocates all buffers once; `rebuild()` performs zero heap allocations.
+pub fn FlowField.init() -> FlowField {
+    let n: u64 = FF_CELLS.to_u64()
+    FlowField {
+        cost: Vec.filled(n, 10u8),
+        discomfort: Vec.filled(n, 0u8),
+        dist: Vec.filled(n, FF_DIST_INF),
+        dir_rg8: Vec.filled(n * 2u64, 0i8),
+        bucket_head: Vec.filled(FF_BUCKETS.to_u64(), SLOT_NIL),
+        q_next: Vec.filled(n, SLOT_NIL),
+        q_prev: Vec.filled(n, SLOT_NIL),
+        in_bucket: Vec.filled(n, FF_BUCKET_NONE),
+        goal_x: 128u32,
+        goal_z: 128u32,
+    }
+}
+
+pub fn FlowField.world_to_cell(x: f32, z: f32) -> (u32, u32) {
+    let fx: f32 = (x + FF_WORLD_HALF).floor().clamp(0.0f32, 255.0f32)
+    let fz: f32 = (z + FF_WORLD_HALF).floor().clamp(0.0f32, 255.0f32)
+    (fx.to_u32(), fz.to_u32())
+}
+
+pub fn FlowField.cell_center(ix: u32, iz: u32) -> (f32, f32) {
+    (
+        -FF_WORLD_HALF + (ix.to_f32() + 0.5f32) * FF_CELL_SIZE,
+        -FF_WORLD_HALF + (iz.to_f32() + 0.5f32) * FF_CELL_SIZE,
+    )
+}
+
+priv fn ff_stamp_circle_cost(mut cost: Vec<u8>, cx: f32, cz: f32, r: f32, is_soft: bool) {
+    if r <= 0.0f32 { return }
+    let pad: f32 = if is_soft { r + 0.5f32 } else { r }
+    let x0: u32 = (cx - pad + FF_WORLD_HALF).floor().clamp(0.0f32, 255.0f32).to_u32()
+    let x1: u32 = (cx + pad + FF_WORLD_HALF).floor().clamp(0.0f32, 255.0f32).to_u32()
+    let z0: u32 = (cz - pad + FF_WORLD_HALF).floor().clamp(0.0f32, 255.0f32).to_u32()
+    let z1: u32 = (cz + pad + FF_WORLD_HALF).floor().clamp(0.0f32, 255.0f32).to_u32()
+    let r2: f32 = pad * pad
+    let iz: u32 = z0
+    while iz <= z1 {
+        let wz: f32 = -FF_WORLD_HALF + (iz.to_f32() + 0.5f32)
+        let dz: f32 = wz - cz
+        let ix: u32 = x0
+        while ix <= x1 {
+            let wx: f32 = -FF_WORLD_HALF + (ix.to_f32() + 0.5f32)
+            let dx: f32 = wx - cx
+            if dx * dx + dz * dz <= r2 {
+                let idx: u64 = ((iz << 8u32) | ix).to_u64()
+                if is_soft {
+                    let cur: u32 = cost[idx].to_u32()
+                    if cur < 255u32 {
+                        let nc: u32 = cur + FF_COST_SOFT_TREE
+                        cost[idx] = if nc > 254u32 { 254u8 } else { nc.to_u8() }
+                    }
+                } else {
+                    cost[idx] = FF_COST_BLOCKED
+                }
+            }
+            ix += 1u32
+        }
+        iz += 1u32
+    }
+}
+
+/// Bakes static 256x256 cost field from valley slope, `path_factor`, pond, `obstacles`
+/// (soft +40 for `is_soft != 0` or `radius < 0.7`), and ONLY the two stone-arch pillars
+/// `(+-3.15, -48.0), r = 0.92 m` so the 4.46 m span stays open.
+pub fn FlowField.bake_static_cost(mut ff: FlowField, obstacles: [SdfObstacle]) {
+    let iz: u32 = 0u32
+    while iz < FF_DIM {
+        let wz: f32 = -FF_WORLD_HALF + (iz.to_f32() + 0.5f32)
+        let row: u32 = iz << 8u32
+        let ix: u32 = 0u32
+        while ix < FF_DIM {
+            let wx: f32 = -FF_WORLD_HALF + (ix.to_f32() + 0.5f32)
+            let h: f32 = ff_terrain_height(wx, wz)
+            let pd: f32 = ff_pond_dist(wx, wz)
+            let slope: f32 = ff_terrain_slope(wx, wz)
+            let idx: u64 = (row | ix).to_u64()
+
+            if h < -0.08f32 || (pd < FF_POND_SDF_R && h < 0.15f32) || slope > 1.25f32 {
+                ff.cost[idx] = FF_COST_BLOCKED
+            } else {
+                let pf: f32 = ff_path_factor(wx, wz)
+                // Prefer the winding ochre path (cost 4) over meadow (cost 10).
+                let c: f32 = ff_lerp(10.0f32, 4.0f32, pf) + slope * 42.0f32
+                // Discourage wading along the immediate wet pond rim.
+                if pd < FF_POND_R + 0.5f32 && h < 0.40f32 {
+                    c = c + 90.0f32
+                }
+                let cu: u32 = c.round().clamp(1.0f32, 254.0f32).to_u32()
+                ff.cost[idx] = cu.to_u8()
+            }
+            ix += 1u32
+        }
+        iz += 1u32
+    }
+
+    // Stamp caller-supplied props (skip zero-radius entries such as PROP_ARCH).
+    let oi: u64 = 0u64
+    let olen: u64 = obstacles.len()
+    while oi < olen {
+        let o: SdfObstacle = obstacles[oi]
+        if o.radius > 0.0f32 {
+            let soft: bool = o.is_soft != 0u32 || o.radius < 0.7f32
+            ff_stamp_circle_cost(mut ff.cost, o.x, o.z, o.radius, soft)
+        }
+        oi += 1u64
+    }
+
+    // Stamp ONLY the two stone-arch pillars (+-3.15, -48.0), r = 0.92 m.
+    // The 4.46 m span between x = -2.23 and x = +2.23 stays completely open.
+    ff_stamp_circle_cost(mut ff.cost, FF_ARCH_X - FF_ARCH_PILLAR_HALF_X, FF_ARCH_Z, FF_ARCH_PILLAR_R, false)
+    ff_stamp_circle_cost(mut ff.cost, FF_ARCH_X + FF_ARCH_PILLAR_HALF_X, FF_ARCH_Z, FF_ARCH_PILLAR_R, false)
+}
+
+pub fn FlowField.clear_discomfort(mut ff: FlowField) {
+    let n: u64 = FF_CELLS.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        ff.discomfort[i] = 0u8
+        i += 1u64
+    }
+}
+
+priv fn ff_bucket_unlink(mut ff: FlowField, cell: u32) {
+    let ci: u64 = cell.to_u64()
+    let b: u16 = ff.in_bucket[ci]
+    if b == FF_BUCKET_NONE { return }
+    let bi: u64 = b.to_u64()
+    let pr: u32 = ff.q_prev[ci]
+    let nx: u32 = ff.q_next[ci]
+    if pr != SLOT_NIL {
+        ff.q_next[pr.to_u64()] = nx
+    } else {
+        ff.bucket_head[bi] = nx
+    }
+    if nx != SLOT_NIL {
+        ff.q_prev[nx.to_u64()] = pr
+    }
+    ff.q_prev[ci] = SLOT_NIL
+    ff.q_next[ci] = SLOT_NIL
+    ff.in_bucket[ci] = FF_BUCKET_NONE
+}
+
+priv fn ff_bucket_push(mut ff: FlowField, cell: u32, d: u32) {
+    let ci: u64 = cell.to_u64()
+    if ff.in_bucket[ci] != FF_BUCKET_NONE {
+        ff_bucket_unlink(mut ff, cell)
+    }
+    let b: u32 = d & FF_BUCKET_MASK
+    let bi: u64 = b.to_u64()
+    let head: u32 = ff.bucket_head[bi]
+    ff.q_prev[ci] = SLOT_NIL
+    ff.q_next[ci] = head
+    if head != SLOT_NIL {
+        ff.q_prev[head.to_u64()] = cell
+    }
+    ff.bucket_head[bi] = cell
+    ff.in_bucket[ci] = b.to_u16()
+}
+
+priv fn ff_find_open_goal(ff: FlowField, gx: u32, gz: u32) -> (u32, u32) {
+    if ff.cost[((gz << 8u32) | gx).to_u64()] < FF_COST_BLOCKED {
+        return (gx, gz)
+    }
+    let gxi: i32 = gx.to_i32()
+    let gzi: i32 = gz.to_i32()
+    let rad: i32 = 1i32
+    while rad <= 20i32 {
+        let dz: i32 = -rad
+        while dz <= rad {
+            let nz: i32 = gzi + dz
+            if nz >= 0i32 && nz < 256i32 {
+                let dx: i32 = -rad
+                while dx <= rad {
+                    if dx.abs() == rad || dz.abs() == rad {
+                        let nx: i32 = gxi + dx
+                        if nx >= 0i32 && nx < 256i32 {
+                            let ux: u32 = nx.to_u32()
+                            let uz: u32 = nz.to_u32()
+                            if ff.cost[((uz << 8u32) | ux).to_u64()] < FF_COST_BLOCKED {
+                                return (ux, uz)
+                            }
+                        }
+                    }
+                    dx += 1i32
+                }
+            }
+            dz += 1i32
+        }
+        rad += 1i32
+    }
+    (gx, gz)
+}
+
+@overflow(wrap)
+priv fn ff_relax(mut ff: FlowField, ncell: u32, base_d: u32, step_w: u32, mut queued: u32) {
+    let ni: u64 = ncell.to_u64()
+    let sc: u32 = ff.cost[ni].to_u32()
+    if sc >= 255u32 { return }
+    let dc: u32 = ff.discomfort[ni].to_u32()
+    let ec: u32 = if sc + dc > 254u32 { 254u32 } else { sc + dc }
+    let nd: u32 = base_d + ec * step_w
+    if nd < ff.dist[ni] {
+        let was_in: bool = ff.in_bucket[ni] != FF_BUCKET_NONE
+        ff.dist[ni] = nd
+        ff_bucket_push(mut ff, ncell, nd)
+        if !was_in { queued += 1u32 }
+    }
+}
+
+priv fn ff_encode_snorm8(v: f32) -> i8 {
+    let q: f32 = (v * 127.0f32).round().clamp(-127.0f32, 127.0f32)
+    q.to_i32().to_i8()
+}
+
+/// Rebuilds `dist` (Dial's bucket-queue Dijkstra, 8-connected, no corner cutting)
+/// and `dir_rg8` (256*256*2 RG8Snorm normalized gradient with 8-neighbor smoothing).
+/// Zero heap allocations after `FlowField.init()`.
+@overflow(wrap)
+pub fn FlowField.rebuild(mut ff: FlowField, goal_wx: f32, goal_wz: f32) -> u32 {
+    let n: u64 = FF_CELLS.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        ff.dist[i] = FF_DIST_INF
+        ff.in_bucket[i] = FF_BUCKET_NONE
+        ff.q_next[i] = SLOT_NIL
+        ff.q_prev[i] = SLOT_NIL
+        i += 1u64
+    }
+    let bi: u64 = 0u64
+    let nb: u64 = FF_BUCKETS.to_u64()
+    while bi < nb {
+        ff.bucket_head[bi] = SLOT_NIL
+        bi += 1u64
+    }
+
+    let raw_g: (u32, u32) = FlowField.world_to_cell(goal_wx, goal_wz)
+    let g: (u32, u32) = ff_find_open_goal(ff, raw_g.0, raw_g.1)
+    ff.goal_x = g.0
+    ff.goal_z = g.1
+    let gcell: u32 = (g.1 << 8u32) | g.0
+    if ff.cost[gcell.to_u64()] >= FF_COST_BLOCKED {
+        return 0u32
+    }
+
+    ff.dist[gcell.to_u64()] = 0u32
+    ff_bucket_push(mut ff, gcell, 0u32)
+    let queued: u32 = 1u32
+    let settled: u32 = 0u32
+    let cursor: u32 = 0u32
+
+    while queued > 0u32 {
+        let bidx: u64 = (cursor & FF_BUCKET_MASK).to_u64()
+        let u: u32 = ff.bucket_head[bidx]
+        if u == SLOT_NIL {
+            cursor += 1u32
+            continue
+        }
+        // Pop head of bucket.
+        let ui: u64 = u.to_u64()
+        let nx: u32 = ff.q_next[ui]
+        ff.bucket_head[bidx] = nx
+        if nx != SLOT_NIL {
+            ff.q_prev[nx.to_u64()] = SLOT_NIL
+        }
+        ff.q_next[ui] = SLOT_NIL
+        ff.q_prev[ui] = SLOT_NIL
+        ff.in_bucket[ui] = FF_BUCKET_NONE
+        queued -= 1u32
+        settled += 1u32
+
+        let du: u32 = ff.dist[ui]
+        let ux: u32 = u & 255u32
+        let uz: u32 = u >> 8u32
+        let has_l: bool = ux > 0u32
+        let has_r: bool = ux < 255u32
+        let has_u: bool = uz > 0u32
+        let has_d: bool = uz < 255u32
+
+        let open_l: bool = has_l && ff.cost[(u - 1u32).to_u64()] < FF_COST_BLOCKED
+        let open_r: bool = has_r && ff.cost[(u + 1u32).to_u64()] < FF_COST_BLOCKED
+        let open_u: bool = has_u && ff.cost[(u - 256u32).to_u64()] < FF_COST_BLOCKED
+        let open_d: bool = has_d && ff.cost[(u + 256u32).to_u64()] < FF_COST_BLOCKED
+
+        if open_l { ff_relax(mut ff, u - 1u32, du, FF_W_CARD, mut queued) }
+        if open_r { ff_relax(mut ff, u + 1u32, du, FF_W_CARD, mut queued) }
+        if open_u { ff_relax(mut ff, u - 256u32, du, FF_W_CARD, mut queued) }
+        if open_d { ff_relax(mut ff, u + 256u32, du, FF_W_CARD, mut queued) }
+
+        // Diagonals (no corner cutting across blocked cells).
+        if open_l && open_u { ff_relax(mut ff, u - 257u32, du, FF_W_DIAG, mut queued) }
+        if open_r && open_u { ff_relax(mut ff, u - 255u32, du, FF_W_DIAG, mut queued) }
+        if open_l && open_d { ff_relax(mut ff, u + 255u32, du, FF_W_DIAG, mut queued) }
+        if open_r && open_d { ff_relax(mut ff, u + 257u32, du, FF_W_DIAG, mut queued) }
+    }
+
+    // Extract normalized RG8Snorm flow directions with Sobel 8-neighbor central-diff
+    // smoothing in open interiors, and steepest-descent fallback beside obstacles.
+    let iz: u32 = 0u32
+    while iz < FF_DIM {
+        let row: u32 = iz << 8u32
+        let has_u: bool = iz > 0u32
+        let has_d: bool = iz < 255u32
+        let ix: u32 = 0u32
+        while ix < FF_DIM {
+            let c: u32 = row | ix
+            let ci: u64 = c.to_u64()
+            let dc: u32 = ff.dist[ci]
+            let out_i: u64 = ci * 2u64
+            if dc == 0u32 {
+                ff.dir_rg8[out_i] = 0i8
+                ff.dir_rg8[out_i + 1u64] = 0i8
+                ix += 1u32
+                continue
+            }
+
+            let has_l: bool = ix > 0u32
+            let has_r: bool = ix < 255u32
+            let dl: u32 = if has_l { ff.dist[(c - 1u32).to_u64()] } else { FF_DIST_INF }
+            let dr: u32 = if has_r { ff.dist[(c + 1u32).to_u64()] } else { FF_DIST_INF }
+            let du: u32 = if has_u { ff.dist[(c - 256u32).to_u64()] } else { FF_DIST_INF }
+            let dd: u32 = if has_d { ff.dist[(c + 256u32).to_u64()] } else { FF_DIST_INF }
+            let dul: u32 = if has_l && has_u { ff.dist[(c - 257u32).to_u64()] } else { FF_DIST_INF }
+            let dur: u32 = if has_r && has_u { ff.dist[(c - 255u32).to_u64()] } else { FF_DIST_INF }
+            let ddl: u32 = if has_l && has_d { ff.dist[(c + 255u32).to_u64()] } else { FF_DIST_INF }
+            let ddr: u32 = if has_r && has_d { ff.dist[(c + 257u32).to_u64()] } else { FF_DIST_INF }
+
+            let vx: f32 = 0.0f32
+            let vz: f32 = 0.0f32
+            let all_open: bool = dc < FF_DIST_INF
+                && dl < FF_DIST_INF && dr < FF_DIST_INF && du < FF_DIST_INF && dd < FF_DIST_INF
+                && dul < FF_DIST_INF && dur < FF_DIST_INF && ddl < FF_DIST_INF && ddr < FF_DIST_INF
+
+            if all_open {
+                let gx: f32 = 2.0f32 * (dl.to_f32() - dr.to_f32())
+                    + (dul.to_f32() + ddl.to_f32() - dur.to_f32() - ddr.to_f32())
+                let gz: f32 = 2.0f32 * (du.to_f32() - dd.to_f32())
+                    + (dul.to_f32() + dur.to_f32() - ddl.to_f32() - ddr.to_f32())
+                vx = gx
+                vz = gz
+            }
+
+            let len2: f32 = vx * vx + vz * vz
+            if len2 <= 1.0e-6f32 {
+                // Steepest-descent reachable neighbor (also pushes out of blocked border cells).
+                let best_d: u32 = dc
+                let bx: f32 = 0.0f32
+                let bz: f32 = 0.0f32
+                if dl < best_d { best_d = dl; bx = -1.0f32; bz = 0.0f32 }
+                if dr < best_d { best_d = dr; bx = 1.0f32; bz = 0.0f32 }
+                if du < best_d { best_d = du; bx = 0.0f32; bz = -1.0f32 }
+                if dd < best_d { best_d = dd; bx = 0.0f32; bz = 1.0f32 }
+                if (dc == FF_DIST_INF || (dl < FF_DIST_INF && du < FF_DIST_INF)) && dul < best_d {
+                    best_d = dul; bx = -1.0f32; bz = -1.0f32
+                }
+                if (dc == FF_DIST_INF || (dr < FF_DIST_INF && du < FF_DIST_INF)) && dur < best_d {
+                    best_d = dur; bx = 1.0f32; bz = -1.0f32
+                }
+                if (dc == FF_DIST_INF || (dl < FF_DIST_INF && dd < FF_DIST_INF)) && ddl < best_d {
+                    best_d = ddl; bx = -1.0f32; bz = 1.0f32
+                }
+                if (dc == FF_DIST_INF || (dr < FF_DIST_INF && dd < FF_DIST_INF)) && ddr < best_d {
+                    best_d = ddr; bx = 1.0f32; bz = 1.0f32
+                }
+                vx = bx
+                vz = bz
+                len2 = vx * vx + vz * vz
+            }
+
+            if len2 > 1.0e-6f32 {
+                let inv: f32 = 1.0f32 / len2.sqrt()
+                ff.dir_rg8[out_i] = ff_encode_snorm8(vx * inv)
+                ff.dir_rg8[out_i + 1u64] = ff_encode_snorm8(vz * inv)
+            } else {
+                ff.dir_rg8[out_i] = 0i8
+                ff.dir_rg8[out_i + 1u64] = 0i8
+            }
+            ix += 1u32
+        }
+        iz += 1u32
+    }
+
+    settled
+}
+
+/// Samples the quantized RG8Snorm flow direction at world `(x, z)` (nearest cell).
+pub fn FlowField.sample_dir(ff: FlowField, x: f32, z: f32) -> (f32, f32) {
+    let c: (u32, u32) = FlowField.world_to_cell(x, z)
+    let idx: u64 = ((c.1 << 8u32) | c.0).to_u64() * 2u64
+    (
+        ff.dir_rg8[idx].to_f32() / 127.0f32,
+        ff.dir_rg8[idx + 1u64].to_f32() / 127.0f32,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 512x512 Terrain + Prop 2D SDF Baker ({h, sdf, gx, gz} over [-128, 128] m)
+// ---------------------------------------------------------------------------
+
+priv fn ff_splat_sdf_circle(mut out: Vec<f32>, cx: f32, cz: f32, r: f32) {
+    if r <= 0.0f32 { return }
+    let reach: f32 = r + FF_SDF_MAX_DIST
+    let inv_cs: f32 = 1.0f32 / FF_SDF_CELL_SIZE
+    let x0: u32 = ((cx - reach + FF_WORLD_HALF) * inv_cs).floor().clamp(0.0f32, 511.0f32).to_u32()
+    let x1: u32 = ((cx + reach + FF_WORLD_HALF) * inv_cs).floor().clamp(0.0f32, 511.0f32).to_u32()
+    let z0: u32 = ((cz - reach + FF_WORLD_HALF) * inv_cs).floor().clamp(0.0f32, 511.0f32).to_u32()
+    let z1: u32 = ((cz + reach + FF_WORLD_HALF) * inv_cs).floor().clamp(0.0f32, 511.0f32).to_u32()
+
+    let iz: u32 = z0
+    while iz <= z1 {
+        let wz: f32 = -FF_WORLD_HALF + (iz.to_f32() + 0.5f32) * FF_SDF_CELL_SIZE
+        let dz: f32 = wz - cz
+        let row: u32 = iz << 9u32
+        let ix: u32 = x0
+        while ix <= x1 {
+            let wx: f32 = -FF_WORLD_HALF + (ix.to_f32() + 0.5f32) * FF_SDF_CELL_SIZE
+            let dx: f32 = wx - cx
+            let d: f32 = (dx * dx + dz * dz).sqrt()
+            let sd: f32 = d - r
+            let base: u64 = (row | ix).to_u64() * 4u64
+            if sd < out[base + 1u64] {
+                out[base + 1u64] = sd
+                if d > 1.0e-5f32 {
+                    let inv: f32 = 1.0f32 / d
+                    out[base + 2u64] = dx * inv
+                    out[base + 3u64] = dz * inv
+                } else {
+                    out[base + 2u64] = 1.0f32
+                    out[base + 3u64] = 0.0f32
+                }
+            }
+            ix += 1u32
+        }
+        iz += 1u32
+    }
+}
+
+/// Bakes `512 * 512 * 4` `f32` `{h, sdf, gx, gz}` into `out` over `[-128, 128] m` (0.5 m/texel).
+/// `sdf` is signed distance in meters (negative inside, clamped to `FF_SDF_MAX_DIST = 16.0` outside);
+/// `(gx, gz)` is the unit outward gradient of `sdf` for 1-tap GPU contact push-out.
+/// Always includes the two stone-arch pillars `(+-3.15, -48.0), r = 0.92 m` (4.46 m span open).
+pub fn bake_terrain_sdf_into(obstacles: [SdfObstacle], include_pond: bool, mut out: Vec<f32>) {
+    let want: u64 = FF_SDF_CELLS.to_u64() * 4u64
+    out.clear()
+    out.reserve(want)
+
+    let iz: u32 = 0u32
+    while iz < FF_SDF_DIM {
+        let wz: f32 = -FF_WORLD_HALF + (iz.to_f32() + 0.5f32) * FF_SDF_CELL_SIZE
+        let ix: u32 = 0u32
+        while ix < FF_SDF_DIM {
+            let wx: f32 = -FF_WORLD_HALF + (ix.to_f32() + 0.5f32) * FF_SDF_CELL_SIZE
+            let h: f32 = ff_terrain_height(wx, wz)
+            let sd: f32 = FF_SDF_MAX_DIST
+            let gx: f32 = 0.0f32
+            let gz: f32 = 0.0f32
+            if include_pond {
+                let pdx: f32 = wx - FF_POND_X
+                let pdz: f32 = wz - FF_POND_Z
+                if pdx * pdx + pdz * pdz < 36.0f32 * 36.0f32 {
+                    let psd: f32 = ff_pond_dist(wx, wz) - FF_POND_SDF_R
+                    if psd < sd {
+                        sd = psd
+                        let e: f32 = 0.5f32
+                        let dpx: f32 = ff_pond_dist(wx + e, wz) - ff_pond_dist(wx - e, wz)
+                        let dpz: f32 = ff_pond_dist(wx, wz + e) - ff_pond_dist(wx, wz - e)
+                        let gl: f32 = (dpx * dpx + dpz * dpz).sqrt()
+                        if gl > 1.0e-5f32 {
+                            gx = dpx / gl
+                            gz = dpz / gl
+                        } else {
+                            gx = 1.0f32
+                            gz = 0.0f32
+                        }
+                    }
+                }
+            }
+            out.push(h)
+            out.push(sd)
+            out.push(gx)
+            out.push(gz)
+            ix += 1u32
+        }
+        iz += 1u32
+    }
+
+    // Two stone-arch pillars ONLY (leaves 4.46 m span open).
+    ff_splat_sdf_circle(mut out, FF_ARCH_X - FF_ARCH_PILLAR_HALF_X, FF_ARCH_Z, FF_ARCH_PILLAR_R)
+    ff_splat_sdf_circle(mut out, FF_ARCH_X + FF_ARCH_PILLAR_HALF_X, FF_ARCH_Z, FF_ARCH_PILLAR_R)
+
+    // All caller-supplied props (including soft tree trunks for exact 1-tap contact).
+    let oi: u64 = 0u64
+    let olen: u64 = obstacles.len()
+    while oi < olen {
+        let o: SdfObstacle = obstacles[oi]
+        if o.radius > 0.0f32 {
+            ff_splat_sdf_circle(mut out, o.x, o.z, o.radius)
+        }
+        oi += 1u64
+    }
+}
+
+/// Allocates and bakes `512 * 512 * 4` `f32` `{h, sdf, gx, gz}` over `[-128, 128] m` (including pond).
+pub fn bake_terrain_sdf(obstacles: [SdfObstacle]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(FF_SDF_CELLS.to_u64() * 4u64)
+    bake_terrain_sdf_into(obstacles, true, mut out)
+    out
+}

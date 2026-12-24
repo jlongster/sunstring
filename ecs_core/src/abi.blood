@@ -1,0 +1,628 @@
+/// Frozen shared C / Blood / MSL ABI for bow v3 ECS, scene graph, and horde.
+/// Mirrors bow/bow_mac/mac/horde_abi.h byte-for-byte. Zero 3-lane vectors.
+namespace ecs_core;
+
+// ---------------------------------------------------------------------------
+// Core Version & Capacity Constants (SYNTHESIS.md §3.1 + horde_abi.h)
+// ---------------------------------------------------------------------------
+
+pub const HORDE_ABI_VERSION: u32         = 3u32
+pub const SLOT_NIL: u32                  = 0xFFFF_FFFFu32
+pub const TEMP_BIT: u32                  = 0x8000_0000u32
+pub const GEN_RETIRED: u32               = 0xFFFF_FFFFu32
+
+pub const HORDE_SLOT_NIL: u32            = 0xFFFF_FFFFu32
+pub const HORDE_TEMP_BIT: u32            = 0x8000_0000u32
+pub const HORDE_GEN_RETIRED: u32         = 0xFFFF_FFFFu32
+
+pub const MAX_HORDE: u32                 = 131_072u32
+pub const MAX_ARROWS_V3: u32             = 512u32
+pub const MAX_DEATHS: u32                = 4_096u32
+pub const MAX_BLASTS: u32                = 32u32
+pub const MAX_VORTICES: u32              = 4u32
+pub const MAX_DEPTH: u32                 = 8u32
+pub const RING_COUNT: u32                = 3u32
+
+pub const BOW_MAX_DEATH_EVENTS: u32      = 4_096u32
+pub const HORDE_MAX_CAP: u32             = 131_072u32
+pub const HORDE_STRETCH_CAP: u32         = 262_144u32
+
+pub const HORDE_ARCH_COUNT: u32          = 5u32
+pub const HORDE_ARCH_SKITTERER: u32      = 0u32
+pub const HORDE_ARCH_STALKER: u32        = 1u32
+pub const HORDE_ARCH_MANTA: u32          = 2u32
+pub const HORDE_ARCH_BEARER: u32         = 3u32
+pub const HORDE_ARCH_COLOSSUS: u32       = 4u32
+
+pub const HORDE_PARTS_PER_ARCH: u32      = 8u32
+pub const HORDE_TOTAL_PIVOTS: u32        = 40u32
+
+pub const HORDE_LOD_COUNT: u32           = 4u32
+pub const HORDE_SHADOW_LOD_COUNT: u32    = 3u32
+
+pub const HORDE_MAX_DELTAS: u32          = 4_096u32
+pub const HORDE_MAX_ARROW_SEGS: u32      = 128u32
+pub const HORDE_MAX_BLASTS: u32          = 32u32
+pub const HORDE_BLAST_DRAIN_CAP: u32     = 16u32
+pub const HORDE_MAX_VORTICES: u32        = 4u32
+pub const HORDE_MAX_HIT_EVENTS: u32      = 512u32
+pub const HORDE_MAX_ATTACHMENTS: u32     = 128u32
+pub const HORDE_MAX_ATTACH_PER_HOST: u32 = 16u32
+pub const HORDE_MAX_DEPTH: u32           = 8u32
+pub const HORDE_RING_COUNT: u32          = 3u32
+pub const HORDE_QUARANTINE_MIN_FREE: u32 = 1_024u32
+pub const HORDE_MAX_DYING_VIS: u32       = 512u32
+pub const HORDE_MAX_CHAIN_GEN: u32       = 8u32
+pub const HORDE_MAX_SQUADS: u32          = 64u32
+pub const HORDE_MAX_PIERCE_HITS: u32     = 16u32
+
+pub const HORDE_FLOW_DIM: u32            = 256u32
+pub const HORDE_SDF_DIM: u32             = 512u32
+pub const HORDE_AO_DIM: u32              = 512u32
+pub const HORDE_HIZ_W: u32               = 512u32
+pub const HORDE_HIZ_H: u32               = 256u32
+
+pub const HORDE_IMPOSTOR_GRID: u32       = 8u32
+pub const HORDE_IMPOSTOR_TILE: u32       = 32u32
+pub const HORDE_IMPOSTOR_ATLAS_DIM: u32  = 256u32
+
+pub const HORDE_FRAME_GPU_STRIDE: u32    = 768u32
+
+// World, depth & Helion Orrery constants.
+pub const HORDE_WORLD_HALF: f32          = 128.0f32
+pub const HORDE_WORLD_SIZE: f32          = 256.0f32
+pub const HORDE_NEAR_Z: f32              = 0.12f32
+pub const HORDE_FAR_Z: f32               = 520.0f32
+pub const HORDE_VIEWMODEL_Z_MAX: f32     = 0.04f32
+pub const HORDE_SHADOW_HALF_DEFAULT: f32 = 74.0f32
+pub const HORDE_EPS_CRIT: f32            = 0.35f32
+pub const HORDE_ARROW_BODY_PAD: f32      = 0.10f32
+pub const HORDE_ARROW_HEAD_PAD: f32      = 0.14f32
+pub const HORDE_PBD_DIST: f32            = 65.0f32
+pub const HORDE_PBD_K_MAX: u32           = 16u32
+pub const HORDE_HDR_ALPHA_BODY: f32      = -0.7f32
+pub const HORDE_HDR_ALPHA_WEAKPOINT: f32 = -1.0f32
+
+pub const HORDE_ORRERY_CX: f32           = 0.0f32
+pub const HORDE_ORRERY_CY: f32           = 28.5f32
+pub const HORDE_ORRERY_CZ: f32           = -48.0f32
+pub const HORDE_ORRERY_R_CORE: f32       = 2.6f32
+pub const HORDE_ORRERY_R_EH: f32         = 1.55f32
+pub const HORDE_ORRERY_R_RING: f32       = 6.5f32
+pub const HORDE_ORRERY_R_MAG: f32        = 4.5f32
+
+// ---------------------------------------------------------------------------
+// 4-Tier Hierarchical Grid (HGrid) Constants
+// ---------------------------------------------------------------------------
+
+pub const HGRID_TIER_L0: u32             = 0u32
+pub const HGRID_TIER_L1: u32             = 1u32
+pub const HGRID_TIER_L2: u32             = 2u32
+pub const HGRID_TIER_AIR: u32            = 3u32
+pub const HGRID_TIER_COUNT: u32          = 4u32
+
+pub const HGRID_L0_DIM: u32              = 256u32
+pub const HGRID_L0_CELLS: u32            = 65_536u32
+pub const HGRID_L0_H: f32                = 1.0f32
+
+pub const HGRID_L1_DIM: u32              = 128u32
+pub const HGRID_L1_CELLS: u32            = 16_384u32
+pub const HGRID_L1_H: f32                = 2.0f32
+
+pub const HGRID_L2_DIM: u32              = 32u32
+pub const HGRID_L2_CELLS: u32            = 1_024u32
+pub const HGRID_L2_H: f32                = 8.0f32
+
+pub const HGRID_AIR_X: u32               = 64u32
+pub const HGRID_AIR_Y: u32               = 16u32
+pub const HGRID_AIR_Z: u32               = 64u32
+pub const HGRID_AIR_CELLS: u32           = 65_536u32
+pub const HGRID_AIR_H: f32               = 4.0f32
+pub const HGRID_AIR_Y_MIN: f32           = 0.0f32
+pub const HGRID_AIR_Y_MAX: f32           = 64.0f32
+
+pub const HGRID_L0_OFF: u32              = 0u32
+pub const HGRID_L1_OFF: u32              = 65_536u32
+pub const HGRID_L2_OFF: u32              = 81_920u32
+pub const HGRID_AIR_OFF: u32             = 82_944u32
+pub const HGRID_TOTAL_CELLS: u32         = 148_480u32
+
+pub const HGRID_MACRO_DIM: u32           = 32u32
+pub const HGRID_MACRO_CELLS: u32         = 1_024u32
+pub const HGRID_MACRO_H: f32             = 8.0f32
+
+pub const HGRID_SCAN_TG_SIZE: u32        = 256u32
+pub const HGRID_SCAN_ITEMS_PER_THR: u32  = 4u32
+pub const HGRID_SCAN_BLOCK_ELEMS: u32    = 1_024u32
+pub const HGRID_SCAN_BLOCKS: u32         = 145u32
+
+// ---------------------------------------------------------------------------
+// Enums & Bitfields (plain integer constants for zero-overhead hot loops)
+// ---------------------------------------------------------------------------
+
+pub const ARROW_KIND_PIERCE: u32         = 0u32
+pub const ARROW_KIND_SOLAR: u32          = 1u32
+pub const ARROW_KIND_VORTEX: u32         = 2u32
+pub const ARROW_KIND_VOLLEY: u32         = 3u32
+pub const ARROW_KIND_COUNT: u32          = 4u32
+
+pub const DELTA_OP_NOP: u32              = 0u32
+pub const DELTA_OP_SPAWN: u32            = 1u32
+pub const DELTA_OP_KILL: u32             = 2u32
+pub const DELTA_OP_DMG: u32              = 3u32
+pub const DELTA_OP_IMPULSE: u32          = 4u32
+pub const DELTA_OP_META: u32             = 5u32
+pub const DELTA_OP_TELEPORT: u32         = 6u32
+pub const DELTA_OP_CLEAR_ALL: u32        = 7u32
+pub const DELTA_OP_BULK_SEED: u32        = 8u32
+
+pub const AI_STATE_IDLE: u32             = 0u32
+pub const AI_STATE_SPAWN_DROP: u32       = 1u32
+pub const AI_STATE_MARCH: u32            = 2u32
+pub const AI_STATE_CHASE: u32            = 3u32
+pub const AI_STATE_ORBIT: u32            = 4u32
+pub const AI_STATE_TELEGRAPH: u32        = 5u32
+pub const AI_STATE_ATTACK: u32           = 6u32
+pub const AI_STATE_LUNGE: u32            = 7u32
+pub const AI_STATE_RECOVER: u32          = 8u32
+pub const AI_STATE_STAGGER: u32          = 9u32
+pub const AI_STATE_AIRBORNE: u32         = 10u32
+pub const AI_STATE_VORTEX_PULL: u32      = 11u32
+pub const AI_STATE_FUSE: u32             = 12u32
+pub const AI_STATE_CRASH: u32            = 13u32
+pub const AI_STATE_DYING: u32            = 14u32
+pub const AI_STATE_DEAD: u32             = 15u32
+pub const AI_STATE_COUNT: u32            = 16u32
+
+pub const HIT_FLAG_BODY: u32             = 1u32 << 0u32
+pub const HIT_FLAG_CRIT: u32             = 1u32 << 1u32
+pub const HIT_FLAG_KILL: u32             = 1u32 << 2u32
+pub const HIT_FLAG_HEAD_KILL: u32        = 1u32 << 3u32
+pub const HIT_FLAG_PIERCE: u32           = 1u32 << 4u32
+pub const HIT_FLAG_SKEWER: u32           = 1u32 << 5u32
+pub const HIT_FLAG_BLAST: u32            = 1u32 << 6u32
+pub const HIT_FLAG_CHAIN: u32            = 1u32 << 7u32
+pub const HIT_FLAG_VORTEX_DET: u32       = 1u32 << 8u32
+pub const HIT_FLAG_SOLAR_COLLAPSE: u32   = 1u32 << 9u32
+pub const HIT_FLAG_ARMOR_RICOCHET: u32   = 1u32 << 10u32
+pub const HIT_FLAG_PART_BREAK: u32       = 1u32 << 11u32
+pub const HIT_FLAG_OVERFLOW: u32         = 1u32 << 12u32
+
+pub const DEATH_CAUSE_NONE: u32          = 0u32
+pub const DEATH_CAUSE_ARROW: u32         = 1u32
+pub const DEATH_CAUSE_CRIT: u32          = 2u32
+pub const DEATH_CAUSE_PIERCE: u32        = 3u32
+pub const DEATH_CAUSE_SOLAR: u32         = 4u32
+pub const DEATH_CAUSE_VORTEX: u32        = 5u32
+pub const DEATH_CAUSE_CHAIN: u32         = 6u32
+pub const DEATH_CAUSE_CRASH: u32         = 7u32
+pub const DEATH_CAUSE_ORRERY: u32        = 8u32
+pub const DEATH_CAUSE_VOLLEY: u32        = 9u32
+pub const DEATH_CAUSE_CPU: u32           = 10u32
+pub const DEATH_CAUSE_CLEAR: u32         = 11u32
+
+pub const ENEMY_MAT_OBSIDIAN: u32        = 0u32
+pub const ENEMY_MAT_BASALT: u32          = 1u32
+pub const ENEMY_MAT_EMBER: u32           = 2u32
+pub const ENEMY_MAT_CYAN_CORE: u32       = 3u32
+pub const ENEMY_MAT_COUNT: u32           = 4u32
+
+// SlotLoc.flags (u8 for direct field ops + u32 horde_abi.h mirrors).
+pub const SLOT_ALIVE: u8                 = 1u8
+pub const SLOT_PARENT: u8                = 2u8
+pub const SLOT_CHILD: u8                 = 4u8
+pub const SLOT_ATTACHED: u8              = 8u8
+pub const SLOT_DIRTY: u8                 = 16u8
+
+pub const HORDE_SLOT_ALIVE: u32          = 1u32 << 0u32
+pub const HORDE_SLOT_PARENT: u32         = 1u32 << 1u32
+pub const HORDE_SLOT_CHILD: u32          = 1u32 << 2u32
+pub const HORDE_SLOT_ATTACHED: u32       = 1u32 << 3u32
+pub const HORDE_SLOT_DIRTY: u32          = 1u32 << 4u32
+
+// Scene-graph tier tags (SlotLoc.tier).
+pub const TIER_T0_DOMAIN: u8             = 0u8
+pub const TIER_T1_STATIC: u8             = 1u8
+pub const TIER_T2_FLAT: u8               = 2u8
+pub const TIER_T3_HIER: u8               = 3u8
+
+// Attachment.policy (u8 for direct field ops + u32 horde_abi.h mirrors).
+pub const ATTACH_CASCADE: u8             = 0u8
+pub const ATTACH_DROP: u8                = 1u8
+pub const ATTACH_TRANSFER: u8            = 2u8
+
+pub const HORDE_ATTACH_CASCADE: u32      = 0u32
+pub const HORDE_ATTACH_DROP: u32         = 1u32
+pub const HORDE_ATTACH_TRANSFER: u32     = 2u32
+
+// VortexSlot.flags
+pub const HORDE_VORTEX_ACTIVE: u32       = 1u32 << 0u32
+pub const HORDE_VORTEX_DETONATE: u32     = 1u32 << 1u32
+pub const HORDE_VORTEX_SOLAR_BOOST: u32  = 1u32 << 2u32
+
+// HordeBatchHeader.flags
+pub const HORDE_BATCH_CLEAR_ALL: u32     = 1u32 << 0u32
+pub const HORDE_BATCH_BULK_SEED: u32     = 1u32 << 1u32
+pub const HORDE_BATCH_PAUSE_SIM: u32     = 1u32 << 2u32
+pub const HORDE_BATCH_FREEZE_AI: u32     = 1u32 << 3u32
+pub const HORDE_BATCH_RUN_DIGEST: u32    = 1u32 << 4u32
+
+// HordeFrameGpu.flags
+pub const HORDE_FRAME_HIZ_VALID: u32     = 1u32 << 0u32
+pub const HORDE_FRAME_CAM_FLICK: u32     = 1u32 << 1u32
+pub const HORDE_FRAME_ENABLE_LOD4: u32   = 1u32 << 2u32
+pub const HORDE_FRAME_ENABLE_AO: u32     = 1u32 << 3u32
+pub const HORDE_FRAME_ENABLE_SHADOW: u32 = 1u32 << 4u32
+pub const HORDE_FRAME_DEBUG_LOD: u32     = 1u32 << 5u32
+
+pub const HORDE_VIS_FLYING: u32          = 1u32 << 0u32
+pub const HORDE_VIS_DYING: u32           = 1u32 << 1u32
+
+pub const HORDE_HIT_KIND_NONE: u32       = 0u32
+pub const HORDE_HIT_KIND_BODY: u32       = 1u32
+pub const HORDE_HIT_KIND_CRIT: u32       = 2u32
+pub const HORDE_HIT_KIND_BLAST: u32      = 3u32
+
+pub const HORDE_MAGNET_KEY_NONE: u32     = 0xFFFF_FFFFu32
+
+// ---------------------------------------------------------------------------
+// Bit-Packing Helpers (exact parity with horde_abi.h macros)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+pub fn pack_death_meta(arch: u32, cause: u32, gen: u32, weight_q: u32) -> u32 {
+    (arch & 0xFFu32)
+        | ((cause & 0x0Fu32) << 8u32)
+        | ((gen & 0x0Fu32) << 12u32)
+        | ((weight_q & 0xFFFFu32) << 16u32)
+}
+
+@overflow(wrap)
+pub fn pack_arrow_fp(kind: u32, pierce_left: u32, perfect: u32, gen: u32) -> u32 {
+    (kind & 0x0Fu32)
+        | ((pierce_left & 0xFFu32) << 4u32)
+        | ((perfect & 0x01u32) << 12u32)
+        | ((gen & 0xFFu32) << 13u32)
+}
+
+@overflow(wrap)
+pub fn arrow_fp_kind(fp: u32) -> u32 { fp & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn arrow_fp_pierce(fp: u32) -> u32 { (fp >> 4u32) & 0xFFu32 }
+
+@overflow(wrap)
+pub fn arrow_fp_perfect(fp: u32) -> u32 { (fp >> 12u32) & 0x01u32 }
+
+@overflow(wrap)
+pub fn arrow_fp_gen(fp: u32) -> u32 { (fp >> 13u32) & 0xFFu32 }
+
+@overflow(wrap)
+pub fn pack_blast_kg(kind: u32, gen: u32, dmg_u16: u32) -> u32 {
+    (kind & 0x0Fu32)
+        | ((gen & 0x0Fu32) << 4u32)
+        | ((dmg_u16 & 0xFFFFu32) << 16u32)
+}
+
+@overflow(wrap)
+pub fn blast_kg_kind(kg: u32) -> u32 { kg & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn blast_kg_gen(kg: u32) -> u32 { (kg >> 4u32) & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn blast_kg_dmg(kg: u32) -> u32 { (kg >> 16u32) & 0xFFFFu32 }
+
+@overflow(wrap)
+pub fn pack_hit_meta(crit: u32, kill: u32, aoe: u32, part: u32, arch: u32, dmg_u16: u32) -> u32 {
+    (crit & 0x01u32)
+        | ((kill & 0x01u32) << 1u32)
+        | ((aoe & 0x01u32) << 2u32)
+        | ((part & 0x07u32) << 3u32)
+        | ((arch & 0x07u32) << 6u32)
+        | ((dmg_u16 & 0xFFFFu32) << 16u32)
+}
+
+@overflow(wrap)
+pub fn pack_magnet_key(score_u14: u32, slot: u32) -> u32 {
+    ((score_u14 & 0x3FFFu32) << 18u32) | (slot & 0x3_FFFFu32)
+}
+
+@overflow(wrap)
+pub fn magnet_key_slot(k: u32) -> u32 { k & 0x3_FFFFu32 }
+
+@overflow(wrap)
+pub fn magnet_key_score(k: u32) -> u32 { (k >> 18u32) & 0x3FFFu32 }
+
+// ---------------------------------------------------------------------------
+// Shared C / Blood / MSL Structs (all align == 4, zero padding holes)
+// ---------------------------------------------------------------------------
+
+/// 8 B, align 4 (MSL uint2; gen == 0 is NIL, gen == 0xFFFF_FFFF is retired).
+@repr(C, nopad) @derive(Copy, Eq)
+pub struct EntityId {
+    pub index: u32,
+    pub gen: u32,
+}
+
+/// 8 B, align 4 (16 per 128 B cache line).
+@repr(C, nopad) @derive(Copy)
+pub struct SlotLoc {
+    pub row: u32,
+    pub arch: u16,
+    pub tier: u8,
+    pub flags: u8,
+}
+
+/// 32 B, align 4 (4 per 128 B cache line).
+@repr(C, nopad) @derive(Copy)
+pub struct Trs32 {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub scale: f32,
+    pub qx: f32,
+    pub qy: f32,
+    pub qz: f32,
+    pub qw: f32,
+}
+
+/// 16 B, align 4 (8 per 128 B cache line).
+@repr(C, nopad) @derive(Copy)
+pub struct HierNode {
+    pub slot: u32,
+    pub parent_slot: u32,
+    pub seen_parent_gen: u32,
+    pub flags: u32,
+}
+
+/// 48 B, align 4 (rigid 1-hop stuck arrow on T2/T3 host).
+@repr(C, nopad) @derive(Copy)
+pub struct Attachment {
+    pub qx: f32,
+    pub qy: f32,
+    pub qz: f32,
+    pub qw: f32,
+    pub lx: f32,
+    pub ly: f32,
+    pub lz: f32,
+    pub wobble_t: f32,
+    pub host: EntityId,
+    pub next_on_host: u32,
+    pub part_id: u16,
+    pub policy: u8,
+    pub flags: u8,
+}
+
+/// 128 B, align 4 (exact 1 M1 Pro cache line; SoA 4-wide AABB).
+@repr(C, nopad) @derive(Copy)
+pub struct Bvh4Node {
+    pub min_x: [f32; 4],
+    pub min_y: [f32; 4],
+    pub min_z: [f32; 4],
+    pub max_x: [f32; 4],
+    pub max_y: [f32; 4],
+    pub max_z: [f32; 4],
+    pub child: [u32; 4],
+    pub meta: [u32; 4],
+}
+
+/// 32 B, align 4 (CPU -> GPU Shared ring).
+@repr(C, nopad) @derive(Copy)
+pub struct DeltaCmd {
+    pub op: u32,
+    pub slot: u32,
+    pub gen: u32,
+    pub arg: u32,
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub pw: f32,
+}
+
+/// 64 B, align 4 (clamped to t_world on CPU before upload).
+@repr(C, nopad) @derive(Copy)
+pub struct ArrowSeg {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub r_body_pad: f32,
+    pub dx: f32,
+    pub dy: f32,
+    pub dz: f32,
+    pub aoe_radius: f32,
+    pub arrow_id: u32,
+    pub flags_pierce: u32,
+    pub damage: i32,
+    pub knockback: f32,
+    pub recent_hits: [u32; 4],
+}
+
+/// 32 B, align 4 (4 per 128 B cache line).
+@repr(C, nopad) @derive(Copy)
+pub struct BlastSlot {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub radius: f32,
+    pub impulse: f32,
+    pub kind_gen: u32,
+    pub sparks: u32,
+    pub src_arrow: u32,
+}
+
+/// 32 B, align 4 (4 * 32 B = 128 B).
+@repr(C, nopad) @derive(Copy)
+pub struct VortexSlot {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub radius: f32,
+    pub age: f32,
+    pub duration: f32,
+    pub pull_k: f32,
+    pub flags: u32,
+}
+
+/// 32 B, align 4 (matches BowDeathEvent in horde_abi.h and vfx_abi.h).
+@repr(C, nopad) @derive(Copy)
+pub struct DeathEvent {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub radius: f32,
+    pub imp_xy_f16: u32,
+    pub imp_z_e_f16: u32,
+    pub meta: u32,
+    pub seed: u32,
+}
+
+/// 32 B, align 4 (GPU -> CPU Shared ring, cap 512/frame).
+@repr(C, nopad) @derive(Copy)
+pub struct HitEvent {
+    pub hx: f32,
+    pub hy: f32,
+    pub hz: f32,
+    pub t: f32,
+    pub entity_id: u32,
+    pub entity_gen: u32,
+    pub arrow_id: u32,
+    pub meta: u32,
+}
+
+/// 16 B, align 4 (u32-only for MSL parity).
+@repr(C, nopad) @derive(Copy)
+pub struct AiCore {
+    pub bits: u32,
+    pub timers: u32,
+    pub vitals: u32,
+    pub intent: u32,
+}
+
+/// 64 B, align 4 (16 x 4 B scalars).
+@repr(C, nopad) @derive(Copy)
+pub struct ArchSpec {
+    pub radius: f32,
+    pub height: f32,
+    pub head_y: f32,
+    pub head_r: f32,
+    pub speed_min: f32,
+    pub speed_max: f32,
+    pub hp: i32,
+    pub crit_mult: f32,
+    pub mass_inv: f32,
+    pub blast_r: f32,
+    pub is_flying: u32,
+    pub hgrid_tier: u32,
+    pub score_val: u32,
+    pub hover_y: f32,
+    pub armor_mult: f32,
+    pub head_part_id: u32,
+}
+
+/// 64 B, align 4 (Shared RING=3, read at F-2).
+@repr(C, nopad) @derive(Copy)
+pub struct CombatReadback {
+    pub kills_total: u32,
+    pub kills_head: u32,
+    pub kills_pierce: u32,
+    pub kills_blast: u32,
+    pub kills_vortex: u32,
+    pub kills_chain: u32,
+    pub max_skewer: u32,
+    pub max_chain_gen: u32,
+    pub alive_count: u32,
+    pub best_magnet_key: u32,
+    pub hit_flags: u32,
+    pub blasts_fired: u32,
+    pub frame_tick: u32,
+    pub hit_event_count: u32,
+    pub death_event_count: u32,
+    pub pad0: u32,
+}
+
+/// 16,640 B = 65 * 256 B, align 4 (per-ring-slot GPU -> CPU readback block).
+@repr(C, nopad) @derive(Copy)
+pub struct HordeReadbackSlot {
+    pub summary: CombatReadback,
+    pub pad_hdr: [u32; 48],
+    pub hits: [HitEvent; 512],
+}
+
+/// 64 B, align 4.
+@repr(C, nopad) @derive(Copy)
+pub struct HordeBatchHeader {
+    pub tick: u32,
+    pub flags: u32,
+    pub target_count: u32,
+    pub active_cap: u32,
+    pub delta_count: u32,
+    pub arrow_count: u32,
+    pub blast_count: u32,
+    pub vortex_count: u32,
+    pub attach_count: u32,
+    pub seed: u32,
+    pub bulk_seed_count: u32,
+    pub pad0: u32,
+    pub sim_dt: f32,
+    pub sim_time: f32,
+    pub lod_bias: f32,
+    pub player_radius: f32,
+}
+
+/// 640 B = 5 * 128 B, align 4 (decoupled per-frame horde camera/world uniform).
+@repr(C, nopad) @derive(Copy)
+pub struct HordeFrameGpu {
+    pub view_proj: [f32; 16],
+    pub inv_view_proj: [f32; 16],
+    pub light_view_proj: [f32; 16],
+    pub view_mat: [f32; 16],
+    pub proj_mat: [f32; 16],
+    pub frustum_planes: [f32; 24],
+    pub shadow_planes: [f32; 24],
+    pub cam_x: f32,
+    pub cam_y: f32,
+    pub cam_z: f32,
+    pub time: f32,
+    pub sun_x: f32,
+    pub sun_y: f32,
+    pub sun_z: f32,
+    pub dt: f32,
+    pub player_x: f32,
+    pub player_y: f32,
+    pub player_z: f32,
+    pub water_y: f32,
+    pub aim_dx: f32,
+    pub aim_dy: f32,
+    pub aim_dz: f32,
+    pub lod_bias: f32,
+    pub width: u32,
+    pub height: u32,
+    pub tick: u32,
+    pub flags: u32,
+    pub active_cap: u32,
+    pub magnet_on: u32,
+    pub seed: u32,
+    pub pad0: u32,
+    pub orrery_cx: f32,
+    pub orrery_cy: f32,
+    pub orrery_cz: f32,
+    pub orrery_shock_r: f32,
+    pub orrery_shock_str: f32,
+    pub near_z: f32,
+    pub far_z: f32,
+    pub shadow_half: f32,
+}
+
+/// 146,944 B = 574 * 256 B, align 4 (contiguous CPU -> GPU staging block).
+@repr(C, nopad) @derive(Copy)
+pub struct HordeBatch {
+    pub header: HordeBatchHeader,
+    pub pad_hdr: [u32; 48],
+    pub deltas: [DeltaCmd; 4096],
+    pub arrows: [ArrowSeg; 128],
+    pub blasts: [BlastSlot; 32],
+    pub vortices: [VortexSlot; 4],
+    pub pad_vtx: [u32; 32],
+    pub attachments: [Attachment; 128],
+}

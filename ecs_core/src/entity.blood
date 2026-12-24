@@ -1,0 +1,275 @@
+/// Generational 64-bit EntityId allocator with SlotLoc metadata, permanent
+/// retirement at gen == 0xFFFF_FFFF, and a 3-frame GPU-quarantined FIFO ring.
+namespace ecs_core;
+
+pub const MAX_ENTITY_INDEX: u32 = 0x7FFF_FFFFu32
+
+pub fn EntityId.nil() -> EntityId {
+    EntityId { index: SLOT_NIL, gen: 0u32 }
+}
+
+pub fn EntityId.is_nil(id: EntityId) -> bool {
+    id.gen == 0u32
+}
+
+pub fn EntityId.is_temp(id: EntityId) -> bool {
+    (id.index & TEMP_BIT) != 0u32 && id.index != SLOT_NIL && id.gen == 0u32
+}
+
+pub fn SlotLoc.empty() -> SlotLoc {
+    SlotLoc { row: SLOT_NIL, arch: 0u16, tier: TIER_T2_FLAT, flags: 0u8 }
+}
+
+@overflow(wrap)
+priv fn next_pow2_min16(n: u64) -> u64 {
+    let p: u64 = 16u64
+    while p < n {
+        p = p << 1u64
+    }
+    p
+}
+
+/// Single-authority CPU entity slot allocator.
+///
+/// Quarantine invariant (triple-buffered GPU ring, RING_COUNT = 3):
+/// - Retired slots are pushed to `free_fifo[tail & ring_mask]` with `gens[slot]`
+///   already incremented (so even a bare `gens[slot] == id.gen` GPU check fails
+///   immediately while quarantined).
+/// - At `advance_frame()`, `epoch_end[frame & 3] = tail`, `frame += 1`, and
+///   `ready_end = epoch_end[(frame + 1) & 3]`.
+/// - A slot freed in frame `f` is NOT exposed in `f`, `f+1`, or `f+2`; it first
+///   becomes eligible in frame `f+3` (after 3 `advance_frame()` calls), and is
+///   only popped once `ready_len >= min_free` (or `slot_count >= max_cap`).
+pub struct Entities {
+    pub gens: Vec<u32>,
+    pub locs: Vec<SlotLoc>,
+    pub free_fifo: Vec<u32>,
+    pub ring_mask: u64,
+    pub head: u64,
+    pub tail: u64,
+    pub ready_end: u64,
+    pub epoch_end: [u64; 4],
+    pub frame: u64,
+    pub min_free: u64,
+    pub max_cap: u32,
+    pub alive: u32,
+    pub retired: u32,
+}
+
+/// Creates an allocator pre-reserved for `cap` slots (growable up to `MAX_ENTITY_INDEX`).
+pub fn Entities.new(cap: u32, min_free: u32) -> Entities {
+    Entities.with_max_cap(cap, MAX_ENTITY_INDEX, min_free)
+}
+
+/// Creates a fixed-ceiling allocator pre-reserved for `cap` slots (`max_cap == cap`).
+pub fn Entities.bounded(cap: u32, min_free: u32) -> Entities {
+    let mc: u32 = if cap > MAX_ENTITY_INDEX { MAX_ENTITY_INDEX } else { cap }
+    Entities.with_max_cap(mc, mc, min_free)
+}
+
+/// Creates an allocator pre-reserved for `cap` slots with hard ceiling `max_cap`.
+pub fn Entities.with_max_cap(cap: u32, max_cap: u32, min_free: u32) -> Entities {
+    let mc: u32 = if max_cap > MAX_ENTITY_INDEX { MAX_ENTITY_INDEX } else { max_cap }
+    let c64: u64 = cap.to_u64()
+    let ring_len: u64 = next_pow2_min16(c64)
+    Entities {
+        gens: Vec.with_capacity<u32>(c64),
+        locs: Vec.with_capacity<SlotLoc>(c64),
+        free_fifo: Vec.filled<u32>(ring_len, SLOT_NIL),
+        ring_mask: ring_len - 1u64,
+        head: 0u64,
+        tail: 0u64,
+        ready_end: 0u64,
+        epoch_end: [0u64, 0u64, 0u64, 0u64],
+        frame: 0u64,
+        min_free: min_free.to_u64(),
+        max_cap: mc,
+        alive: 0u32,
+        retired: 0u32,
+    }
+}
+
+@overflow(wrap)
+priv fn grow_free_ring(mut e: Entities) {
+    let old_len: u64 = e.free_fifo.len()
+    let new_len: u64 = old_len << 1u64
+    let new_mask: u64 = new_len - 1u64
+    let next: Vec<u32> = Vec.filled<u32>(new_len, SLOT_NIL)
+    let cur: u64 = e.head
+    while cur != e.tail {
+        next[cur & new_mask] = e.free_fifo[cur & e.ring_mask]
+        cur += 1u64
+    }
+    e.free_fifo = move next
+    e.ring_mask = new_mask
+}
+
+/// Allocates a live entity with default metadata (`arch = 0`, `tier = TIER_T2_FLAT`).
+pub fn Entities.spawn(mut e: Entities) -> EntityId {
+    Entities.spawn_with(mut e, 0u16, TIER_T2_FLAT)
+}
+
+/// Allocates a live entity with explicit `arch` and `tier`.
+/// Returns `EntityId.nil()` only if `max_cap` is reached with no ready free slot.
+@overflow(wrap)
+pub fn Entities.spawn_with(mut e: Entities, arch: u16, tier: u8) -> EntityId {
+    let ready: u64 = e.ready_end - e.head
+    let at_cap: bool = e.gens.len() >= e.max_cap.to_u64()
+    if ready > 0u64 && (ready >= e.min_free || at_cap) {
+        let idx: u32 = e.free_fifo[e.head & e.ring_mask]
+        e.free_fifo[e.head & e.ring_mask] = SLOT_NIL
+        e.head += 1u64
+        let i64: u64 = idx.to_u64()
+        let g: u32 = e.gens[i64]
+        e.locs[i64] = SlotLoc { row: idx, arch: arch, tier: tier, flags: SLOT_ALIVE }
+        e.alive += 1u32
+        return EntityId { index: idx, gen: g }
+    }
+    if at_cap {
+        return EntityId.nil()
+    }
+    let idx: u32 = e.gens.len().to_u32()
+    e.gens.push(1u32)
+    e.locs.push(SlotLoc { row: idx, arch: arch, tier: tier, flags: SLOT_ALIVE })
+    e.alive += 1u32
+    EntityId { index: idx, gen: 1u32 }
+}
+
+/// Despawns `id` if currently alive. Returns `true` iff `id` was alive.
+/// Increments generation immediately; if it hits `GEN_RETIRED` (`0xFFFF_FFFF`),
+/// the slot is permanently retired and never pushed back to the free ring.
+@overflow(wrap)
+pub fn Entities.despawn(mut e: Entities, id: EntityId) -> bool {
+    if !Entities.is_alive(e, id) {
+        return false
+    }
+    let i64: u64 = id.index.to_u64()
+    e.locs[i64] = SlotLoc.empty()
+    e.alive -= 1u32
+    let cur_gen: u32 = e.gens[i64]
+    if cur_gen >= GEN_RETIRED - 1u32 {
+        e.gens[i64] = GEN_RETIRED
+        e.retired += 1u32
+        return true
+    }
+    e.gens[i64] = cur_gen + 1u32
+    if (e.tail - e.head) >= e.free_fifo.len() {
+        grow_free_ring(mut e)
+    }
+    e.free_fifo[e.tail & e.ring_mask] = id.index
+    e.tail += 1u64
+    true
+}
+
+/// Stamps the current frame's retirement watermark and exposes slots that have
+/// completed 3 full quarantine frames.
+@overflow(wrap)
+pub fn Entities.advance_frame(mut e: Entities) {
+    e.epoch_end[e.frame & 3u64] = e.tail
+    e.frame += 1u64
+    e.ready_end = e.epoch_end[(e.frame + 1u64) & 3u64]
+}
+
+/// Returns `true` iff `id` refers to a currently live, non-retired entity.
+pub fn Entities.is_alive(e: Entities, id: EntityId) -> bool {
+    if id.gen == 0u32 || id.gen == GEN_RETIRED {
+        return false
+    }
+    if (id.index & TEMP_BIT) != 0u32 {
+        return false
+    }
+    let i64: u64 = id.index.to_u64()
+    if i64 >= e.gens.len() {
+        return false
+    }
+    e.gens[i64] == id.gen && (e.locs[i64].flags & SLOT_ALIVE) != 0u8
+}
+
+/// Returns `true` iff `index` has been permanently retired (`gen == 0xFFFF_FFFF`).
+pub fn Entities.is_retired(e: Entities, index: u32) -> bool {
+    let i64: u64 = index.to_u64()
+    if i64 >= e.gens.len() {
+        return false
+    }
+    e.gens[i64] == GEN_RETIRED
+}
+
+/// Reconstructs the live `EntityId` for `slot`, or `EntityId.nil()` if dead/OOB.
+pub fn Entities.handle(e: Entities, slot: u64) -> EntityId {
+    if slot >= e.gens.len() {
+        return EntityId.nil()
+    }
+    if (e.locs[slot].flags & SLOT_ALIVE) == 0u8 {
+        return EntityId.nil()
+    }
+    let g: u32 = e.gens[slot]
+    if g == 0u32 || g == GEN_RETIRED {
+        return EntityId.nil()
+    }
+    EntityId { index: slot.to_u32(), gen: g }
+}
+
+pub fn Entities.loc(e: Entities, index: u32) -> SlotLoc {
+    let i64: u64 = index.to_u64()
+    if i64 >= e.locs.len() {
+        return SlotLoc.empty()
+    }
+    e.locs[i64]
+}
+
+pub fn Entities.set_loc(mut e: Entities, index: u32, loc: SlotLoc) {
+    let i64: u64 = index.to_u64()
+    if i64 < e.locs.len() {
+        e.locs[i64] = loc
+    }
+}
+
+pub fn Entities.set_flag(mut e: Entities, index: u32, flag: u8) {
+    let i64: u64 = index.to_u64()
+    if i64 < e.locs.len() {
+        e.locs[i64].flags = e.locs[i64].flags | flag
+    }
+}
+
+pub fn Entities.clear_flag(mut e: Entities, index: u32, flag: u8) {
+    let i64: u64 = index.to_u64()
+    if i64 < e.locs.len() {
+        e.locs[i64].flags = e.locs[i64].flags & (0xFFu8 ^ flag)
+    }
+}
+
+pub fn Entities.has_flag(e: Entities, index: u32, flag: u8) -> bool {
+    let i64: u64 = index.to_u64()
+    if i64 >= e.locs.len() {
+        return false
+    }
+    (e.locs[i64].flags & flag) != 0u8
+}
+
+pub fn Entities.alive_count(e: Entities) -> u32 { e.alive }
+
+pub fn Entities.slot_count(e: Entities) -> u32 { e.gens.len().to_u32() }
+
+pub fn Entities.retired_count(e: Entities) -> u32 { e.retired }
+
+@overflow(wrap)
+pub fn Entities.ready_len(e: Entities) -> u64 { e.ready_end - e.head }
+
+@overflow(wrap)
+pub fn Entities.quarantined_len(e: Entities) -> u64 { e.tail - e.ready_end }
+
+@overflow(wrap)
+pub fn Entities.free_len(e: Entities) -> u64 { e.tail - e.head }
+
+/// Resets all entity slots and quarantine state while retaining heap capacity.
+pub fn Entities.clear(mut e: Entities) {
+    e.gens.clear()
+    e.locs.clear()
+    e.head = 0u64
+    e.tail = 0u64
+    e.ready_end = 0u64
+    e.epoch_end = [0u64, 0u64, 0u64, 0u64]
+    e.frame = 0u64
+    e.alive = 0u32
+    e.retired = 0u32
+}

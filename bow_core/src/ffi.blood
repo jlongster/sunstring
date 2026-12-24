@@ -1,0 +1,640 @@
+/// Exported bow_core C ABI wrappers (v2 compat + v3 pinned-handle WorldV3 API).
+namespace bow_core;
+
+const HORDE_BATCH_OFF_DELTAS: u64 = 256u64
+const HORDE_BATCH_OFF_ARROWS: u64 = 131328u64
+const HORDE_BATCH_OFF_BLASTS: u64 = 139520u64
+const HORDE_BATCH_OFF_VORTICES: u64 = 140544u64
+const HORDE_BATCH_OFF_ATTACHMENTS: u64 = 140800u64
+
+@export("bow_abi_version")
+pub fn bow_abi_version() -> u32 {
+    3u32
+}
+
+@export("bow_sim_size")
+pub fn bow_sim_size() -> u32 {
+    std.mem.size_of<Sim>().to_u32()
+}
+
+@export("bow_sim_init")
+pub fn bow_sim_init(state: std.ffi.MutPtr<u8>, state_len: u32, seed: u32) -> u32 {
+    if state.raw() == 0u64 { return 0u32 }
+    if state_len.to_u64() < std.mem.size_of<Sim>() { return 0u32 }
+    provide { std.Unsafe } {
+        let p: std.ffi.MutPtr<Sim> = std.ffi.MutPtr.from_raw<Sim>(state.raw())
+        let s: Sim = Sim.init(seed)
+        p.write(move s)
+    }
+    1u32
+}
+
+@export("bow_sim_set_pose")
+pub fn bow_sim_set_pose(
+    state: std.ffi.MutPtr<u8>,
+    x: f32,
+    z: f32,
+    yaw_rad: f32,
+    pitch_rad: f32,
+) -> u32 {
+    if state.raw() == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let sp: std.ffi.MutPtr<Sim> = std.ffi.MutPtr.from_raw<Sim>(state.raw())
+        let s: Sim = sp.read()
+        Sim.set_pose(mut s, x, z, yaw_rad, pitch_rad)
+        sp.write(move s)
+    }
+    1u32
+}
+
+@export("bow_sim_step")
+pub fn bow_sim_step(
+    state: std.ffi.MutPtr<u8>,
+    in_ptr: std.ffi.Ptr<BowInput>,
+    stats_ptr: Option<std.ffi.Ptr<BowStats>>,
+    out_ptr: std.ffi.MutPtr<BowFrame>,
+) -> u32 {
+    if state.raw() == 0u64 || out_ptr.raw() == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let sp: std.ffi.MutPtr<Sim> = std.ffi.MutPtr.from_raw<Sim>(state.raw())
+        let s: Sim = sp.read()
+        let inp: BowInput = if in_ptr.raw() == 0u64 { zero_input() } else { in_ptr.read() }
+        let st: BowStats = match stats_ptr {
+            Option.Some(p) => p.read(),
+            Option.None => zero_stats(),
+        }
+        let fr: BowFrame = zero_frame()
+        let n: u32 = Sim.step(mut s, inp, st, mut fr)
+        out_ptr.write(move fr)
+        sp.write(move s)
+        n
+    }
+}
+
+@export("bow_sim_digest")
+pub fn bow_sim_digest(state: std.ffi.Ptr<u8>) -> u64 {
+    if state.raw() == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let p: std.ffi.Ptr<Sim> = std.ffi.Ptr.from_raw<Sim>(state.raw())
+        let s: Sim = p.read()
+        s.digest
+    }
+}
+
+@export("bow_terrain_height")
+pub fn bow_terrain_height(x: f32, z: f32) -> f32 {
+    terrain_height(x, z)
+}
+
+@export("bow_path_factor")
+pub fn bow_path_factor(x: f32, z: f32) -> f32 {
+    path_factor(x, z)
+}
+
+priv fn ffi_write_props(s: Sim, out_ptr: std.ffi.MutPtr<BowProp>, max_props: u32) -> u32 needs { std.Unsafe } {
+    let n: u32 = if s.prop_count < max_props { s.prop_count } else { max_props }
+    let i: u32 = 0u32
+    while i < n {
+        let item: BowProp = s.props[i.to_u64()]
+        out_ptr.write_at(i.to_u64(), move item)
+        i += 1u32
+    }
+    n
+}
+
+priv fn ffi_write_arrows(s: Sim, out_ptr: std.ffi.MutPtr<BowArrow>, max_count: u32) -> u32 needs { std.Unsafe } {
+    let written: u32 = 0u32
+    let i: u32 = 0u32
+    while i < MAX_ARROWS && written < max_count {
+        let a: ArrowSlot = s.arrows[i.to_u64()]
+        if a.state != ARROW_NONE {
+            let spd: f32 = (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz).sqrt()
+            let rec: BowArrow = BowArrow {
+                px: a.px, py: a.py, pz: a.pz, speed: spd,
+                dx: a.dx, dy: a.dy, dz: a.dz, wobble: a.wobble,
+                age: a.age, state: a.state, id: a.id, pad0: 0u32,
+            }
+            out_ptr.write_at(written.to_u64(), move rec)
+            written += 1u32
+        }
+        i += 1u32
+    }
+    written
+}
+
+priv fn ffi_write_platforms(s: Sim, out_ptr: std.ffi.MutPtr<BowPlatform>, max_count: u32) -> u32 needs { std.Unsafe } {
+    let n: u32 = if s.platform_count < max_count { s.platform_count } else { max_count }
+    let i: u32 = 0u32
+    while i < n {
+        let item: BowPlatform = s.platforms[i.to_u64()]
+        out_ptr.write_at(i.to_u64(), move item)
+        i += 1u32
+    }
+    n
+}
+
+priv fn ffi_write_events(s: Sim, out_ptr: std.ffi.MutPtr<BowEvent>, max_count: u32) -> u32 needs { std.Unsafe } {
+    let n: u32 = if s.event_count < max_count { s.event_count } else { max_count }
+    let i: u32 = 0u32
+    while i < n {
+        let ev: BowEvent = s.events[i.to_u64()]
+        out_ptr.write_at(i.to_u64(), move ev)
+        i += 1u32
+    }
+    n
+}
+
+@export("bow_fill_props")
+pub fn bow_fill_props(state: std.ffi.Ptr<u8>, out_ptr: std.ffi.MutPtr<BowProp>, max_props: u32) -> u32 {
+    if state.raw() == 0u64 || out_ptr.raw() == 0u64 || max_props == 0u32 { return 0u32 }
+    provide { std.Unsafe } {
+        let sp: std.ffi.Ptr<Sim> = std.ffi.Ptr.from_raw<Sim>(state.raw())
+        let s: Sim = sp.read()
+        ffi_write_props(s, out_ptr, max_props)
+    }
+}
+
+@export("bow_fill_arrows")
+pub fn bow_fill_arrows(state: std.ffi.Ptr<u8>, out_ptr: std.ffi.MutPtr<BowArrow>, max_count: u32) -> u32 {
+    if state.raw() == 0u64 || out_ptr.raw() == 0u64 || max_count == 0u32 { return 0u32 }
+    provide { std.Unsafe } {
+        let sp: std.ffi.Ptr<Sim> = std.ffi.Ptr.from_raw<Sim>(state.raw())
+        let s: Sim = sp.read()
+        ffi_write_arrows(s, out_ptr, max_count)
+    }
+}
+
+@export("bow_fill_events")
+pub fn bow_fill_events(state: std.ffi.Ptr<u8>, out_ptr: std.ffi.MutPtr<BowEvent>, max_count: u32) -> u32 {
+    if state.raw() == 0u64 || out_ptr.raw() == 0u64 || max_count == 0u32 { return 0u32 }
+    provide { std.Unsafe } {
+        let sp: std.ffi.Ptr<Sim> = std.ffi.Ptr.from_raw<Sim>(state.raw())
+        let s: Sim = sp.read()
+        ffi_write_events(s, out_ptr, max_count)
+    }
+}
+
+// ============================================================================
+// bow v3 pinned-handle C ABI (std.hot heap-owned WorldV3, never copied by value)
+// ============================================================================
+
+priv fn ffi_copy_vfx_batch_active(src: vfx_core.VfxBatch, dst: std.ffi.MutPtr<vfx_core.VfxBatch>) needs { std.Unsafe } {
+    let base: u64 = dst.raw()
+    if base == 0u64 { return }
+    let hp: std.ffi.MutPtr<vfx_core.VfxHeader> = std.ffi.MutPtr.from_raw<vfx_core.VfxHeader>(base + vfx_core.VFX_BATCH_OFF_HEADER.to_u64())
+    let hdr: vfx_core.VfxHeader = src.header
+    hp.write(move hdr)
+
+    let op: std.ffi.MutPtr<vfx_core.VfxOrreryState> = std.ffi.MutPtr.from_raw<vfx_core.VfxOrreryState>(base + vfx_core.VFX_BATCH_OFF_ORRERY.to_u64())
+    let orr: vfx_core.VfxOrreryState = src.orrery
+    op.write(move orr)
+
+    let cc: u32 = if src.header.cmd_count < vfx_core.VFX_MAX_CMDS { src.header.cmd_count } else { vfx_core.VFX_MAX_CMDS }
+    let cp: std.ffi.MutPtr<vfx_core.VfxEmitterCmd> = std.ffi.MutPtr.from_raw<vfx_core.VfxEmitterCmd>(base + vfx_core.VFX_BATCH_OFF_CMDS.to_u64())
+    let pp: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw<u32>(base + vfx_core.VFX_BATCH_OFF_CMD_PREFIX.to_u64())
+    let ci: u32 = 0u32
+    while ci < cc {
+        let cmd: vfx_core.VfxEmitterCmd = src.cmds[ci.to_u64()]
+        let pfx: u32 = src.cmd_prefix[ci.to_u64()]
+        cp.write_at(ci.to_u64(), move cmd)
+        pp.write_at(ci.to_u64(), move pfx)
+        ci += 1u32
+    }
+
+    let fc: u32 = if src.header.force_count < vfx_core.VFX_MAX_FORCES { src.header.force_count } else { vfx_core.VFX_MAX_FORCES }
+    let fp: std.ffi.MutPtr<vfx_core.VfxForceField> = std.ffi.MutPtr.from_raw<vfx_core.VfxForceField>(base + vfx_core.VFX_BATCH_OFF_FORCES.to_u64())
+    let fi: u32 = 0u32
+    while fi < fc {
+        let ff: vfx_core.VfxForceField = src.forces[fi.to_u64()]
+        fp.write_at(fi.to_u64(), move ff)
+        fi += 1u32
+    }
+
+    // Copy all 64 proxy light slots (2 KB) so unused reserved slots stay cleanly zeroed.
+    let lp: std.ffi.MutPtr<vfx_core.VfxProxyLight> = std.ffi.MutPtr.from_raw<vfx_core.VfxProxyLight>(base + vfx_core.VFX_BATCH_OFF_LIGHTS.to_u64())
+    let li: u32 = 0u32
+    while li < vfx_core.VFX_MAX_LIGHTS {
+        let l: vfx_core.VfxProxyLight = src.lights[li.to_u64()]
+        lp.write_at(li.to_u64(), move l)
+        li += 1u32
+    }
+
+    let dc: u32 = if src.header.dist_count < vfx_core.VFX_MAX_DISTORTERS { src.header.dist_count } else { vfx_core.VFX_MAX_DISTORTERS }
+    let dp: std.ffi.MutPtr<vfx_core.VfxDistorter> = std.ffi.MutPtr.from_raw<vfx_core.VfxDistorter>(base + vfx_core.VFX_BATCH_OFF_DISTORTERS.to_u64())
+    let di: u32 = 0u32
+    while di < dc {
+        let d: vfx_core.VfxDistorter = src.distorters[di.to_u64()]
+        dp.write_at(di.to_u64(), move d)
+        di += 1u32
+    }
+}
+
+priv fn ffi_copy_horde_batch_active(src: ecs_core.HordeBatch, dst: std.ffi.MutPtr<ecs_core.HordeBatch>) needs { std.Unsafe } {
+    let base: u64 = dst.raw()
+    if base == 0u64 { return }
+    let hp: std.ffi.MutPtr<ecs_core.HordeBatchHeader> = std.ffi.MutPtr.from_raw<ecs_core.HordeBatchHeader>(base)
+    let hdr: ecs_core.HordeBatchHeader = src.header
+    hp.write(move hdr)
+
+    let dc: u32 = if src.header.delta_count < ecs_core.HORDE_MAX_DELTAS { src.header.delta_count } else { ecs_core.HORDE_MAX_DELTAS }
+    let dp: std.ffi.MutPtr<ecs_core.DeltaCmd> = std.ffi.MutPtr.from_raw<ecs_core.DeltaCmd>(base + HORDE_BATCH_OFF_DELTAS)
+    let di: u32 = 0u32
+    while di < dc {
+        let d: ecs_core.DeltaCmd = src.deltas[di.to_u64()]
+        dp.write_at(di.to_u64(), move d)
+        di += 1u32
+    }
+
+    let ac: u32 = if src.header.arrow_count < ecs_core.HORDE_MAX_ARROW_SEGS { src.header.arrow_count } else { ecs_core.HORDE_MAX_ARROW_SEGS }
+    let ap: std.ffi.MutPtr<ecs_core.ArrowSeg> = std.ffi.MutPtr.from_raw<ecs_core.ArrowSeg>(base + HORDE_BATCH_OFF_ARROWS)
+    let ai: u32 = 0u32
+    while ai < ac {
+        let a: ecs_core.ArrowSeg = src.arrows[ai.to_u64()]
+        ap.write_at(ai.to_u64(), move a)
+        ai += 1u32
+    }
+
+    let bc: u32 = if src.header.blast_count < ecs_core.HORDE_MAX_BLASTS { src.header.blast_count } else { ecs_core.HORDE_MAX_BLASTS }
+    let bp: std.ffi.MutPtr<ecs_core.BlastSlot> = std.ffi.MutPtr.from_raw<ecs_core.BlastSlot>(base + HORDE_BATCH_OFF_BLASTS)
+    let bi: u32 = 0u32
+    while bi < bc {
+        let b: ecs_core.BlastSlot = src.blasts[bi.to_u64()]
+        bp.write_at(bi.to_u64(), move b)
+        bi += 1u32
+    }
+
+    let vp: std.ffi.MutPtr<ecs_core.VortexSlot> = std.ffi.MutPtr.from_raw<ecs_core.VortexSlot>(base + HORDE_BATCH_OFF_VORTICES)
+    let vi: u32 = 0u32
+    while vi < ecs_core.HORDE_MAX_VORTICES {
+        let v: ecs_core.VortexSlot = src.vortices[vi.to_u64()]
+        vp.write_at(vi.to_u64(), move v)
+        vi += 1u32
+    }
+
+    let tc: u32 = if src.header.attach_count < ecs_core.HORDE_MAX_ATTACHMENTS { src.header.attach_count } else { ecs_core.HORDE_MAX_ATTACHMENTS }
+    let tp: std.ffi.MutPtr<ecs_core.Attachment> = std.ffi.MutPtr.from_raw<ecs_core.Attachment>(base + HORDE_BATCH_OFF_ATTACHMENTS)
+    let ti: u32 = 0u32
+    while ti < tc {
+        let at: ecs_core.Attachment = src.attachments[ti.to_u64()]
+        tp.write_at(ti.to_u64(), move at)
+        ti += 1u32
+    }
+}
+
+@export("bow_v3_create")
+pub fn bow_v3_create(seed: u32, initial_horde: u32, vfx_on: u32) -> u64 {
+    let w: WorldV3 = WorldV3.init(seed, initial_horde, vfx_on)
+    match std.hot.try_box_new<WorldV3>(move w) {
+        Result.Ok(h) => h,
+        Result.Err(_w) => 0u64,
+    }
+}
+
+@export("bow_v3_destroy")
+pub fn bow_v3_destroy(handle: u64) {
+    if handle == 0u64 { return }
+    let _ok: bool = std.hot.try_box_drop<WorldV3>(handle)
+}
+
+@export("bow_v3_set_pose")
+pub fn bow_v3_set_pose(handle: u64, x: f32, z: f32, yaw_rad: f32, pitch_rad: f32) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(handle, |mut w: WorldV3| -> u32 {
+        WorldV3.set_pose(mut w, x, z, yaw_rad, pitch_rad)
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_set_pose3")
+pub fn bow_v3_set_pose3(
+    handle: u64,
+    x: f32,
+    y: f32,
+    z: f32,
+    yaw_rad: f32,
+    pitch_rad: f32,
+    god_mode: u32,
+) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(handle, |mut w: WorldV3| -> u32 {
+        WorldV3.set_pose3(mut w, x, y, z, yaw_rad, pitch_rad, god_mode)
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_set_arrow_kind")
+pub fn bow_v3_set_arrow_kind(handle: u64, kind: u32) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(handle, |mut w: WorldV3| -> u32 {
+        WorldV3.set_arrow_kind(mut w, kind)
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_set_horde_target")
+pub fn bow_v3_set_horde_target(handle: u64, count: u32) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(handle, |mut w: WorldV3| -> u32 {
+        WorldV3.set_horde_target(mut w, count)
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_trigger_orrery_hit")
+pub fn bow_v3_trigger_orrery_hit(handle: u64, is_core: u32) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(handle, |mut w: WorldV3| -> u32 {
+        WorldV3.trigger_orrery_hit(mut w, is_core)
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_step")
+pub fn bow_v3_step(
+    handle: u64,
+    in_ptr: Option<std.ffi.Ptr<BowInput>>,
+    stats_ptr: Option<std.ffi.Ptr<BowStats>>,
+    combat_ptr: Option<std.ffi.Ptr<ecs_core.CombatReadback>>,
+    hits_ptr: Option<std.ffi.Ptr<ecs_core.HitEvent>>,
+    hit_count: u32,
+    vfx_budget_q: f32,
+    horde_lod_bias: f32,
+    out_frame: Option<std.ffi.MutPtr<BowFrame>>,
+    out_vfx: Option<std.ffi.MutPtr<vfx_core.VfxBatch>>,
+    out_horde: Option<std.ffi.MutPtr<ecs_core.HordeBatch>>,
+) -> u32 {
+    if handle == 0u64 { return 0u32 }
+    let res: Option<u32> = std.hot.try_with_box_mut<WorldV3, u32>(handle, |mut w: WorldV3| -> u32 {
+        provide { std.Unsafe } {
+            let inp: BowInput = match in_ptr {
+                Option.Some(p) => if p.raw() == 0u64 { zero_input() } else { p.read() },
+                Option.None => zero_input(),
+            }
+            let st: BowStats = match stats_ptr {
+                Option.Some(p) => if p.raw() == 0u64 { zero_stats() } else { p.read() },
+                Option.None => zero_stats(),
+            }
+            let has_rb: bool = false
+            let rb: ecs_core.CombatReadback = match combat_ptr {
+                Option.Some(p) => if p.raw() == 0u64 {
+                    zero_combat_readback()
+                } else {
+                    has_rb = true
+                    p.read()
+                },
+                Option.None => zero_combat_readback(),
+            }
+            w.hit_scratch.clear()
+            match hits_ptr {
+                Option.Some(hp) => {
+                    if hp.raw() != 0u64 && hit_count > 0u32 {
+                        let hn: u32 = if hit_count < ecs_core.HORDE_MAX_HIT_EVENTS { hit_count } else { ecs_core.HORDE_MAX_HIT_EVENTS }
+                        let i: u32 = 0u32
+                        while i < hn {
+                            let ev: ecs_core.HitEvent = hp.read_at(i.to_u64())
+                            w.hit_scratch.push(ev)
+                            i += 1u32
+                        }
+                    }
+                },
+                Option.None => {},
+            }
+
+            let fr: BowFrame = zero_frame()
+            let n: u32 = WorldV3.step_buffered(mut w, inp, st, has_rb, rb, vfx_budget_q, horde_lod_bias, mut fr)
+
+            match out_frame {
+                Option.Some(fp) => {
+                    if fp.raw() != 0u64 { fp.write(move fr) }
+                },
+                Option.None => {},
+            }
+            match out_vfx {
+                Option.Some(vp) => ffi_copy_vfx_batch_active(w.vfx_batch, vp),
+                Option.None => {},
+            }
+            match out_horde {
+                Option.Some(hp) => ffi_copy_horde_batch_active(w.horde_batch, hp),
+                Option.None => {},
+            }
+            n
+        }
+    })
+    match res {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_digest")
+pub fn bow_v3_digest(handle: u64) -> u64 {
+    if handle == 0u64 { return 0u64 }
+    match std.hot.try_with_box<WorldV3, u64>(handle, |w: WorldV3| -> u64 {
+        w.sim.digest
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u64,
+    }
+}
+
+@export("bow_v3_fill_platforms")
+pub fn bow_v3_fill_platforms(handle: u64, out_ptr: std.ffi.MutPtr<BowPlatform>, max_count: u32) -> u32 {
+    if handle == 0u64 || out_ptr.raw() == 0u64 || max_count == 0u32 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(handle, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } {
+            ffi_write_platforms(w.sim, out_ptr, max_count)
+        }
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_fill_props")
+pub fn bow_v3_fill_props(handle: u64, out_ptr: std.ffi.MutPtr<BowProp>, max_props: u32) -> u32 {
+    if handle == 0u64 || out_ptr.raw() == 0u64 || max_props == 0u32 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(handle, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } {
+            ffi_write_props(w.sim, out_ptr, max_props)
+        }
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_fill_arrows")
+pub fn bow_v3_fill_arrows(handle: u64, out_ptr: std.ffi.MutPtr<BowArrow>, max_count: u32) -> u32 {
+    if handle == 0u64 || out_ptr.raw() == 0u64 || max_count == 0u32 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(handle, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } {
+            ffi_write_arrows(w.sim, out_ptr, max_count)
+        }
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_fill_events")
+pub fn bow_v3_fill_events(handle: u64, out_ptr: std.ffi.MutPtr<BowEvent>, max_count: u32) -> u32 {
+    if handle == 0u64 || out_ptr.raw() == 0u64 || max_count == 0u32 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(handle, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } {
+            ffi_write_events(w.sim, out_ptr, max_count)
+        }
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_fill_vfx_catalog")
+pub fn bow_v3_fill_vfx_catalog(out_ptr: std.ffi.MutPtr<vfx_core.VfxEffectDesc>, max_count: u32) -> u32 {
+    if out_ptr.raw() == 0u64 || max_count == 0u32 { return 0u32 }
+    let cat: [vfx_core.VfxEffectDesc; 128] = vfx_core.vfx_catalog_empty()
+    let _named: u32 = fill_vfx_catalog(mut cat)
+    let n: u32 = if max_count < VFX_MAX_EFFECTS { max_count } else { VFX_MAX_EFFECTS }
+    provide { std.Unsafe } {
+        let i: u32 = 0u32
+        while i < n {
+            let d: vfx_core.VfxEffectDesc = cat[i.to_u64()]
+            out_ptr.write_at(i.to_u64(), move d)
+            i += 1u32
+        }
+    }
+    n
+}
+
+@export("bow_v3_fill_flow")
+pub fn bow_v3_fill_flow(handle: u64, out_rg8: std.ffi.MutPtr<i8>, max_bytes: u32) -> u32 {
+    let want: u32 = ecs_core.FF_CELLS * 2u32
+    if handle == 0u64 || out_rg8.raw() == 0u64 || max_bytes < want { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(handle, |mut w: WorldV3| -> u32 {
+        if w.flow_dirty == 0u32 { return 0u32 }
+        if w.flow.dir_rg8.len() < want.to_u64() { return 0u32 }
+        provide { std.Unsafe } {
+            let i: u64 = 0u64
+            let wn: u64 = want.to_u64()
+            while i < wn {
+                let b: i8 = w.flow.dir_rg8[i]
+                out_rg8.write_at(i, move b)
+                i += 1u64
+            }
+        }
+        w.flow_dirty = 0u32
+        want
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_bake_terrain_sdf")
+pub fn bow_v3_bake_terrain_sdf(handle: u64, out_rgba: std.ffi.MutPtr<f32>, dim: u32) -> u32 {
+    if handle == 0u64 || out_rgba.raw() == 0u64 || dim != ecs_core.FF_SDF_DIM { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(handle, |w: WorldV3| -> u32 {
+        let sdf: Vec<f32> = WorldV3.bake_terrain_sdf(w)
+        let n: u64 = sdf.len()
+        if n < (ecs_core.FF_SDF_CELLS.to_u64() * 4u64) { return 0u32 }
+        provide { std.Unsafe } {
+            let i: u64 = 0u64
+            let want: u64 = ecs_core.FF_SDF_CELLS.to_u64() * 4u64
+            while i < want {
+                let v: f32 = sdf[i]
+                out_rgba.write_at(i, move v)
+                i += 1u64
+            }
+        }
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v3_bake_heightfield")
+pub fn bow_v3_bake_heightfield(
+    out_h: Option<std.ffi.MutPtr<f32>>,
+    dim: u32,
+    out_biome_rgba: Option<std.ffi.MutPtr<u8>>,
+    biome_dim: u32,
+) -> u32 {
+    let half: f32 = vfx_core.VFX_HEIGHT_HALF_M
+    let span: f32 = half * 2.0f32
+    let wrote_any: bool = false
+    provide { std.Unsafe } {
+        match out_h {
+            Option.Some(hp) => {
+                if hp.raw() != 0u64 && dim > 0u32 {
+                    let inv: f32 = 1.0f32 / dim.to_f32()
+                    let iz: u32 = 0u32
+                    while iz < dim {
+                        let z: f32 = -half + (iz.to_f32() + 0.5f32) * inv * span
+                        let row: u64 = iz.to_u64() * dim.to_u64()
+                        let ix: u32 = 0u32
+                        while ix < dim {
+                            let x: f32 = -half + (ix.to_f32() + 0.5f32) * inv * span
+                            let h: f32 = terrain_height(x, z)
+                            hp.write_at(row + ix.to_u64(), move h)
+                            ix += 1u32
+                        }
+                        iz += 1u32
+                    }
+                    wrote_any = true
+                }
+            },
+            Option.None => {},
+        }
+        match out_biome_rgba {
+            Option.Some(bp) => {
+                if bp.raw() != 0u64 && biome_dim > 0u32 {
+                    let inv: f32 = 1.0f32 / biome_dim.to_f32()
+                    let iz: u32 = 0u32
+                    while iz < biome_dim {
+                        let z: f32 = -half + (iz.to_f32() + 0.5f32) * inv * span
+                        let row: u64 = iz.to_u64() * biome_dim.to_u64()
+                        let ix: u32 = 0u32
+                        while ix < biome_dim {
+                            let x: f32 = -half + (ix.to_f32() + 0.5f32) * inv * span
+                            let h: f32 = terrain_height(x, z)
+                            let pf: f32 = path_factor(x, z).clamp(0.0f32, 1.0f32)
+                            let wf: f32 = (1.0f32 - smoothstep(WATER_Y - 0.15f32, WATER_Y + 0.35f32, h)).clamp(0.0f32, 1.0f32)
+                            let rf: f32 = smoothstep(0.35f32, 0.75f32, terrain_slope(x, z)).clamp(0.0f32, 1.0f32)
+                            let gf: f32 = (1.0f32 - pf - wf - rf).clamp(0.0f32, 1.0f32)
+                            let base: u64 = (row + ix.to_u64()) * 4u64
+                            let r8: u8 = (gf * 255.0f32 + 0.5f32).floor().to_u32().to_u8()
+                            let g8: u8 = (pf * 255.0f32 + 0.5f32).floor().to_u32().to_u8()
+                            let b8: u8 = (wf * 255.0f32 + 0.5f32).floor().to_u32().to_u8()
+                            let a8: u8 = (rf * 255.0f32 + 0.5f32).floor().to_u32().to_u8()
+                            bp.write_at(base, move r8)
+                            bp.write_at(base + 1u64, move g8)
+                            bp.write_at(base + 2u64, move b8)
+                            bp.write_at(base + 3u64, move a8)
+                            ix += 1u32
+                        }
+                        iz += 1u32
+                    }
+                    wrote_any = true
+                }
+            },
+            Option.None => {},
+        }
+    }
+    if wrote_any { 1u32 } else { 0u32 }
+}

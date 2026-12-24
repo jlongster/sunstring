@@ -1,0 +1,424 @@
+/// Focused unit tests for ecs_core (ABI parity, entity lifecycle, quarantine,
+/// storage tiers, command buffer 5-phase flush, and zero-alloc warm frames).
+namespace ecs_core;
+
+@derive(Copy)
+priv struct TestBurn {
+    dps: f32,
+    left: f32,
+}
+
+test "ABI struct sizes, alignments, and bit-packing match horde_abi.h" {
+    assert std.mem.size_of<EntityId>() == 8u64 && std.mem.align_of<EntityId>() == 4u64
+    assert std.mem.size_of<SlotLoc>() == 8u64 && std.mem.align_of<SlotLoc>() == 4u64
+    assert std.mem.size_of<Trs32>() == 32u64 && std.mem.align_of<Trs32>() == 4u64
+    assert std.mem.size_of<HierNode>() == 16u64 && std.mem.align_of<HierNode>() == 4u64
+    assert std.mem.size_of<Attachment>() == 48u64 && std.mem.align_of<Attachment>() == 4u64
+    assert std.mem.size_of<Bvh4Node>() == 128u64 && std.mem.align_of<Bvh4Node>() == 4u64
+    assert std.mem.size_of<DeltaCmd>() == 32u64 && std.mem.align_of<DeltaCmd>() == 4u64
+    assert std.mem.size_of<ArrowSeg>() == 64u64 && std.mem.align_of<ArrowSeg>() == 4u64
+    assert std.mem.size_of<BlastSlot>() == 32u64 && std.mem.align_of<BlastSlot>() == 4u64
+    assert std.mem.size_of<VortexSlot>() == 32u64 && std.mem.align_of<VortexSlot>() == 4u64
+    assert std.mem.size_of<DeathEvent>() == 32u64 && std.mem.align_of<DeathEvent>() == 4u64
+    assert std.mem.size_of<HitEvent>() == 32u64 && std.mem.align_of<HitEvent>() == 4u64
+    assert std.mem.size_of<AiCore>() == 16u64 && std.mem.align_of<AiCore>() == 4u64
+    assert std.mem.size_of<ArchSpec>() == 64u64 && std.mem.align_of<ArchSpec>() == 4u64
+    assert std.mem.size_of<CombatReadback>() == 64u64 && std.mem.align_of<CombatReadback>() == 4u64
+    assert std.mem.size_of<HordeReadbackSlot>() == 16_640u64 && std.mem.align_of<HordeReadbackSlot>() == 4u64
+    assert std.mem.size_of<HordeBatchHeader>() == 64u64 && std.mem.align_of<HordeBatchHeader>() == 4u64
+    assert std.mem.size_of<HordeFrameGpu>() == 640u64 && std.mem.align_of<HordeFrameGpu>() == 4u64
+    assert std.mem.size_of<HordeBatch>() == 146_944u64 && std.mem.align_of<HordeBatch>() == 4u64
+    assert (std.mem.size_of<HordeBatch>() % 256u64) == 0u64
+    assert (std.mem.size_of<HordeReadbackSlot>() % 256u64) == 0u64
+    assert std.mem.size_of<BlockMeta>() == 16u64 && std.mem.align_of<BlockMeta>() == 4u64
+    assert HGRID_SCAN_BLOCKS * HGRID_SCAN_BLOCK_ELEMS == HGRID_TOTAL_CELLS
+
+    let fp: u32 = pack_arrow_fp(ARROW_KIND_VORTEX, 14u32, 1u32, 7u32)
+    assert arrow_fp_kind(fp) == ARROW_KIND_VORTEX
+    assert arrow_fp_pierce(fp) == 14u32
+    assert arrow_fp_perfect(fp) == 1u32
+    assert arrow_fp_gen(fp) == 7u32
+
+    let kg: u32 = pack_blast_kg(2u32, 5u32, 350u32)
+    assert blast_kg_kind(kg) == 2u32 && blast_kg_gen(kg) == 5u32 && blast_kg_dmg(kg) == 350u32
+
+    let mk: u32 = pack_magnet_key(1234u32, 99_999u32)
+    assert magnet_key_score(mk) == 1234u32 && magnet_key_slot(mk) == 99_999u32
+}
+
+test "EntityId ABA safety, SlotLoc flags, and 0xFFFF_FFFF permanent retirement" {
+    let es: Entities = Entities.new(8u32, 0u32)
+    assert EntityId.is_nil(EntityId.nil())
+    assert !EntityId.is_temp(EntityId.nil())
+    assert !Entities.is_alive(es, EntityId.nil())
+
+    let a: EntityId = Entities.spawn_with(mut es, 3u16, TIER_T3_HIER)
+    assert a.index == 0u32 && a.gen == 1u32
+    assert Entities.is_alive(es, a)
+    assert Entities.handle(es, 0u64) == a
+    assert Entities.loc(es, a.index).arch == 3u16
+    assert Entities.loc(es, a.index).tier == TIER_T3_HIER
+    assert Entities.has_flag(es, a.index, SLOT_ALIVE)
+
+    Entities.set_flag(mut es, a.index, SLOT_PARENT | SLOT_ATTACHED | SLOT_DIRTY)
+    assert Entities.has_flag(es, a.index, SLOT_ATTACHED)
+    Entities.clear_flag(mut es, a.index, SLOT_DIRTY)
+    assert !Entities.has_flag(es, a.index, SLOT_DIRTY)
+    assert Entities.has_flag(es, a.index, SLOT_PARENT)
+
+    // Despawn invalidates immediately (including bare gen bump) and rejects double-despawn.
+    assert Entities.despawn(mut es, a)
+    assert !Entities.despawn(mut es, a)
+    assert !Entities.is_alive(es, a)
+    assert es.gens[0u64] == 2u32
+    assert EntityId.is_nil(Entities.handle(es, 0u64))
+
+    // Advance 3 frames to recycle slot 0 with gen 2.
+    Entities.advance_frame(mut es)
+    Entities.advance_frame(mut es)
+    Entities.advance_frame(mut es)
+    let a2: EntityId = Entities.spawn(mut es)
+    assert a2.index == 0u32 && a2.gen == 2u32
+    assert Entities.is_alive(es, a2)
+    assert !Entities.is_alive(es, a)
+    assert !Entities.despawn(mut es, a)
+
+    // Push gen to 0xFFFF_FFFE and despawn -> permanently retired at 0xFFFF_FFFF.
+    es.gens[0u64] = GEN_RETIRED - 1u32
+    let last_life: EntityId = EntityId { index: 0u32, gen: GEN_RETIRED - 1u32 }
+    assert Entities.is_alive(es, last_life)
+    assert Entities.despawn(mut es, last_life)
+    assert Entities.is_retired(es, 0u32)
+    assert Entities.retired_count(es) == 1u32
+    assert Entities.free_len(es) == 0u64
+    assert !Entities.is_alive(es, EntityId { index: 0u32, gen: GEN_RETIRED })
+
+    let f: u32 = 0u32
+    while f < 8u32 { Entities.advance_frame(mut es); f += 1u32 }
+    let b: EntityId = Entities.spawn(mut es)
+    assert b.index == 1u32 && b.gen == 1u32
+}
+
+test "3-frame GPU quarantine FIFO and min_free gate" {
+    let es: Entities = Entities.new(16u32, 0u32)
+    let e0: EntityId = Entities.spawn(mut es)
+    let e1: EntityId = Entities.spawn(mut es)
+    assert Entities.despawn(mut es, e0) // freed in frame 0
+    assert Entities.ready_len(es) == 0u64 && Entities.quarantined_len(es) == 1u64
+
+    // Frame 0 -> 1: still quarantined; spawning allocates fresh slot 2.
+    Entities.advance_frame(mut es)
+    assert Entities.ready_len(es) == 0u64
+    assert Entities.despawn(mut es, e1) // freed in frame 1
+    let e2: EntityId = Entities.spawn(mut es)
+    assert e2.index == 2u32
+
+    // Frame 1 -> 2: still quarantined.
+    Entities.advance_frame(mut es)
+    assert Entities.ready_len(es) == 0u64 && Entities.quarantined_len(es) == 2u64
+
+    // Frame 2 -> 3: e0 (freed in frame 0) is now ready; e1 (frame 1) is still quarantined.
+    Entities.advance_frame(mut es)
+    assert Entities.ready_len(es) == 1u64 && Entities.quarantined_len(es) == 1u64
+    let r0: EntityId = Entities.spawn(mut es)
+    assert r0.index == e0.index && r0.gen == 2u32
+
+    // Frame 3 -> 4: e1 (freed in frame 1) is now ready in FIFO order.
+    Entities.advance_frame(mut es)
+    assert Entities.ready_len(es) == 1u64 && Entities.quarantined_len(es) == 0u64
+    let r1: EntityId = Entities.spawn(mut es)
+    assert r1.index == e1.index && r1.gen == 2u32
+
+    // min_free gate: wait until ready_len >= 2 before recycling.
+    let gated: Entities = Entities.new(16u32, 2u32)
+    let g0: EntityId = Entities.spawn(mut gated)
+    let g1: EntityId = Entities.spawn(mut gated)
+    assert Entities.despawn(mut gated, g0)
+    Entities.advance_frame(mut gated)
+    Entities.advance_frame(mut gated)
+    Entities.advance_frame(mut gated)
+    assert Entities.ready_len(gated) == 1u64
+    let g2: EntityId = Entities.spawn(mut gated)
+    assert g2.index == 2u32 // fresh slot because ready_len (1) < min_free (2)
+
+    assert Entities.despawn(mut gated, g1)
+    Entities.advance_frame(mut gated)
+    Entities.advance_frame(mut gated)
+    Entities.advance_frame(mut gated)
+    assert Entities.ready_len(gated) == 2u64
+    let gr0: EntityId = Entities.spawn(mut gated)
+    assert gr0.index == g0.index && gr0.gen == 2u32 // FIFO pops g0 first
+}
+
+test "Column 2-level bitset, 512-slot chunk_ticks, wrap-safe chunk_dirty, and each_2" {
+    let a: Column<u32> = Column.with_capacity<u32>(5_000u64, 0u32)
+    let b: Column<u32> = Column.with_capacity<u32>(5_000u64, 0u32)
+
+    // Populate slots across two 4096-slot occ words (0 and 4500) and a full 64-slot word [64..128).
+    assert Column.set<u32>(mut a, 3u64, 10u32, 1u32)
+    assert Column.set<u32>(mut a, 4_500u64, 20u32, 2u32)
+    assert !Column.set<u32>(mut a, 3u64, 11u32, 3u32) // overwrite
+    let s: u64 = 64u64
+    while s < 128u64 {
+        assert Column.set<u32>(mut a, s, 1u32, 3u32)
+        assert Column.set<u32>(mut b, s, 2u32, 3u32)
+        s += 1u64
+    }
+    assert Column.set<u32>(mut b, 4_500u64, 5u32, 3u32)
+    assert Column.len<u32>(a) == 66u64
+    assert a.occ[0u64] == 3u64 // words 0 and 1
+    assert a.occ[1u64] != 0u64 // word 4500/64 = 70 -> occ[1] bit 6
+
+    // Chunk dirty checks (chunk 0 = [0,512), chunk 8 = [4096,4608)).
+    assert Column.is_chunk_dirty<u32>(a, 0u64, 2u32, 3u32)
+    assert !Column.is_chunk_dirty<u32>(a, 8u64, 2u32, 3u32)
+    assert !Column.is_chunk_dirty<u32>(a, 1u64, 0u32, 3u32)
+
+    // Wrap-around tick comparison across u32::MAX -> 2.
+    assert chunk_dirty(1u32, 0xFFFF_FFFEu32, 2u32)
+    assert !chunk_dirty(0xFFFF_FFFDu32, 0xFFFF_FFFEu32, 2u32)
+    assert !chunk_dirty(0xFFFF_FFFEu32, 0xFFFF_FFFEu32, 2u32)
+
+    // each_2 hits full-word [64..128) and sparse slot 4500, skipping slot 3.
+    each_2<u32, u32>(mut a, b, 10u32) { _slot, av, bv =>
+        av = av + bv
+    }
+    assert a.vals[3u64] == 11u32
+    assert a.vals[64u64] == 3u32 && a.vals[127u64] == 3u32
+    assert a.vals[4_500u64] == 25u32
+    assert a.written == 10u64
+    assert Column.is_chunk_dirty<u32>(a, 8u64, 9u32, 10u32)
+
+    // Removing the sole element of occ[1] clears its summary bit.
+    assert Column.remove<u32>(mut a, 4_500u64, 11u32)
+    assert !Column.remove<u32>(mut a, 4_500u64, 11u32)
+    assert !Column.present<u32>(a, 4_500u64)
+    assert a.occ[1u64] == 0u64
+    assert Column.len<u32>(a) == 65u64
+}
+
+test "TagPlane O(1) set/clear/has and BlockMeta any/all" {
+    let tp: TagPlane = TagPlane.with_capacity(2_048u64)
+    assert !TagPlane.block_any(tp, 0u64) && !TagPlane.block_all(tp, 0u64)
+
+    let i: u64 = 0u64
+    while i < 1_024u64 {
+        assert TagPlane.set(mut tp, i)
+        i += 1u64
+    }
+    assert !TagPlane.set(mut tp, 512u64) // idempotent
+    assert TagPlane.len(tp) == 1_024u64
+    assert TagPlane.block_any(tp, 0u64)
+    assert TagPlane.block_all(tp, 0u64)
+    assert !TagPlane.block_any(tp, 1u64)
+
+    assert TagPlane.clear(mut tp, 777u64)
+    assert !TagPlane.has(tp, 777u64)
+    assert TagPlane.block_any(tp, 0u64)
+    assert !TagPlane.block_all(tp, 0u64)
+    assert TagPlane.block_meta(tp, 0u64).count == 1_023u32
+
+    assert TagPlane.set(mut tp, 1_500u64)
+    assert TagPlane.block_any(tp, 1u64)
+    assert TagPlane.clear(mut tp, 1_500u64)
+    assert !TagPlane.block_any(tp, 1u64)
+    assert !TagPlane.clear(mut tp, 1_500u64)
+}
+
+test "Sparse paged 4096-entry lazy pages and O(1) swap-pop" {
+    let sp: Sparse<TestBurn> = Sparse.new<TestBurn>()
+    // Touch page 0 and page 3 (skipping pages 1 and 2 -> only 2 physical pages).
+    assert Sparse.set<TestBurn>(mut sp, 5u32, TestBurn { dps: 10.0f32, left: 1.0f32 })
+    assert Sparse.set<TestBurn>(mut sp, 12_300u32, TestBurn { dps: 20.0f32, left: 2.0f32 })
+    assert Sparse.set<TestBurn>(mut sp, 99u32, TestBurn { dps: 30.0f32, left: 3.0f32 })
+    assert Sparse.page_count<TestBurn>(sp) == 2u64
+    assert Sparse.len<TestBurn>(sp) == 3u64
+    assert !Sparse.has<TestBurn>(sp, 4_100u32)
+
+    // Overwrite in place.
+    assert !Sparse.set<TestBurn>(mut sp, 12_300u32, TestBurn { dps: 25.0f32, left: 2.5f32 })
+    assert Sparse.len<TestBurn>(sp) == 3u64
+
+    // Remove first row (slot 5) -> swaps in last row (slot 99) and updates its page index.
+    assert Sparse.remove<TestBurn>(mut sp, 5u32)
+    assert !Sparse.remove<TestBurn>(mut sp, 5u32)
+    assert !Sparse.has<TestBurn>(sp, 5u32)
+    assert Sparse.len<TestBurn>(sp) == 2u64
+    assert Sparse.row_of<TestBurn>(sp, 99u32) == 0u32
+    assert Sparse.slot_at<TestBurn>(sp, 0u64) == 99u64
+    assert sp.vals[0u64].dps == 30.0f32
+    assert Sparse.row_of<TestBurn>(sp, 12_300u32) == 1u32
+    assert sp.vals[1u64].dps == 25.0f32
+
+    Sparse.clear<TestBurn>(mut sp)
+    assert Sparse.is_empty<TestBurn>(sp)
+    assert !Sparse.has<TestBurn>(sp, 99u32) && !Sparse.has<TestBurn>(sp, 12_300u32)
+    assert Sparse.page_count<TestBurn>(sp) == 2u64 // pages retained
+}
+
+test "Events double-buffered swap" {
+    let ev: Events<u32> = Events.with_capacity<u32>(8u64)
+    Events.emit<u32>(mut ev, 10u32)
+    Events.emit<u32>(mut ev, 20u32)
+    assert Events.curr_len<u32>(ev) == 2u64 && Events.prev_len<u32>(ev) == 0u64
+
+    Events.swap<u32>(mut ev)
+    assert Events.prev_len<u32>(ev) == 2u64 && Events.curr_len<u32>(ev) == 0u64
+    assert ev.prev[0u64] == 10u32 && ev.prev[1u64] == 20u32
+
+    Events.emit<u32>(mut ev, 30u32)
+    Events.swap<u32>(mut ev)
+    assert Events.prev_len<u32>(ev) == 1u64 && ev.prev[0u64] == 30u32
+    assert Events.curr_len<u32>(ev) == 0u64
+
+    Events.swap<u32>(mut ev)
+    assert Events.prev_len<u32>(ev) == 0u64 && Events.curr_len<u32>(ev) == 0u64
+}
+
+test "CmdBuffer TempId remap, multi-lane determinism, and 5-phase flush" {
+    let es: Entities = Entities.new(32u32, 0u32)
+    let planes: Vec<TagPlane> = Vec.with_capacity<TagPlane>(2u64)
+    planes.push(TagPlane.with_capacity(32u64))
+    planes.push(TagPlane.with_capacity(32u64))
+    let hp: Column<i32> = Column.with_capacity<i32>(32u64, 0i32)
+    let burn: Sparse<TestBurn> = Sparse.with_capacity<TestBurn>(16u64, 32u64)
+    let p_hp: Pending<i32> = Pending.with_capacity<i32>(16u64)
+    let p_burn: Pending<TestBurn> = Pending.with_capacity<TestBurn>(16u64)
+
+    let cb: CmdBuffer = CmdBuffer.with_capacity(0u32, 16u64, 16u64, 16u64, 16u64)
+    // Record lane 2 BEFORE lane 0: phase1 must still assign slot 0 to lane 0, slot 1 to lane 2.
+    let t_child: EntityId = CmdBuffer.spawn_on_lane(mut cb, 2u32, 1u16, TIER_T3_HIER)
+    let t_parent: EntityId = CmdBuffer.spawn_on_lane(mut cb, 0u32, 4u16, TIER_T3_HIER)
+    let t_doomed: EntityId = CmdBuffer.spawn_on_lane(mut cb, 2u32, 0u16, TIER_T2_FLAT)
+    assert is_temp_id(t_child) && temp_id_lane(t_child) == 2u32 && temp_id_seq(t_child) == 0u32
+    assert is_temp_id(t_parent) && temp_id_lane(t_parent) == 0u32 && temp_id_seq(t_parent) == 0u32
+    assert t_doomed.index == (TEMP_BIT | (2u32 << 24u32) | 1u32)
+
+    CmdBuffer.set_tag(mut cb, t_parent, 0u16)
+    CmdBuffer.set_tag(mut cb, t_child, 1u16)
+    Pending.set<i32>(mut p_hp, t_parent, 900i32)
+    Pending.set<i32>(mut p_hp, t_child, 160i32)
+    Pending.set<TestBurn>(mut p_burn, t_child, TestBurn { dps: 5.0f32, left: 2.0f32 })
+    CmdBuffer.set_parent(mut cb, t_child, t_parent)
+    CmdBuffer.despawn(mut cb, t_doomed)
+
+    let rel_child: u32 = SLOT_NIL
+    let rel_parent: u32 = SLOT_NIL
+    let st: FlushStats = CmdBuffer.flush(
+        mut cb,
+        mut es,
+        mut planes,
+        { c, e =>
+            let _a: u32 = CmdBuffer.phase3_column<i32>(c, e, mut p_hp, mut hp, 1u32)
+            let _b: u32 = CmdBuffer.phase3_sparse<TestBurn>(c, e, mut p_burn, mut burn)
+        },
+        { rc =>
+            rel_child = rc.a.index
+            rel_parent = rc.b.index
+        },
+    )
+
+    assert st.spawned == 3u32 && st.tags_applied == 2u32 && st.rels_emitted == 1u32 && st.despawned == 1u32
+    assert rel_parent == 0u32 && rel_child == 1u32
+    assert Entities.alive_count(es) == 2u32
+    assert TagPlane.has(planes[0u64], 0u64) && TagPlane.has(planes[1u64], 1u64)
+    assert hp.vals[0u64] == 900i32 && hp.vals[1u64] == 160i32
+    assert Sparse.has<TestBurn>(burn, 1u32)
+    assert !Entities.is_alive(es, EntityId { index: 2u32, gen: 1u32 })
+    assert Pending.is_empty<i32>(p_hp) && Pending.is_empty<TestBurn>(p_burn)
+
+    // Depth-descending despawn: child (depth 1) despawns before parent (depth 0).
+    let order: [u32; 2] = [SLOT_NIL, SLOT_NIL]
+    let oi: u64 = 0u64
+    CmdBuffer.despawn_at_depth(mut cb, EntityId { index: 0u32, gen: 1u32 }, 0u32)
+    CmdBuffer.despawn_at_depth(mut cb, EntityId { index: 1u32, gen: 1u32 }, 1u32)
+    let _s: u32 = CmdBuffer.phase1_spawn(mut cb, mut es)
+    let dead_n: u32 = CmdBuffer.phase5_despawn_with(mut cb, mut es) { id, _loc =>
+        order[oi] = id.index
+        oi += 1u64
+    }
+    assert dead_n == 2u32 && order[0u64] == 1u32 && order[1u64] == 0u32
+}
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn run_warm_frames(
+    mut es: Entities,
+    mut hp: Column<i32>,
+    mut dmg: Column<i32>,
+    mut planes: Vec<TagPlane>,
+    mut burn: Sparse<TestBurn>,
+    mut p_hp: Pending<i32>,
+    mut p_burn: Pending<TestBurn>,
+    mut ev: Events<u32>,
+    mut cb: CmdBuffer,
+    frames: u32,
+) -> u64 {
+    let acc: u64 = 0u64
+    let f: u32 = 1u32
+    while f <= frames {
+        // Spawn 2 via TempId, tag, attach components, queue 1 relation, despawn 2 (after 3-frame warmup).
+        let t0: EntityId = CmdBuffer.spawn(mut cb)
+        let t1: EntityId = CmdBuffer.spawn(mut cb)
+        CmdBuffer.set_tag(mut cb, t0, 0u16)
+        Pending.set<i32>(mut p_hp, t0, 100i32)
+        Pending.set<i32>(mut p_hp, t1, 50i32)
+        Pending.set<TestBurn>(mut p_burn, t0, TestBurn { dps: 4.0f32, left: 1.0f32 })
+        CmdBuffer.set_parent(mut cb, t1, t0)
+        CmdBuffer.despawn(mut cb, t1)
+        CmdBuffer.despawn(mut cb, t0)
+
+        let sp_n: u32 = CmdBuffer.phase1_spawn(mut cb, mut es)
+        let tg_n: u32 = CmdBuffer.phase2_tags(cb, es, mut planes)
+        let _c1: u32 = CmdBuffer.phase3_column<i32>(cb, es, mut p_hp, mut hp, f)
+        let _c2: u32 = CmdBuffer.phase3_sparse<TestBurn>(cb, es, mut p_burn, mut burn)
+        let rl_n: u32 = CmdBuffer.phase4_relations(cb, es) { rc =>
+            acc = acc + rc.a.index.to_u64() + rc.b.index.to_u64()
+        }
+        let ds_n: u32 = CmdBuffer.phase5_despawn_with(mut cb, mut es) { id, _loc =>
+            let _r1: bool = Column.remove<i32>(mut hp, id.index.to_u64(), f)
+            let _r2: bool = Sparse.remove<TestBurn>(mut burn, id.index)
+            let _r3: bool = TagPlane.clear(mut planes[0u64], id.index.to_u64())
+        }
+
+        each_2<i32, i32>(mut hp, dmg, f) { _s, h, d =>
+            h = h - d
+        }
+
+        Events.emit<u32>(mut ev, sp_n + tg_n + rl_n + ds_n)
+        Events.swap<u32>(mut ev)
+        acc = acc + ev.prev[0u64].to_u64()
+        Entities.advance_frame(mut es)
+        f += 1u32
+    }
+    acc
+}
+
+test "warm-frame ECS loop stays within @budget(max_heap_allocs: 0)" {
+    let es: Entities = Entities.bounded(64u32, 0u32)
+    let hp: Column<i32> = Column.with_capacity<i32>(64u64, 0i32)
+    let dmg: Column<i32> = Column.with_capacity<i32>(64u64, 0i32)
+    let planes: Vec<TagPlane> = Vec.with_capacity<TagPlane>(1u64)
+    planes.push(TagPlane.with_capacity(64u64))
+    let burn: Sparse<TestBurn> = Sparse.with_capacity<TestBurn>(64u64, 64u64)
+    let p_hp: Pending<i32> = Pending.with_capacity<i32>(16u64)
+    let p_burn: Pending<TestBurn> = Pending.with_capacity<TestBurn>(16u64)
+    let ev: Events<u32> = Events.with_capacity<u32>(16u64)
+    let cb: CmdBuffer = CmdBuffer.with_capacity(0u32, 16u64, 16u64, 16u64, 16u64)
+
+    // Seed one persistent entity for the each_2 pass.
+    let hero: EntityId = Entities.spawn(mut es)
+    let _h: bool = Column.set<i32>(mut hp, hero.index.to_u64(), 10_000i32, 0u32)
+    let _d: bool = Column.set<i32>(mut dmg, hero.index.to_u64(), 1i32, 0u32)
+
+    // 200 warm frames (cycles through the 3-frame quarantine ring many times).
+    let acc: u64 = run_warm_frames(
+        mut es, mut hp, mut dmg, mut planes, mut burn,
+        mut p_hp, mut p_burn, mut ev, mut cb, 200u32,
+    )
+    assert acc > 0u64
+    assert hp.vals[hero.index.to_u64()] == 9_800i32
+    assert Entities.alive_count(es) == 1u32
+    assert Sparse.is_empty<TestBurn>(burn)
+    assert TagPlane.len(planes[0u64]) == 0u64
+}

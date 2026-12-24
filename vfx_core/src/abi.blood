@@ -1,0 +1,1063 @@
+/// Locked CPU <-> GPU VFX ABI for bow v3, mirroring bow/bow_mac/mac/vfx_abi.h byte-for-byte.
+/// Pure Blood 0.0.21: caps: [], no ffi, zero std.Unsafe, zero 3-lane vectors.
+namespace vfx_core;
+
+// ============================================================================
+// 1. Version, Hash & Capacity Constants
+// ============================================================================
+
+pub const VFX_ABI_VERSION: u32 = 3u32
+/// FNV-1a 32-bit of:
+/// "bow.vfx.abi.v3:hdr64,orr64,cmd64,frc48,lgt32,dst48,fx128,st64,batch43136,stride43264,frm512,death32"
+pub const VFX_ABI_HASH: u32 = 0xD794479Au32
+
+pub const VFX_RING_SLOTS: u32 = 3u32
+pub const VFX_MAX_CMDS: u32 = 512u32
+pub const VFX_HERO_CMD_BASE: u32 = 448u32
+pub const VFX_MAX_FORCES: u32 = 64u32
+pub const VFX_MAX_LIGHTS: u32 = 64u32
+pub const VFX_MAX_DISTORTERS: u32 = 64u32
+pub const VFX_MAX_EFFECTS: u32 = 128u32
+pub const VFX_STATE_CARRY_SLOTS: u32 = 64u32
+
+pub const VFX_BATCH_BYTES: u32 = 43136u32
+pub const VFX_BATCH_STRIDE: u32 = 43264u32
+
+/// Exact VfxBatch sub-region byte offsets (locked with vfx_abi.h VFX_OFFSETOF).
+pub const VFX_BATCH_OFF_HEADER: u32 = 0u32
+pub const VFX_BATCH_OFF_ORRERY: u32 = 64u32
+pub const VFX_BATCH_OFF_CMDS: u32 = 128u32
+pub const VFX_BATCH_OFF_CMD_PREFIX: u32 = 32896u32
+pub const VFX_BATCH_OFF_FORCES: u32 = 34944u32
+pub const VFX_BATCH_OFF_LIGHTS: u32 = 38016u32
+pub const VFX_BATCH_OFF_DISTORTERS: u32 = 40064u32
+
+pub const VFX_MAX_CPU_SPAWN: u32 = 262144u32
+pub const VFX_MAX_GPU_SPAWN: u32 = 131072u32
+pub const VFX_MAX_GPU_EVENTS: u32 = 16384u32
+
+// Pool capacities
+pub const VFX_A0_MIN_COUNT: u32 = 500000u32
+pub const VFX_A0_DEFAULT_COUNT: u32 = 1000000u32
+pub const VFX_A0_MAX_COUNT: u32 = 1500000u32
+pub const VFX_A0_KNOLL_DUST_COUNT: u32 = 65536u32
+
+pub const VFX_A1_CAP: u32 = 1048576u32
+pub const VFX_A1_MAX_CAP: u32 = 2097152u32
+pub const VFX_A2_CAP: u32 = 65536u32
+pub const VFX_A3_CAP: u32 = 16384u32
+pub const VFX_A4_CAP: u32 = 51200u32
+pub const VFX_A4_VIS_CAP: u32 = 32768u32
+pub const VFX_A4_SHADOW_CAP: u32 = 2048u32
+pub const VFX_A4_SHADOW_BUCKET_CAP: u32 = 512u32
+pub const VFX_A4_ORRERY_BASE: u32 = 0u32
+pub const VFX_A4_ORRERY_CAP: u32 = 2048u32
+pub const VFX_A4_ORRERY_ROCKS: u32 = 192u32
+pub const VFX_A4_LEAF_BASE: u32 = 2048u32
+pub const VFX_A4_LEAF_CAP: u32 = 16384u32
+pub const VFX_A4_DEBRIS_BASE: u32 = 18432u32
+pub const VFX_A4_DEBRIS_CAP: u32 = 32768u32
+pub const VFX_A4_ARCH_COUNT: u32 = 4u32
+pub const VFX_A4_LOD_COUNT: u32 = 2u32
+pub const VFX_A4_BUCKET_COUNT: u32 = 8u32
+
+// A5 ribbons: 96*64 + 512*32 + 256*16 = 26624 nodes (864 strips)
+pub const VFX_A5_STRIPS: u32 = 864u32
+pub const VFX_A5_NODES: u32 = 26624u32
+pub const VFX_A5_STRIPS_64_BASE: u32 = 0u32
+pub const VFX_A5_STRIPS_64_COUNT: u32 = 96u32
+pub const VFX_A5_ORRERY_RIBBONS: u32 = 12u32
+pub const VFX_A5_STRIPS_32_BASE: u32 = 96u32
+pub const VFX_A5_STRIPS_32_COUNT: u32 = 512u32
+pub const VFX_A5_STRIPS_16_BASE: u32 = 608u32
+pub const VFX_A5_STRIPS_16_COUNT: u32 = 256u32
+pub const VFX_A5_BOLTS: u32 = 64u32
+pub const VFX_A5_SEGS: u32 = 4096u32
+
+pub const VFX_QUAD_REF_CAP: u32 = 32768u32
+
+// Clustered lighting grid (16 * 9 * 16 = 2304 uint2 bitmasks = 18 KiB)
+pub const VFX_CLUSTER_X: u32 = 16u32
+pub const VFX_CLUSTER_Y: u32 = 9u32
+pub const VFX_CLUSTER_Z: u32 = 16u32
+pub const VFX_CLUSTER_COUNT: u32 = 2304u32
+pub const VFX_CLUSTER_Z_NEAR: f32 = 0.5f32
+pub const VFX_CLUSTER_Z_FAR: f32 = 220.0f32
+
+// Proxy light slot reservations
+pub const VFX_LIGHT_SLOT_ORRERY_CORE: u32 = 0u32
+pub const VFX_LIGHT_SLOT_ORRERY_AUX: u32 = 1u32
+pub const VFX_LIGHT_SLOT_ARROW_BASE: u32 = 4u32
+pub const VFX_LIGHT_SLOT_DYN_BASE: u32 = 20u32
+
+// Horde -> VFX death_bridge proportional per-frame budgets
+pub const VFX_DEATH_BUDGET_SHARD: u32 = 2048u32
+pub const VFX_DEATH_BUDGET_EMBER: u32 = 65536u32
+pub const VFX_DEATH_BUDGET_SPARK: u32 = 4096u32
+
+// GPU->GPU event per-kind quotas (sum == VFX_MAX_GPU_EVENTS = 16384)
+pub const VFX_EVT_QUOTA_SPARK_BOUNCE: u32 = 8192u32
+pub const VFX_EVT_QUOTA_EMBER_SHATTER: u32 = 4096u32
+pub const VFX_EVT_QUOTA_FIREWORK: u32 = 2048u32
+pub const VFX_EVT_QUOTA_SPLASH_WATER: u32 = 2048u32
+
+// Baked & auxiliary texture dimensions
+pub const VFX_TILE_SIZE: u32 = 16u32
+pub const VFX_BLOOM_MIPS: u32 = 5u32
+pub const VFX_CURL_RES: u32 = 64u32
+pub const VFX_SIXWAY_RES: u32 = 128u32
+pub const VFX_SIXWAY_VOL_RES: u32 = 64u32
+pub const VFX_SIXWAY_ARCHS: u32 = 4u32
+pub const VFX_SIXWAY_FRAMES: u32 = 8u32
+pub const VFX_SIXWAY_SLICES: u32 = 32u32
+pub const VFX_HEIGHT_RES: u32 = 512u32
+pub const VFX_HEIGHT_HALF_M: f32 = 220.0f32
+pub const VFX_BIOME_RES: u32 = 256u32
+pub const VFX_DETAIL_RES: u32 = 256u32
+pub const VFX_HAZE_RES: u32 = 128u32
+pub const VFX_RAMP_W: u32 = 256u32
+pub const VFX_RAMP_H: u32 = 4u32
+pub const VFX_RIPPLE_RES: u32 = 256u32
+pub const VFX_POND_MIN_X: f32 = -32.0f32
+pub const VFX_POND_MAX_X: f32 = 10.0f32
+pub const VFX_POND_MIN_Z: f32 = -28.0f32
+pub const VFX_POND_MAX_Z: f32 = 14.0f32
+
+// Split-viewport depth contract (RH-ZO forward-Z, clearDepth = 1.0, Less)
+pub const VFX_NEAR_Z: f32 = 0.12f32
+pub const VFX_FAR_Z: f32 = 520.0f32
+pub const VFX_WORLD_Z0: f32 = 0.04f32
+pub const VFX_WORLD_Z_SPAN: f32 = 0.96f32
+
+// Turitzin 2xu32 compute-splat constants (R21|Gh11 + Gl11|B21)
+pub const VFX_SPLAT_SCALE: f32 = 64.0f32
+pub const VFX_SPLAT_INV_SCALE: f32 = 1.0f32 / 64.0f32
+pub const VFX_SPLAT_LANE_MAX_Q: u32 = 2047u32
+pub const VFX_SPLAT_HOT_THRESH_Q: u32 = 4096u32
+pub const VFX_SPLAT_CAP_RB_Q: u32 = 0x4000u32
+pub const VFX_SPLAT_CAP_GHI_Q: u32 = 8u32
+pub const VFX_SPLAT_LIFE_STEP_S: f32 = 0.05f32
+pub const VFX_SPLAT_LIFE_STEP_TICKS: u32 = 6u32
+pub const VFX_SPLAT_QUAD_HANDOFF_PX: f32 = 2.25f32
+
+// Helion Orrery & PROP_ARCH exact world coordinates (meters)
+pub const VFX_ORRERY_CX: f32 = 0.0f32
+pub const VFX_ORRERY_CY: f32 = 28.5f32
+pub const VFX_ORRERY_CZ: f32 = -48.0f32
+pub const VFX_ORRERY_R_CORE: f32 = 2.6f32
+pub const VFX_ORRERY_R_EH: f32 = 1.55f32
+pub const VFX_ORRERY_R_PH: f32 = 1.68f32
+pub const VFX_ORRERY_R_RING: f32 = 6.5f32
+pub const VFX_ORRERY_R_RING1: f32 = 4.9f32
+pub const VFX_ORRERY_R_RING2: f32 = 3.4f32
+pub const VFX_ORRERY_R_MAG: f32 = 4.5f32
+pub const VFX_ARCH_CX: f32 = 0.0f32
+pub const VFX_ARCH_CY: f32 = 5.05f32
+pub const VFX_ARCH_CZ: f32 = -48.0f32
+pub const VFX_ARCH_CROWN_Y: f32 = 14.0f32
+pub const VFX_ARCH_GATE_R: f32 = 6.6f32
+
+// Internal 3D/VFX default resolution cap
+pub const VFX_DEFAULT_MAX_W: u32 = 1920u32
+pub const VFX_DEFAULT_MAX_H: u32 = 1080u32
+
+// ============================================================================
+// 2. Enums & Bitflag Constants (all u32)
+// ============================================================================
+
+// Pool IDs (VfxEffectDesc.pool_id)
+pub const VFX_POOL_A0: u32 = 0u32
+pub const VFX_POOL_A1: u32 = 1u32
+pub const VFX_POOL_A2: u32 = 2u32
+pub const VFX_POOL_A3: u32 = 3u32
+pub const VFX_POOL_A4: u32 = 4u32
+pub const VFX_POOL_A5: u32 = 5u32
+pub const VFX_POOL_COUNT: u32 = 6u32
+
+// Pool bitmasks (VfxForceField.kind_mask bits 8..15)
+pub const VFX_POOL_MASK_A0: u32 = 1u32 << 0u32
+pub const VFX_POOL_MASK_A1: u32 = 1u32 << 1u32
+pub const VFX_POOL_MASK_A2: u32 = 1u32 << 2u32
+pub const VFX_POOL_MASK_A3: u32 = 1u32 << 3u32
+pub const VFX_POOL_MASK_A4: u32 = 1u32 << 4u32
+pub const VFX_POOL_MASK_A5: u32 = 1u32 << 5u32
+pub const VFX_POOL_MASK_ALL: u32 = 0x3Fu32
+
+// Emitter shape kinds (VfxEffectDesc.shape_kind)
+pub const VFX_SHAPE_POINT: u32 = 0u32
+pub const VFX_SHAPE_SPHERE: u32 = 1u32
+pub const VFX_SHAPE_HEMISPHERE: u32 = 2u32
+pub const VFX_SHAPE_CONE: u32 = 3u32
+pub const VFX_SHAPE_RING: u32 = 4u32
+pub const VFX_SHAPE_DISK: u32 = 5u32
+pub const VFX_SHAPE_SEGMENT: u32 = 6u32
+pub const VFX_SHAPE_BOX: u32 = 7u32
+pub const VFX_SHAPE_TORUS: u32 = 8u32
+
+// Render modes (VfxEffectDesc.render_mode)
+pub const VFX_RENDER_SPLAT: u32 = 0u32
+pub const VFX_RENDER_SPARK: u32 = 1u32
+pub const VFX_RENDER_PUFF_6WAY: u32 = 2u32
+pub const VFX_RENDER_MESH_OPAQUE: u32 = 3u32
+pub const VFX_RENDER_RIBBON: u32 = 4u32
+pub const VFX_RENDER_BOLT: u32 = 5u32
+
+// Blend modes (VfxEffectDesc.atlas_child blend:4)
+pub const VFX_BLEND_PREMUL: u32 = 0u32
+pub const VFX_BLEND_ADDITIVE: u32 = 1u32
+pub const VFX_BLEND_MIXED: u32 = 2u32
+pub const VFX_BLEND_OPAQUE: u32 = 3u32
+
+// Color ramp LUT rows (ramp_lut 256x4 RGBA16Float)
+pub const VFX_RAMP_PLANCK: u32 = 0u32
+pub const VFX_RAMP_GOLD_EMBER: u32 = 1u32
+pub const VFX_RAMP_VIOLET_CYAN: u32 = 2u32
+pub const VFX_RAMP_CRIMSON: u32 = 3u32
+
+// A3 6-way atlas archetypes (arch:4)
+pub const VFX_PUFF_SMOKE: u32 = 0u32
+pub const VFX_PUFF_DUST: u32 = 1u32
+pub const VFX_PUFF_FIRE: u32 = 2u32
+pub const VFX_PUFF_PLASMA: u32 = 3u32
+
+// A4 mesh archetypes (arch:3 in MeshPart48.meta, bucket = arch*2 + lod)
+pub const VFX_MESH_CRYSTAL: u32 = 0u32
+pub const VFX_MESH_ROCK: u32 = 1u32
+pub const VFX_MESH_OBSIDIAN: u32 = 2u32
+pub const VFX_MESH_LEAF: u32 = 3u32
+
+// A4 partition classes (cls:2 in MeshPart48.meta)
+pub const VFX_A4_CLS_ORRERY: u32 = 0u32
+pub const VFX_A4_CLS_LEAF: u32 = 1u32
+pub const VFX_A4_CLS_DEBRIS: u32 = 2u32
+
+// VfxMeshVert.mat_part mat:8 IDs
+pub const VFX_VERT_MAT_OBSIDIAN: u32 = 0u32
+pub const VFX_VERT_MAT_GOLD: u32 = 1u32
+pub const VFX_VERT_MAT_RUNE: u32 = 2u32
+pub const VFX_VERT_MAT_VOID_CORE: u32 = 3u32
+pub const VFX_VERT_MAT_SHELL: u32 = 4u32
+pub const VFX_VERT_MAT_A4_CRYSTAL: u32 = 5u32
+pub const VFX_VERT_MAT_A4_ROCK: u32 = 6u32
+pub const VFX_VERT_MAT_A4_OBSIDIAN: u32 = 7u32
+pub const VFX_VERT_MAT_A4_LEAF: u32 = 8u32
+
+// Orrery draw-part selector
+pub const VFX_ORRERY_PART_RING0: u32 = 0u32
+pub const VFX_ORRERY_PART_RING1: u32 = 1u32
+pub const VFX_ORRERY_PART_RING2: u32 = 2u32
+pub const VFX_ORRERY_PART_SHARDS: u32 = 3u32
+pub const VFX_ORRERY_PART_SPIRES: u32 = 4u32
+pub const VFX_ORRERY_PART_CORE: u32 = 5u32
+pub const VFX_ORRERY_PART_SHELL: u32 = 6u32
+
+// A1 Splat16 kind:4
+pub const VFX_SPLAT_EMBER: u32 = 0u32
+pub const VFX_SPLAT_POLLEN: u32 = 1u32
+pub const VFX_SPLAT_DUST: u32 = 2u32
+pub const VFX_SPLAT_SPARK: u32 = 3u32
+pub const VFX_SPLAT_SOLAR: u32 = 4u32
+pub const VFX_SPLAT_VORTEX: u32 = 5u32
+pub const VFX_SPLAT_WATER: u32 = 6u32
+pub const VFX_SPLAT_VOID: u32 = 7u32
+pub const VFX_SPLAT_ORRERY_PLUME: u32 = 8u32
+pub const VFX_SPLAT_CRIMSON: u32 = 9u32
+pub const VFX_SPLAT_GOLD: u32 = 10u32
+pub const VFX_SPLAT_CYAN: u32 = 11u32
+
+// Surface material IDs (mat:4, 0..6 match host_mac.h EVT_*)
+pub const VFX_MAT_NONE: u32 = 0u32
+pub const VFX_MAT_DIRT: u32 = 1u32
+pub const VFX_MAT_WOOD: u32 = 2u32
+pub const VFX_MAT_STONE: u32 = 3u32
+pub const VFX_MAT_TARGET: u32 = 4u32
+pub const VFX_MAT_BULLSEYE: u32 = 5u32
+pub const VFX_MAT_WATER: u32 = 6u32
+pub const VFX_MAT_OBSIDIAN: u32 = 7u32
+pub const VFX_MAT_GOLD: u32 = 8u32
+pub const VFX_MAT_ENERGY: u32 = 9u32
+
+// VfxEffectDesc.flags
+pub const VFX_EF_WIND: u32 = 1u32 << 0u32
+pub const VFX_EF_CURL: u32 = 1u32 << 1u32
+pub const VFX_EF_FORCES: u32 = 1u32 << 2u32
+pub const VFX_EF_TERRAIN: u32 = 1u32 << 3u32
+pub const VFX_EF_WATER: u32 = 1u32 << 4u32
+pub const VFX_EF_SSDC: u32 = 1u32 << 5u32
+pub const VFX_EF_SHADOW: u32 = 1u32 << 6u32
+pub const VFX_EF_CHILD_HIT: u32 = 1u32 << 7u32
+pub const VFX_EF_CHILD_DEATH: u32 = 1u32 << 8u32
+pub const VFX_EF_NO_SPAWN: u32 = 1u32 << 9u32
+
+// VfxEmitterCmd.meta flags:4
+pub const VFX_CMD_SWEPT: u32 = 1u32 << 0u32
+pub const VFX_CMD_BALLISTIC: u32 = 1u32 << 1u32
+pub const VFX_CMD_UNDERWATER: u32 = 1u32 << 2u32
+pub const VFX_CMD_SHELL: u32 = 1u32 << 3u32
+
+// VfxEmitterCmd.meta prio:2
+pub const VFX_PRIO_AMBIENT: u32 = 0u32
+pub const VFX_PRIO_HORDE: u32 = 1u32
+pub const VFX_PRIO_HERO: u32 = 2u32
+
+// VfxHeader.flags
+pub const VFX_HDR_RESET: u32 = 1u32 << 0u32
+pub const VFX_HDR_PAUSED: u32 = 1u32 << 1u32
+pub const VFX_HDR_SHOWCASE: u32 = 1u32 << 2u32
+pub const VFX_HDR_ZOO: u32 = 1u32 << 3u32
+
+// VfxFrameGpu.flags
+pub const VFX_FRAME_HAS_DEATH_SRC: u32 = 1u32 << 0u32
+pub const VFX_FRAME_HAS_PREV_VP: u32 = 1u32 << 1u32
+pub const VFX_FRAME_SHOWCASE: u32 = 1u32 << 2u32
+pub const VFX_FRAME_HALF_Z_SPLAT: u32 = 1u32 << 3u32
+pub const VFX_FRAME_BLOOM_ENABLE: u32 = 1u32 << 4u32
+pub const VFX_FRAME_RESET: u32 = 1u32 << 5u32
+
+// VfxForceField.kind_mask kind:8
+pub const VFX_FORCE_VORTICLE: u32 = 0u32
+pub const VFX_FORCE_ATTRACT: u32 = 1u32
+pub const VFX_FORCE_SHOCKWAVE_SHELL: u32 = 2u32
+pub const VFX_FORCE_UPDRAFT: u32 = 3u32
+
+// VfxDistorter.kind
+pub const VFX_DIST_SHOCKWAVE: u32 = 0u32
+pub const VFX_DIST_ANOMALY_LENS: u32 = 1u32
+pub const VFX_DIST_HEAT_HAZE: u32 = 2u32
+
+// GpuEvent.meta kind:6
+pub const VFX_EVT_SPARK_BOUNCE: u32 = 0u32
+pub const VFX_EVT_EMBER_SHATTER: u32 = 1u32
+pub const VFX_EVT_FIREWORK: u32 = 2u32
+pub const VFX_EVT_SPLASH_WATER: u32 = 3u32
+pub const VFX_EVT_KIND_COUNT: u32 = 4u32
+
+// A5 RibbonHdr64.owner_state.y
+pub const VFX_RIBBON_FREE: u32 = 0u32
+pub const VFX_RIBBON_EMIT: u32 = 1u32
+pub const VFX_RIBBON_DRAIN: u32 = 2u32
+
+// Named VfxEffectDesc catalog IDs (0..31 frozen; 32..127 open for variants/zoo)
+pub const VFX_FX_AMBIENT_POLLEN: u32 = 0u32
+pub const VFX_FX_ORRERY_EMBER: u32 = 1u32
+pub const VFX_FX_ORRERY_SPARK: u32 = 2u32
+pub const VFX_FX_ARROW_TRAIL_PIERCE: u32 = 3u32
+pub const VFX_FX_ARROW_TRAIL_SOLAR: u32 = 4u32
+pub const VFX_FX_ARROW_TRAIL_VORTEX: u32 = 5u32
+pub const VFX_FX_ARROW_TRAIL_VOLLEY: u32 = 6u32
+pub const VFX_FX_IMPACT_DIRT: u32 = 7u32
+pub const VFX_FX_IMPACT_WOOD: u32 = 8u32
+pub const VFX_FX_IMPACT_STONE: u32 = 9u32
+pub const VFX_FX_IMPACT_TARGET: u32 = 10u32
+pub const VFX_FX_IMPACT_BULLSEYE: u32 = 11u32
+pub const VFX_FX_IMPACT_WATER: u32 = 12u32
+pub const VFX_FX_ENEMY_HIT: u32 = 13u32
+pub const VFX_FX_SHATTER_SKITTERER: u32 = 14u32
+pub const VFX_FX_SHATTER_STALKER: u32 = 15u32
+pub const VFX_FX_SHATTER_MANTA: u32 = 16u32
+pub const VFX_FX_SHATTER_BEARER: u32 = 17u32
+pub const VFX_FX_SHATTER_COLOSSUS: u32 = 18u32
+pub const VFX_FX_SOLAR_BLAST: u32 = 19u32
+pub const VFX_FX_SOLAR_EMBERS: u32 = 20u32
+pub const VFX_FX_VORTEX_SWIRL: u32 = 21u32
+pub const VFX_FX_VORTEX_SUPERNOVA: u32 = 22u32
+pub const VFX_FX_ORRERY_RING_HIT: u32 = 23u32
+pub const VFX_FX_ORRERY_CORE_ERUPT: u32 = 24u32
+pub const VFX_FX_ORRERY_CORE_PLASMA: u32 = 25u32
+pub const VFX_FX_ORRERY_ARC: u32 = 26u32
+pub const VFX_FX_AUTUMN_LEAF: u32 = 27u32
+pub const VFX_FX_SPARK_BOUNCE: u32 = 28u32
+pub const VFX_FX_WATER_SPLASH: u32 = 29u32
+pub const VFX_FX_WATER_STEAM: u32 = 30u32
+pub const VFX_FX_DUST_PUFF: u32 = 31u32
+pub const VFX_FX_NAMED_COUNT: u32 = 32u32
+pub const VFX_FX_NONE: u32 = 255u32
+
+// ============================================================================
+// 3. Shared Cross-System Death Event (exact match with horde_abi.h & vfx_abi.h)
+// ============================================================================
+
+pub const BOW_MAX_DEATH_EVENTS: u32 = 4096u32
+
+/// 32 B, align 4.
+@repr(C, nopad) @derive(Copy)
+pub struct BowDeathEvent {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub radius: f32,
+    pub imp_xy_f16: u32,
+    pub imp_z_e_f16: u32,
+    pub meta: u32,
+    pub seed: u32,
+}
+
+// ============================================================================
+// 4. Locked Per-Frame, Catalog & Persistent State Structs
+// ============================================================================
+
+/// 64 B, align 4.
+@repr(C, nopad) @derive(Copy)
+pub struct VfxHeader {
+    pub abi_version: u32,
+    pub abi_hash: u32,
+    pub tick: u32,
+    pub flags: u32,
+    pub sim_dt: f32,
+    pub sim_time: f32,
+    pub wind_x: f32,
+    pub wind_y: f32,
+    pub wind_z: f32,
+    pub wind_gust: f32,
+    pub water_y: f32,
+    pub budget_q: f32,
+    pub cmd_count: u32,
+    pub force_count: u32,
+    pub light_count: u32,
+    pub dist_count: u32,
+}
+
+/// 64 B, align 4.
+@repr(C, nopad) @derive(Copy)
+pub struct VfxOrreryState {
+    pub cx: f32,
+    pub cy: f32,
+    pub cz: f32,
+    pub core_scale: f32,
+    pub theta0: f32,
+    pub theta1: f32,
+    pub theta2: f32,
+    pub recoil_m: f32,
+    pub hit_age: f32,
+    pub shock_r: f32,
+    pub shock_str: f32,
+    pub flash_env: f32,
+    pub light_i: f32,
+    pub lens_mult: f32,
+    pub spin_mult: f32,
+    pub tier_seed: u32,
+}
+
+/// 64 B, align 4.
+@repr(C, nopad) @derive(Copy)
+pub struct VfxEmitterCmd {
+    pub p0x: f32,
+    pub p0y: f32,
+    pub p0z: f32,
+    pub radius: f32,
+    pub p1x: f32,
+    pub p1y: f32,
+    pub p1z: f32,
+    pub scale: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+    pub speed_scale: f32,
+    pub normal_oct: u32,
+    pub meta: u32,
+    pub count: u32,
+    pub seed: u32,
+}
+
+/// 48 B, align 4.
+@repr(C, nopad) @derive(Copy)
+pub struct VfxForceField {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub inv_r: f32,
+    pub ax: f32,
+    pub ay: f32,
+    pub az: f32,
+    pub radial_mps: f32,
+    pub swirl_mps: f32,
+    pub axial_mps: f32,
+    pub kind_mask: u32,
+    pub param_u32: u32,
+}
+
+/// 32 B, align 4.
+@repr(C, nopad) @derive(Copy)
+pub struct VfxProxyLight {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub inv_r: f32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub src_radius: f32,
+}
+
+/// 48 B, align 4.
+@repr(C, nopad) @derive(Copy)
+pub struct VfxDistorter {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub radius: f32,
+    pub amp: f32,
+    pub param_a: f32,
+    pub ca: f32,
+    pub param_b: f32,
+    pub age: f32,
+    pub soft_m: f32,
+    pub kind: u32,
+    pub seed: u32,
+}
+
+/// 128 B, align 4.
+@repr(C, nopad) @derive(Copy)
+pub struct VfxEffectDesc {
+    pub pool_id: u32,
+    pub shape_kind: u32,
+    pub render_mode: u32,
+    pub flags: u32,
+    pub life_min: f32,
+    pub life_max: f32,
+    pub speed_min: f32,
+    pub speed_max: f32,
+    pub spread_rad: f32,
+    pub inherit_vel: f32,
+    pub shape_r0: f32,
+    pub shape_r1: f32,
+    pub gravity_scale: f32,
+    pub drag: f32,
+    pub buoyancy: f32,
+    pub restitution: f32,
+    pub curl_amp: f32,
+    pub curl_freq: f32,
+    pub wind_w: f32,
+    pub force_w: f32,
+    pub size_birth: f32,
+    pub size_mid: f32,
+    pub size_death: f32,
+    pub size_mid_t: f32,
+    pub col0: u32,
+    pub col1: u32,
+    pub col2: u32,
+    pub col3: u32,
+    pub emit_birth: f32,
+    pub emit_death: f32,
+    pub stretch: f32,
+    pub atlas_child: u32,
+}
+
+/// 64 B, align 4 (3-slot F-2 readback; never folded into Sim.digest).
+@repr(C, nopad) @derive(Copy)
+pub struct VfxStats {
+    pub active_a1: u32,
+    pub active_a2: u32,
+    pub active_a3: u32,
+    pub active_a4: u32,
+    pub active_a5: u32,
+    pub spawned_cpu: u32,
+    pub spawned_gpu: u32,
+    pub dropped: u32,
+    pub gpu_events: u32,
+    pub quad_overflow: u32,
+    pub hot_tiles: u32,
+    pub tick_done: u32,
+    pub vfx_gpu_ms: f32,
+    pub area_frac: f32,
+    pub pad0: f32,
+    pub pad1: f32,
+}
+
+/// Contiguous per-frame upload batch: 43,136 B, align 4 (ring stride 43,264 B).
+/// cmd_prefix[i] is the INCLUSIVE prefix sum of cmds[0..i].count.
+@repr(C, nopad) @derive(Copy)
+pub struct VfxBatch {
+    pub header: VfxHeader,
+    pub orrery: VfxOrreryState,
+    pub cmds: [VfxEmitterCmd; 512],
+    pub cmd_prefix: [u32; 512],
+    pub forces: [VfxForceField; 64],
+    pub lights: [VfxProxyLight; 64],
+    pub distorters: [VfxDistorter; 64],
+}
+
+/// Self-contained per-frame camera/render uniform: 512 B, align 4.
+@repr(C, nopad) @derive(Copy)
+pub struct VfxFrameGpu {
+    pub view_proj: [f32; 16],
+    pub inv_view_proj: [f32; 16],
+    pub prev_inv_view_proj: [f32; 16],
+    pub light_view_proj: [f32; 16],
+    pub view_mat: [f32; 16],
+    pub proj_mat: [f32; 16],
+    pub cam_x: f32,
+    pub cam_y: f32,
+    pub cam_z: f32,
+    pub time: f32,
+    pub sun_x: f32,
+    pub sun_y: f32,
+    pub sun_z: f32,
+    pub dt: f32,
+    pub width: u32,
+    pub height: u32,
+    pub half_w: u32,
+    pub half_h: u32,
+    pub tiles_x: u32,
+    pub tiles_y: u32,
+    pub tick: u32,
+    pub flags: u32,
+    pub fov_rad: f32,
+    pub aspect: f32,
+    pub draw: f32,
+    pub budget_q: f32,
+    pub a0_count: u32,
+    pub a1_cap: u32,
+    pub yaw_delta: f32,
+    pub exposure: f32,
+    pub orrery_cx: f32,
+    pub orrery_cy: f32,
+    pub orrery_cz: f32,
+    pub water_y: f32,
+    pub near_z: f32,
+    pub far_z: f32,
+    pub pad0: f32,
+    pub pad1: f32,
+}
+
+/// Tiny persistent CPU-side VFX state embedded in Sim: 272 B, align 4.
+@repr(C, nopad) @derive(Copy)
+pub struct VfxState {
+    pub seq: u32,
+    pub catalog_hash: u32,
+    pub dropped_cmds: u32,
+    pub pad0: u32,
+    pub carry: [f32; 64],
+}
+
+// ============================================================================
+// 5. Zero Constructors
+// ============================================================================
+
+pub fn BowDeathEvent.zero() -> BowDeathEvent {
+    BowDeathEvent {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, radius: 0.0f32,
+        imp_xy_f16: 0u32, imp_z_e_f16: 0u32, meta: 0u32, seed: 0u32,
+    }
+}
+
+pub fn VfxHeader.zero() -> VfxHeader {
+    VfxHeader {
+        abi_version: VFX_ABI_VERSION, abi_hash: VFX_ABI_HASH, tick: 0u32, flags: 0u32,
+        sim_dt: 0.0f32, sim_time: 0.0f32, wind_x: 0.0f32, wind_y: 0.0f32,
+        wind_z: 0.0f32, wind_gust: 0.0f32, water_y: 0.0f32, budget_q: 1.0f32,
+        cmd_count: 0u32, force_count: 0u32, light_count: 0u32, dist_count: 0u32,
+    }
+}
+
+pub fn VfxOrreryState.zero() -> VfxOrreryState {
+    VfxOrreryState {
+        cx: 0.0f32, cy: 0.0f32, cz: 0.0f32, core_scale: 0.0f32,
+        theta0: 0.0f32, theta1: 0.0f32, theta2: 0.0f32, recoil_m: 0.0f32,
+        hit_age: 0.0f32, shock_r: 0.0f32, shock_str: 0.0f32, flash_env: 0.0f32,
+        light_i: 0.0f32, lens_mult: 0.0f32, spin_mult: 0.0f32, tier_seed: 0u32,
+    }
+}
+
+pub fn VfxEmitterCmd.zero() -> VfxEmitterCmd {
+    VfxEmitterCmd {
+        p0x: 0.0f32, p0y: 0.0f32, p0z: 0.0f32, radius: 0.0f32,
+        p1x: 0.0f32, p1y: 0.0f32, p1z: 0.0f32, scale: 1.0f32,
+        vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, speed_scale: 1.0f32,
+        normal_oct: 0u32, meta: 0u32, count: 0u32, seed: 0u32,
+    }
+}
+
+pub fn VfxForceField.zero() -> VfxForceField {
+    VfxForceField {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, inv_r: 0.0f32,
+        ax: 0.0f32, ay: 1.0f32, az: 0.0f32, radial_mps: 0.0f32,
+        swirl_mps: 0.0f32, axial_mps: 0.0f32, kind_mask: 0u32, param_u32: 0u32,
+    }
+}
+
+pub fn VfxProxyLight.zero() -> VfxProxyLight {
+    VfxProxyLight {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, inv_r: 0.0f32,
+        r: 0.0f32, g: 0.0f32, b: 0.0f32, src_radius: 0.0f32,
+    }
+}
+
+pub fn VfxDistorter.zero() -> VfxDistorter {
+    VfxDistorter {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, radius: 0.0f32,
+        amp: 0.0f32, param_a: 0.0f32, ca: 0.0f32, param_b: 0.0f32,
+        age: 0.0f32, soft_m: 0.0f32, kind: 0u32, seed: 0u32,
+    }
+}
+
+pub fn VfxEffectDesc.zero() -> VfxEffectDesc {
+    VfxEffectDesc {
+        pool_id: VFX_POOL_A1, shape_kind: VFX_SHAPE_POINT,
+        render_mode: VFX_RENDER_SPLAT, flags: VFX_EF_NO_SPAWN,
+        life_min: 0.0f32, life_max: 0.0f32, speed_min: 0.0f32, speed_max: 0.0f32,
+        spread_rad: 0.0f32, inherit_vel: 0.0f32, shape_r0: 0.0f32, shape_r1: 0.0f32,
+        gravity_scale: 0.0f32, drag: 0.0f32, buoyancy: 0.0f32, restitution: 0.0f32,
+        curl_amp: 0.0f32, curl_freq: 0.0f32, wind_w: 0.0f32, force_w: 0.0f32,
+        size_birth: 0.0f32, size_mid: 0.0f32, size_death: 0.0f32, size_mid_t: 0.5f32,
+        col0: 0u32, col1: 0u32, col2: 0u32, col3: 0u32,
+        emit_birth: 0.0f32, emit_death: 0.0f32, stretch: 0.0f32,
+        atlas_child: vfx_pack_atlas_child(0u32, 0u32, 0u32, VFX_FX_NONE, 0u32),
+    }
+}
+
+pub fn VfxStats.zero() -> VfxStats {
+    VfxStats {
+        active_a1: 0u32, active_a2: 0u32, active_a3: 0u32, active_a4: 0u32,
+        active_a5: 0u32, spawned_cpu: 0u32, spawned_gpu: 0u32, dropped: 0u32,
+        gpu_events: 0u32, quad_overflow: 0u32, hot_tiles: 0u32, tick_done: 0u32,
+        vfx_gpu_ms: 0.0f32, area_frac: 0.0f32, pad0: 0.0f32, pad1: 0.0f32,
+    }
+}
+
+pub fn VfxBatch.zero() -> VfxBatch {
+    VfxBatch {
+        header: VfxHeader.zero(),
+        orrery: VfxOrreryState.zero(),
+        cmds: [VfxEmitterCmd.zero(); 512],
+        cmd_prefix: [0u32; 512],
+        forces: [VfxForceField.zero(); 64],
+        lights: [VfxProxyLight.zero(); 64],
+        distorters: [VfxDistorter.zero(); 64],
+    }
+}
+
+pub fn VfxState.zero() -> VfxState {
+    VfxState {
+        seq: 0u32,
+        catalog_hash: 0u32,
+        dropped_cmds: 0u32,
+        pad0: 0u32,
+        carry: [0.0f32; 64],
+    }
+}
+
+// ============================================================================
+// 6. Bit-Pack / Unpack, Octahedral Normal, Half2 & Hash Helpers
+// ============================================================================
+
+/// Returns true iff f is neither NaN nor +/-Inf.
+pub fn vfx_is_finite(f: f32) -> bool {
+    (f.to_bits() & 0x7F800000u32) != 0x7F800000u32
+}
+
+/// Quantizes t in [0, 1] to 7-bit unsigned integer [0, 127] (round-to-nearest).
+pub fn vfx_quantize_u7(t: f32) -> u32 {
+    let c: f32 = if vfx_is_finite(t) { t.clamp(0.0f32, 1.0f32) } else { 0.0f32 }
+    (c * 127.0f32 + 0.5f32).floor().to_u32() & 0x7Fu32
+}
+
+/// VfxEmitterCmd.meta: effect_id:8 | mat:4 | flags:4 | prio:2 | t0_u7:7 | t1_u7:7
+@overflow(wrap)
+pub fn vfx_pack_cmd_meta(
+    effect_id: u32, mat: u32, flags: u32, prio: u32, t0_u7: u32, t1_u7: u32,
+) -> u32 {
+    (effect_id & 0xFFu32)
+        | ((mat & 0x0Fu32) << 8u32)
+        | ((flags & 0x0Fu32) << 12u32)
+        | ((prio & 0x03u32) << 16u32)
+        | ((t0_u7 & 0x7Fu32) << 18u32)
+        | ((t1_u7 & 0x7Fu32) << 25u32)
+}
+
+@overflow(wrap)
+pub fn vfx_cmd_effect_id(meta: u32) -> u32 { meta & 0xFFu32 }
+
+@overflow(wrap)
+pub fn vfx_cmd_mat(meta: u32) -> u32 { (meta >> 8u32) & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn vfx_cmd_flags(meta: u32) -> u32 { (meta >> 12u32) & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn vfx_cmd_prio(meta: u32) -> u32 { (meta >> 16u32) & 0x03u32 }
+
+@overflow(wrap)
+pub fn vfx_cmd_t0_u7(meta: u32) -> u32 { (meta >> 18u32) & 0x7Fu32 }
+
+@overflow(wrap)
+pub fn vfx_cmd_t1_u7(meta: u32) -> u32 { (meta >> 25u32) & 0x7Fu32 }
+
+pub fn vfx_cmd_t0(meta: u32) -> f32 {
+    vfx_cmd_t0_u7(meta).to_f32() * (1.0f32 / 127.0f32)
+}
+
+pub fn vfx_cmd_t1(meta: u32) -> f32 {
+    vfx_cmd_t1_u7(meta).to_f32() * (1.0f32 / 127.0f32)
+}
+
+/// VfxOrreryState.tier_seed: tier:4 | ring_hit:4 | seed:24
+@overflow(wrap)
+pub fn vfx_pack_orrery_tier_seed(tier: u32, ring_hit: u32, seed: u32) -> u32 {
+    (tier & 0x0Fu32) | ((ring_hit & 0x0Fu32) << 4u32) | ((seed & 0xFFFFFFu32) << 8u32)
+}
+
+@overflow(wrap)
+pub fn vfx_orrery_tier(ts: u32) -> u32 { ts & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn vfx_orrery_ring_hit(ts: u32) -> u32 { (ts >> 4u32) & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn vfx_orrery_seed(ts: u32) -> u32 { (ts >> 8u32) & 0xFFFFFFu32 }
+
+/// VfxForceField.kind_mask: kind:8 | pool_mask:8 | pad:16
+@overflow(wrap)
+pub fn vfx_pack_force_kind_mask(kind: u32, pool_mask: u32) -> u32 {
+    (kind & 0xFFu32) | ((pool_mask & 0xFFu32) << 8u32)
+}
+
+@overflow(wrap)
+pub fn vfx_force_kind(km: u32) -> u32 { km & 0xFFu32 }
+
+@overflow(wrap)
+pub fn vfx_force_pool_mask(km: u32) -> u32 { (km >> 8u32) & 0xFFu32 }
+
+/// VfxEffectDesc.atlas_child: arch:4 | ramp:4 | blend:4 | child_fx:8 | child_cnt:8 | rsv:4
+@overflow(wrap)
+pub fn vfx_pack_atlas_child(
+    arch: u32, ramp: u32, blend: u32, child_fx: u32, child_cnt: u32,
+) -> u32 {
+    (arch & 0x0Fu32)
+        | ((ramp & 0x0Fu32) << 4u32)
+        | ((blend & 0x0Fu32) << 8u32)
+        | ((child_fx & 0xFFu32) << 12u32)
+        | ((child_cnt & 0xFFu32) << 20u32)
+}
+
+@overflow(wrap)
+pub fn vfx_ac_arch(ac: u32) -> u32 { ac & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn vfx_ac_ramp(ac: u32) -> u32 { (ac >> 4u32) & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn vfx_ac_blend(ac: u32) -> u32 { (ac >> 8u32) & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn vfx_ac_child_fx(ac: u32) -> u32 { (ac >> 12u32) & 0xFFu32 }
+
+@overflow(wrap)
+pub fn vfx_ac_child_cnt(ac: u32) -> u32 { (ac >> 20u32) & 0xFFu32 }
+
+/// GpuEvent.meta: kind:6 | depth:2 | mat:4 | count:12 | t_hit:8
+@overflow(wrap)
+pub fn vfx_pack_evt_meta(
+    kind: u32, depth: u32, mat: u32, count: u32, t_hit_u8: u32,
+) -> u32 {
+    (kind & 0x3Fu32)
+        | ((depth & 0x03u32) << 6u32)
+        | ((mat & 0x0Fu32) << 8u32)
+        | ((count & 0xFFFu32) << 12u32)
+        | ((t_hit_u8 & 0xFFu32) << 24u32)
+}
+
+@overflow(wrap)
+pub fn vfx_evt_kind(m: u32) -> u32 { m & 0x3Fu32 }
+
+@overflow(wrap)
+pub fn vfx_evt_depth(m: u32) -> u32 { (m >> 6u32) & 0x03u32 }
+
+@overflow(wrap)
+pub fn vfx_evt_mat(m: u32) -> u32 { (m >> 8u32) & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn vfx_evt_count(m: u32) -> u32 { (m >> 12u32) & 0xFFFu32 }
+
+@overflow(wrap)
+pub fn vfx_evt_t_hit(m: u32) -> f32 {
+    ((m >> 24u32) & 0xFFu32).to_f32() * (1.0f32 / 255.0f32)
+}
+
+/// BowDeathEvent.meta: arch:8 | cause:4 | gen:4 | weight_q:16
+@overflow(wrap)
+pub fn vfx_pack_death_meta(arch: u32, cause: u32, gen: u32, weight_q: u32) -> u32 {
+    (arch & 0xFFu32)
+        | ((cause & 0x0Fu32) << 8u32)
+        | ((gen & 0x0Fu32) << 12u32)
+        | ((weight_q & 0xFFFFu32) << 16u32)
+}
+
+@overflow(wrap)
+pub fn vfx_death_arch(m: u32) -> u32 { m & 0xFFu32 }
+
+@overflow(wrap)
+pub fn vfx_death_cause(m: u32) -> u32 { (m >> 8u32) & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn vfx_death_gen(m: u32) -> u32 { (m >> 12u32) & 0x0Fu32 }
+
+@overflow(wrap)
+pub fn vfx_death_weight_q(m: u32) -> u32 { (m >> 16u32) & 0xFFFFu32 }
+
+/// VfxMeshVert.mat_part: mat:8 | part:8 | u_u8:8 | v_u8:8
+@overflow(wrap)
+pub fn vfx_pack_vert_mat_part(mat: u32, part: u32, u_u8: u32, v_u8: u32) -> u32 {
+    (mat & 0xFFu32)
+        | ((part & 0xFFu32) << 8u32)
+        | ((u_u8 & 0xFFu32) << 16u32)
+        | ((v_u8 & 0xFFu32) << 24u32)
+}
+
+@overflow(wrap)
+pub fn vfx_vert_mat(mp: u32) -> u32 { mp & 0xFFu32 }
+
+@overflow(wrap)
+pub fn vfx_vert_part(mp: u32) -> u32 { (mp >> 8u32) & 0xFFu32 }
+
+@overflow(wrap)
+pub fn vfx_vert_u(mp: u32) -> f32 {
+    ((mp >> 16u32) & 0xFFu32).to_f32() * (1.0f32 / 255.0f32)
+}
+
+@overflow(wrap)
+pub fn vfx_vert_v(mp: u32) -> f32 {
+    ((mp >> 24u32) & 0xFFu32).to_f32() * (1.0f32 / 255.0f32)
+}
+
+/// RGBA8 scalar pack (R in bits 0..7, A in bits 24..31).
+@overflow(wrap)
+pub fn vfx_pack_rgba8_u8(r: u32, g: u32, b: u32, a: u32) -> u32 {
+    (r & 0xFFu32)
+        | ((g & 0xFFu32) << 8u32)
+        | ((b & 0xFFu32) << 16u32)
+        | ((a & 0xFFu32) << 24u32)
+}
+
+/// RGBA8 pack from normalized [0, 1] floats.
+@overflow(wrap)
+pub fn vfx_pack_rgba8_f32(r: f32, g: f32, b: f32, a: f32) -> u32 {
+    let ru: u32 = (r.clamp(0.0f32, 1.0f32) * 255.0f32 + 0.5f32).floor().to_u32()
+    let gu: u32 = (g.clamp(0.0f32, 1.0f32) * 255.0f32 + 0.5f32).floor().to_u32()
+    let bu: u32 = (b.clamp(0.0f32, 1.0f32) * 255.0f32 + 0.5f32).floor().to_u32()
+    let au: u32 = (a.clamp(0.0f32, 1.0f32) * 255.0f32 + 0.5f32).floor().to_u32()
+    vfx_pack_rgba8_u8(ru, gu, bu, au)
+}
+
+@overflow(wrap)
+priv fn f32_to_snorm16_bits(v: f32) -> u32 {
+    let c: f32 = v.clamp(-1.0f32, 1.0f32) * 32767.0f32
+    if c >= 0.0f32 {
+        (c + 0.5f32).floor().to_u32() & 0xFFFFu32
+    } else {
+        let mag: u32 = (-c + 0.5f32).floor().to_u32()
+        (0u32 - mag) & 0xFFFFu32
+    }
+}
+
+@overflow(wrap)
+priv fn snorm16_bits_to_f32(bits: u32) -> f32 {
+    let b: u32 = bits & 0xFFFFu32
+    if b >= 0x8000u32 {
+        let mag: u32 = 0x10000u32 - b
+        let v: f32 = -(mag.to_f32()) * (1.0f32 / 32767.0f32)
+        v.clamp(-1.0f32, 1.0f32)
+    } else {
+        b.to_f32() * (1.0f32 / 32767.0f32)
+    }
+}
+
+/// Octahedral unit-normal encoding to packed snorm16x2 (matches vfx_pack_oct_snorm16_xyz).
+@overflow(wrap)
+pub fn oct_encode_snorm16(nx: f32, ny: f32, nz: f32) -> u32 {
+    let l1: f32 = nx.abs() + ny.abs() + nz.abs() + 1.0e-20f32
+    let inv_l1: f32 = 1.0f32 / l1
+    let ox: f32 = nx * inv_l1
+    let oy: f32 = ny * inv_l1
+    if nz < 0.0f32 {
+        let sx: f32 = if ox >= 0.0f32 { 1.0f32 } else { -1.0f32 }
+        let sy: f32 = if oy >= 0.0f32 { 1.0f32 } else { -1.0f32 }
+        let tx: f32 = (1.0f32 - oy.abs()) * sx
+        let ty: f32 = (1.0f32 - ox.abs()) * sy
+        ox = tx
+        oy = ty
+    }
+    let bx: u32 = f32_to_snorm16_bits(ox)
+    let by: u32 = f32_to_snorm16_bits(oy)
+    bx | (by << 16u32)
+}
+
+/// Alias matching vfx_abi.h's C/MSL function name.
+@overflow(wrap)
+pub fn vfx_pack_oct_snorm16_xyz(nx: f32, ny: f32, nz: f32) -> u32 {
+    oct_encode_snorm16(nx, ny, nz)
+}
+
+/// Decodes packed snorm16x2 octahedral normal back to a unit (nx, ny, nz) tuple.
+@overflow(wrap)
+pub fn oct_decode_snorm16(packed: u32) -> (f32, f32, f32) {
+    let ox: f32 = snorm16_bits_to_f32(packed & 0xFFFFu32)
+    let oy: f32 = snorm16_bits_to_f32((packed >> 16u32) & 0xFFFFu32)
+    let nz: f32 = 1.0f32 - ox.abs() - oy.abs()
+    let nx: f32 = ox
+    let ny: f32 = oy
+    if nz < 0.0f32 {
+        let sx: f32 = if ox >= 0.0f32 { 1.0f32 } else { -1.0f32 }
+        let sy: f32 = if oy >= 0.0f32 { 1.0f32 } else { -1.0f32 }
+        nx = (1.0f32 - oy.abs()) * sx
+        ny = (1.0f32 - ox.abs()) * sy
+    }
+    let len: f32 = (nx * nx + ny * ny + nz * nz).sqrt()
+    let inv: f32 = if len > 1.0e-20f32 { 1.0f32 / len } else { 1.0f32 }
+    (nx * inv, ny * inv, nz * inv)
+}
+
+/// IEEE-754 f32 -> binary16 bits (matches vfx_abi.h vfx_f32_to_f16_bits, zero Unsafe).
+@overflow(wrap)
+pub fn vfx_f32_to_f16_bits(f: f32) -> u32 {
+    let bits: u32 = f.to_bits()
+    let sign: u32 = (bits >> 16u32) & 0x8000u32
+    let raw_exp: u32 = (bits >> 23u32) & 0xFFu32
+    let mant: u32 = bits & 0x7FFFFFu32
+    // Biased f16 exponent = raw_exp - 127 + 15 = raw_exp - 112.
+    if raw_exp <= 112u32 {
+        if raw_exp < 102u32 { return sign }
+        let m: u32 = mant | 0x800000u32
+        let shift: u32 = 126u32 - raw_exp
+        let round_bit: u32 = 1u32 << (shift - 1u32)
+        return sign | ((m + round_bit) >> shift)
+    }
+    let exp: u32 = raw_exp - 112u32
+    if exp >= 31u32 {
+        if raw_exp == 255u32 && mant != 0u32 { return sign | 0x7E00u32 }
+        return sign | 0x7C00u32
+    }
+    sign | ((exp << 10u32) + ((mant + 0x1000u32) >> 13u32))
+}
+
+/// Packs two f32 scalars into IEEE-754 half2 (a in low 16 bits, b in high 16 bits).
+@overflow(wrap)
+pub fn vfx_pack_half2_f32(a: f32, b: f32) -> u32 {
+    (vfx_f32_to_f16_bits(a) & 0xFFFFu32) | ((vfx_f32_to_f16_bits(b) & 0xFFFFu32) << 16u32)
+}
+
+/// A4 bucket index helper: arch in 0..3, lod in 0..1.
+@overflow(wrap)
+pub fn vfx_a4_bucket(arch: u32, lod: u32) -> u32 {
+    (arch & 3u32) * 2u32 + (lod & 1u32)
+}
+
+/// Deterministic PCG-style 32-bit hash (wrapping).
+@overflow(wrap)
+pub fn vfx_pcg_hash(inp: u32) -> u32 {
+    let state: u32 = inp * 747796405u32 + 2891336453u32
+    let word: u32 = ((state >> ((state >> 28u32) + 4u32)) ^ state) * 277803737u32
+    (word >> 22u32) ^ word
+}
+
+pub const VFX_FNV32_OFFSET: u32 = 0x811C9DC5u32
+pub const VFX_FNV32_PRIME: u32 = 0x01000193u32
+
+/// Folds one little-endian u32 into a 32-bit FNV-1a accumulator.
+@overflow(wrap)
+pub fn vfx_fnv1a_u32(h_in: u32, v: u32) -> u32 {
+    let h0: u32 = (h_in ^ (v & 0xFFu32)) * VFX_FNV32_PRIME
+    let h1: u32 = (h0 ^ ((v >> 8u32) & 0xFFu32)) * VFX_FNV32_PRIME
+    let h2: u32 = (h1 ^ ((v >> 16u32) & 0xFFu32)) * VFX_FNV32_PRIME
+    (h2 ^ ((v >> 24u32) & 0xFFu32)) * VFX_FNV32_PRIME
+}

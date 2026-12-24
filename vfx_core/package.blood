@@ -1,0 +1,4 @@
+Package {
+    name: "vfx_core"
+    caps: []
+}

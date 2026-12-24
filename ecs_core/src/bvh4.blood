@@ -1,0 +1,671 @@
+/// 128 B SoA Bvh4 spatial index (1 M1 Pro cache line per node).
+/// Binned-SAH (8 bins) with median-split fallback, iterative build, zero-alloc ray_cast & query_sphere.
+namespace ecs_core;
+
+pub const BVH4_LEAF_BIT: u32 = 0x8000_0000u32
+pub const BVH4_IDX_MASK: u32 = 0x7FFF_FFFFu32
+pub const BVH4_MAX_LEAF_PRIMS: u32 = 4u32
+pub const BVH4_SAH_BINS: u64 = 8u64
+pub const BVH4_INF: f32 = 1.0e30f32
+
+/// 32 B axis-aligned bounding box (zero 3-lane vectors, align 4).
+@repr(C, nopad) @derive(Copy)
+pub struct Aabb {
+    pub min_x: f32,
+    pub min_y: f32,
+    pub min_z: f32,
+    pub id: u32,
+    pub max_x: f32,
+    pub max_y: f32,
+    pub max_z: f32,
+    pub layer: u32,
+}
+
+/// 16 B ray-cast result (align 4). `hit == 1` on hit, `0` on miss.
+@repr(C, nopad) @derive(Copy)
+pub struct RayHit {
+    pub t: f32,
+    pub prim_index: u32,
+    pub prim_id: u32,
+    pub hit: u32,
+}
+
+@derive(Copy)
+priv struct Bvh4Range {
+    start: u32,
+    end: u32,
+    min_x: f32,
+    min_y: f32,
+    min_z: f32,
+    max_x: f32,
+    max_y: f32,
+    max_z: f32,
+    layer_mask: u32,
+}
+
+@derive(Copy)
+priv struct Bvh4Task {
+    node_idx: u32,
+    start: u32,
+    end: u32,
+}
+
+pub struct Bvh4 {
+    pub nodes: Vec<Bvh4Node>,
+    pub prims: Vec<Aabb>,
+    pub prim_orig: Vec<u32>,
+}
+
+pub fn Aabb.new(
+    min_x: f32, min_y: f32, min_z: f32,
+    max_x: f32, max_y: f32, max_z: f32,
+    id: u32, layer: u32,
+) -> Aabb {
+    Aabb {
+        min_x: min_x, min_y: min_y, min_z: min_z, id: id,
+        max_x: max_x, max_y: max_y, max_z: max_z, layer: layer,
+    }
+}
+
+pub fn RayHit.miss(t_max: f32) -> RayHit {
+    RayHit { t: t_max, prim_index: SLOT_NIL, prim_id: SLOT_NIL, hit: 0u32 }
+}
+
+priv fn bvh4_empty_node() -> Bvh4Node {
+    Bvh4Node {
+        min_x: [BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF],
+        min_y: [BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF],
+        min_z: [BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF],
+        max_x: [-BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF],
+        max_y: [-BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF],
+        max_z: [-BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF],
+        child: [SLOT_NIL, SLOT_NIL, SLOT_NIL, SLOT_NIL],
+        meta: [0u32, 0u32, 0u32, 0u32],
+    }
+}
+
+priv fn bvh4_half_area(min_x: f32, min_y: f32, min_z: f32, max_x: f32, max_y: f32, max_z: f32) -> f32 {
+    let dx: f32 = if max_x > min_x { max_x - min_x } else { 0.0f32 }
+    let dy: f32 = if max_y > min_y { max_y - min_y } else { 0.0f32 }
+    let dz: f32 = if max_z > min_z { max_z - min_z } else { 0.0f32 }
+    dx * dy + dy * dz + dz * dx
+}
+
+priv fn bvh4_centroid_axis(a: Aabb, axis: u32) -> f32 {
+    if axis == 0u32 { return 0.5f32 * (a.min_x + a.max_x) }
+    if axis == 1u32 { return 0.5f32 * (a.min_y + a.max_y) }
+    0.5f32 * (a.min_z + a.max_z)
+}
+
+priv fn bvh4_compute_range(prims: Vec<Aabb>, start: u32, end: u32) -> Bvh4Range {
+    let mnx: f32 = BVH4_INF
+    let mny: f32 = BVH4_INF
+    let mnz: f32 = BVH4_INF
+    let mxx: f32 = -BVH4_INF
+    let mxy: f32 = -BVH4_INF
+    let mxz: f32 = -BVH4_INF
+    let lm: u32 = 0u32
+    let i: u32 = start
+    while i < end {
+        let p: Aabb = prims[i.to_u64()]
+        if p.min_x < mnx { mnx = p.min_x }
+        if p.min_y < mny { mny = p.min_y }
+        if p.min_z < mnz { mnz = p.min_z }
+        if p.max_x > mxx { mxx = p.max_x }
+        if p.max_y > mxy { mxy = p.max_y }
+        if p.max_z > mxz { mxz = p.max_z }
+        lm = lm | (p.layer & 0xFFu32)
+        i += 1u32
+    }
+    Bvh4Range {
+        start: start, end: end,
+        min_x: mnx, min_y: mny, min_z: mnz,
+        max_x: mxx, max_y: mxy, max_z: mxz,
+        layer_mask: lm,
+    }
+}
+
+priv fn bvh4_swap_prim(mut prims: Vec<Aabb>, mut orig: Vec<u32>, i: u64, j: u64) {
+    if i == j { return }
+    let tp: Aabb = prims[i]
+    prims[i] = prims[j]
+    prims[j] = tp
+    let to: u32 = orig[i]
+    orig[i] = orig[j]
+    orig[j] = to
+}
+
+/// Partitions `prims[start..end)` into two non-empty sub-ranges using 8-bin SAH,
+/// falling back to midpoint/median partition when centroids are degenerate.
+priv fn bvh4_split_range(mut prims: Vec<Aabb>, mut orig: Vec<u32>, start: u32, end: u32) -> u32 {
+    let count: u32 = end - start
+    if count <= 1u32 { return start }
+
+    // Centroid bounds.
+    let cmnx: f32 = BVH4_INF; let cmny: f32 = BVH4_INF; let cmnz: f32 = BVH4_INF
+    let cmxx: f32 = -BVH4_INF; let cmxy: f32 = -BVH4_INF; let cmxz: f32 = -BVH4_INF
+    let i: u32 = start
+    while i < end {
+        let p: Aabb = prims[i.to_u64()]
+        let cx: f32 = 0.5f32 * (p.min_x + p.max_x)
+        let cy: f32 = 0.5f32 * (p.min_y + p.max_y)
+        let cz: f32 = 0.5f32 * (p.min_z + p.max_z)
+        if cx < cmnx { cmnx = cx }
+        if cy < cmny { cmny = cy }
+        if cz < cmnz { cmnz = cz }
+        if cx > cmxx { cmxx = cx }
+        if cy > cmxy { cmxy = cy }
+        if cz > cmxz { cmxz = cz }
+        i += 1u32
+    }
+
+    let best_cost: f32 = BVH4_INF
+    let best_axis: u32 = 0u32
+    let best_pos: f32 = 0.0f32
+    let found_sah: bool = false
+
+    let axis: u32 = 0u32
+    while axis < 3u32 {
+        let cmin: f32 = if axis == 0u32 { cmnx } else if axis == 1u32 { cmny } else { cmnz }
+        let cmax: f32 = if axis == 0u32 { cmxx } else if axis == 1u32 { cmxy } else { cmxz }
+        let ext: f32 = cmax - cmin
+        if ext > 1.0e-5f32 {
+            let b_cnt: [u32; 8] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+            let b_mnx: [f32; 8] = [BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF]
+            let b_mny: [f32; 8] = [BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF]
+            let b_mnz: [f32; 8] = [BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF, BVH4_INF]
+            let b_mxx: [f32; 8] = [-BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF]
+            let b_mxy: [f32; 8] = [-BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF]
+            let b_mxz: [f32; 8] = [-BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF, -BVH4_INF]
+
+            let scale: f32 = 8.0f32 / ext
+            let k: u32 = start
+            while k < end {
+                let p: Aabb = prims[k.to_u64()]
+                let c: f32 = bvh4_centroid_axis(p, axis)
+                let bf: f32 = ((c - cmin) * scale).clamp(0.0f32, 7.999f32)
+                let bi: u64 = bf.floor().to_u64()
+                b_cnt[bi] = b_cnt[bi] + 1u32
+                if p.min_x < b_mnx[bi] { b_mnx[bi] = p.min_x }
+                if p.min_y < b_mny[bi] { b_mny[bi] = p.min_y }
+                if p.min_z < b_mnz[bi] { b_mnz[bi] = p.min_z }
+                if p.max_x > b_mxx[bi] { b_mxx[bi] = p.max_x }
+                if p.max_y > b_mxy[bi] { b_mxy[bi] = p.max_y }
+                if p.max_z > b_mxz[bi] { b_mxz[bi] = p.max_z }
+                k += 1u32
+            }
+
+            let l_area: [f32; 7] = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32]
+            let l_cnt: [u32; 7] = [0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+            let lmnx: f32 = BVH4_INF; let lmny: f32 = BVH4_INF; let lmnz: f32 = BVH4_INF
+            let lmxx: f32 = -BVH4_INF; let lmxy: f32 = -BVH4_INF; let lmxz: f32 = -BVH4_INF
+            let lsum: u32 = 0u32
+            let s: u64 = 0u64
+            while s < 7u64 {
+                lsum += b_cnt[s]
+                if b_cnt[s] > 0u32 {
+                    if b_mnx[s] < lmnx { lmnx = b_mnx[s] }
+                    if b_mny[s] < lmny { lmny = b_mny[s] }
+                    if b_mnz[s] < lmnz { lmnz = b_mnz[s] }
+                    if b_mxx[s] > lmxx { lmxx = b_mxx[s] }
+                    if b_mxy[s] > lmxy { lmxy = b_mxy[s] }
+                    if b_mxz[s] > lmxz { lmxz = b_mxz[s] }
+                }
+                l_cnt[s] = lsum
+                l_area[s] = if lsum > 0u32 { bvh4_half_area(lmnx, lmny, lmnz, lmxx, lmxy, lmxz) } else { 0.0f32 }
+                s += 1u64
+            }
+
+            let rmnx: f32 = BVH4_INF; let rmny: f32 = BVH4_INF; let rmnz: f32 = BVH4_INF
+            let rmxx: f32 = -BVH4_INF; let rmxy: f32 = -BVH4_INF; let rmxz: f32 = -BVH4_INF
+            let rsum: u32 = 0u32
+            let ri: u64 = 7u64
+            let step: f32 = ext * 0.125f32
+            while ri > 0u64 {
+                rsum += b_cnt[ri]
+                if b_cnt[ri] > 0u32 {
+                    if b_mnx[ri] < rmnx { rmnx = b_mnx[ri] }
+                    if b_mny[ri] < rmny { rmny = b_mny[ri] }
+                    if b_mnz[ri] < rmnz { rmnz = b_mnz[ri] }
+                    if b_mxx[ri] > rmxx { rmxx = b_mxx[ri] }
+                    if b_mxy[ri] > rmxy { rmxy = b_mxy[ri] }
+                    if b_mxz[ri] > rmxz { rmxz = b_mxz[ri] }
+                }
+                let si: u64 = ri - 1u64
+                if l_cnt[si] > 0u32 && rsum > 0u32 {
+                    let ra: f32 = bvh4_half_area(rmnx, rmny, rmnz, rmxx, rmxy, rmxz)
+                    let cost: f32 = l_cnt[si].to_f32() * l_area[si] + rsum.to_f32() * ra
+                    if cost < best_cost {
+                        best_cost = cost
+                        best_axis = axis
+                        best_pos = cmin + step * ri.to_f32()
+                        found_sah = true
+                    }
+                }
+                ri -= 1u64
+            }
+        }
+        axis += 1u32
+    }
+
+    if found_sah {
+        let lo: u32 = start
+        let hi: u32 = end
+        while lo < hi {
+            if bvh4_centroid_axis(prims[lo.to_u64()], best_axis) < best_pos {
+                lo += 1u32
+            } else {
+                hi -= 1u32
+                bvh4_swap_prim(mut prims, mut orig, lo.to_u64(), hi.to_u64())
+            }
+        }
+        if lo > start && lo < end {
+            return lo
+        }
+    }
+
+    // Median-index fallback (always strictly splits [start, end) into two non-empty halves).
+    start + (count >> 1u32)
+}
+
+pub fn Bvh4.empty() -> Bvh4 {
+    Bvh4 {
+        nodes: Vec.new(),
+        prims: Vec.new(),
+        prim_orig: Vec.new(),
+    }
+}
+
+/// Builds a 4-ary BVH over `input` AABBs (reusing existing `Vec` capacity).
+pub fn Bvh4.rebuild(mut b: Bvh4, input: [Aabb]) {
+    b.nodes.clear()
+    b.prims.clear()
+    b.prim_orig.clear()
+    let n: u64 = input.len()
+    if n == 0u64 { return }
+
+    b.prims.reserve(n)
+    b.prim_orig.reserve(n)
+    let i: u64 = 0u64
+    while i < n {
+        b.prims.push(input[i])
+        b.prim_orig.push(i.to_u32())
+        i += 1u64
+    }
+
+    let est_nodes: u64 = (n / 3u64) + 2u64
+    b.nodes.reserve(est_nodes)
+    b.nodes.push(bvh4_empty_node())
+
+    let stack: Vec<Bvh4Task> = Vec.with_capacity(64u64)
+    stack.push(Bvh4Task { node_idx: 0u32, start: 0u32, end: n.to_u32() })
+
+    let zero_r: Bvh4Range = Bvh4Range {
+        start: 0u32, end: 0u32,
+        min_x: BVH4_INF, min_y: BVH4_INF, min_z: BVH4_INF,
+        max_x: -BVH4_INF, max_y: -BVH4_INF, max_z: -BVH4_INF,
+        layer_mask: 0u32,
+    }
+
+    while stack.len() > 0u64 {
+        let top: u64 = stack.len() - 1u64
+        let task: Bvh4Task = stack[top]
+        stack.truncate(top)
+
+        let ranges: [Bvh4Range; 4] = [zero_r, zero_r, zero_r, zero_r]
+        let rcnt: u64 = 1u64
+        ranges[0u64] = bvh4_compute_range(b.prims, task.start, task.end)
+
+        // Greedily split the largest-area range with > BVH4_MAX_LEAF_PRIMS (or > 1 if root has <= 4)
+        // up to 4 child lanes.
+        while rcnt < 4u64 {
+            let pick: u64 = 4u64
+            let pick_score: f32 = -1.0f32
+            let k: u64 = 0u64
+            while k < rcnt {
+                let rk: Bvh4Range = ranges[k]
+                let c: u32 = rk.end - rk.start
+                if c > BVH4_MAX_LEAF_PRIMS {
+                    let area: f32 = bvh4_half_area(rk.min_x, rk.min_y, rk.min_z, rk.max_x, rk.max_y, rk.max_z)
+                    let score: f32 = area * c.to_f32() + 1.0e-6f32 * c.to_f32()
+                    if score > pick_score {
+                        pick_score = score
+                        pick = k
+                    }
+                }
+                k += 1u64
+            }
+            if pick == 4u64 { break }
+            let rp: Bvh4Range = ranges[pick]
+            let mid: u32 = bvh4_split_range(mut b.prims, mut b.prim_orig, rp.start, rp.end)
+            ranges[pick] = bvh4_compute_range(b.prims, rp.start, mid)
+            ranges[rcnt] = bvh4_compute_range(b.prims, mid, rp.end)
+            rcnt += 1u64
+        }
+
+        let node: Bvh4Node = bvh4_empty_node()
+        let k: u64 = 0u64
+        while k < rcnt {
+            let rk: Bvh4Range = ranges[k]
+            let c: u32 = rk.end - rk.start
+            node.min_x[k] = rk.min_x
+            node.min_y[k] = rk.min_y
+            node.min_z[k] = rk.min_z
+            node.max_x[k] = rk.max_x
+            node.max_y[k] = rk.max_y
+            node.max_z[k] = rk.max_z
+            let lbits: u32 = (rk.layer_mask & 0xFFu32) << 8u32
+            if c <= BVH4_MAX_LEAF_PRIMS {
+                node.child[k] = BVH4_LEAF_BIT | rk.start
+                node.meta[k] = (c & 0xFFu32) | lbits
+            } else {
+                let child_idx: u32 = b.nodes.len().to_u32()
+                b.nodes.push(bvh4_empty_node())
+                node.child[k] = child_idx
+                node.meta[k] = lbits
+                stack.push(Bvh4Task { node_idx: child_idx, start: rk.start, end: rk.end })
+            }
+            k += 1u64
+        }
+        b.nodes[task.node_idx.to_u64()] = node
+    }
+}
+
+pub fn Bvh4.build(input: [Aabb]) -> Bvh4 {
+    let b: Bvh4 = Bvh4.empty()
+    Bvh4.rebuild(mut b, input)
+    b
+}
+
+/// NaN-safe ray-vs-AABB slab test for `t in [0, t_max]`. Returns `-1.0` on miss.
+/// If the ray origin lies inside the AABB, returns `0.0`.
+pub fn aabb_ray_slab(
+    min_x: f32, min_y: f32, min_z: f32,
+    max_x: f32, max_y: f32, max_z: f32,
+    ox: f32, oy: f32, oz: f32,
+    dx: f32, dy: f32, dz: f32,
+    t_max: f32,
+) -> f32 {
+    if min_x > max_x || min_y > max_y || min_z > max_z { return -1.0f32 }
+    let tmin: f32 = 0.0f32
+    let tmax: f32 = t_max
+
+    if dx.abs() < 1.0e-12f32 {
+        if ox < min_x || ox > max_x { return -1.0f32 }
+    } else {
+        let inv: f32 = 1.0f32 / dx
+        let t0: f32 = (min_x - ox) * inv
+        let t1: f32 = (max_x - ox) * inv
+        if t0 > t1 { let tmp: f32 = t0; t0 = t1; t1 = tmp }
+        if t0 > tmin { tmin = t0 }
+        if t1 < tmax { tmax = t1 }
+        if tmin > tmax { return -1.0f32 }
+    }
+
+    if dy.abs() < 1.0e-12f32 {
+        if oy < min_y || oy > max_y { return -1.0f32 }
+    } else {
+        let inv: f32 = 1.0f32 / dy
+        let t0: f32 = (min_y - oy) * inv
+        let t1: f32 = (max_y - oy) * inv
+        if t0 > t1 { let tmp: f32 = t0; t0 = t1; t1 = tmp }
+        if t0 > tmin { tmin = t0 }
+        if t1 < tmax { tmax = t1 }
+        if tmin > tmax { return -1.0f32 }
+    }
+
+    if dz.abs() < 1.0e-12f32 {
+        if oz < min_z || oz > max_z { return -1.0f32 }
+    } else {
+        let inv: f32 = 1.0f32 / dz
+        let t0: f32 = (min_z - oz) * inv
+        let t1: f32 = (max_z - oz) * inv
+        if t0 > t1 { let tmp: f32 = t0; t0 = t1; t1 = tmp }
+        if t0 > tmin { tmin = t0 }
+        if t1 < tmax { tmax = t1 }
+        if tmin > tmax { return -1.0f32 }
+    }
+
+    tmin
+}
+
+priv fn bvh4_aabb_sphere(
+    min_x: f32, min_y: f32, min_z: f32,
+    max_x: f32, max_y: f32, max_z: f32,
+    cx: f32, cy: f32, cz: f32, r2: f32,
+) -> bool {
+    if min_x > max_x { return false }
+    let qx: f32 = cx.clamp(min_x, max_x)
+    let qy: f32 = cy.clamp(min_y, max_y)
+    let qz: f32 = cz.clamp(min_z, max_z)
+    let dx: f32 = cx - qx
+    let dy: f32 = cy - qy
+    let dz: f32 = cz - qz
+    dx * dx + dy * dy + dz * dz <= r2
+}
+
+/// Closest-hit ray cast with optional 8-bit `layer_mask` (`0xFF` or `0` = all layers when `0xFFFF_FFFF`).
+/// Breaks exact-`t` ties by smallest original `prim_index`. Zero heap allocations.
+pub fn Bvh4.ray_cast_masked(
+    b: Bvh4,
+    ox: f32, oy: f32, oz: f32,
+    dx: f32, dy: f32, dz: f32,
+    t_max: f32,
+    layer_mask: u32,
+) -> RayHit {
+    let best: RayHit = RayHit.miss(t_max)
+    if b.nodes.len() == 0u64 || t_max < 0.0f32 { return best }
+
+    let stack: [u32; 64] = [
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+    ]
+    let sp: u64 = 1u64
+    stack[0u64] = 0u32
+    let use_mask: bool = layer_mask != 0xFFFF_FFFFu32
+    let mask8: u32 = layer_mask & 0xFFu32
+
+    while sp > 0u64 {
+        sp -= 1u64
+        let node: Bvh4Node = b.nodes[stack[sp].to_u64()]
+        let hit_idx: [u32; 4] = [0u32, 0u32, 0u32, 0u32]
+        let hit_t: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+        let hcnt: u64 = 0u64
+
+        let k: u64 = 0u64
+        while k < 4u64 {
+            let ch: u32 = node.child[k]
+            if ch != SLOT_NIL {
+                let meta: u32 = node.meta[k]
+                let lane_ok: bool = !use_mask || (((meta >> 8u32) & mask8) != 0u32)
+                if lane_ok {
+                    let tl: f32 = aabb_ray_slab(
+                        node.min_x[k], node.min_y[k], node.min_z[k],
+                        node.max_x[k], node.max_y[k], node.max_z[k],
+                        ox, oy, oz, dx, dy, dz, best.t,
+                    )
+                    if tl >= 0.0f32 && tl <= best.t {
+                        if (ch & BVH4_LEAF_BIT) != 0u32 {
+                            let first: u32 = ch & BVH4_IDX_MASK
+                            let cnt: u32 = meta & 0xFFu32
+                            let j: u32 = 0u32
+                            while j < cnt {
+                                let pi: u64 = (first + j).to_u64()
+                                let p: Aabb = b.prims[pi]
+                                if !use_mask || ((p.layer & mask8) != 0u32) {
+                                    let tp: f32 = aabb_ray_slab(
+                                        p.min_x, p.min_y, p.min_z,
+                                        p.max_x, p.max_y, p.max_z,
+                                        ox, oy, oz, dx, dy, dz, best.t,
+                                    )
+                                    if tp >= 0.0f32 {
+                                        let orig_i: u32 = b.prim_orig[pi]
+                                        if best.hit == 0u32 || tp < best.t || (tp == best.t && orig_i < best.prim_index) {
+                                            best = RayHit { t: tp, prim_index: orig_i, prim_id: p.id, hit: 1u32 }
+                                        }
+                                    }
+                                }
+                                j += 1u32
+                            }
+                        } else {
+                            hit_idx[hcnt] = ch
+                            hit_t[hcnt] = tl
+                            hcnt += 1u64
+                        }
+                    }
+                }
+            }
+            k += 1u64
+        }
+
+        // Insertion-sort hit internal children descending by t so nearest is popped first.
+        let a: u64 = 1u64
+        while a < hcnt {
+            let kt: f32 = hit_t[a]
+            let ki: u32 = hit_idx[a]
+            let m: u64 = a
+            while m > 0u64 && hit_t[m - 1u64] < kt {
+                hit_t[m] = hit_t[m - 1u64]
+                hit_idx[m] = hit_idx[m - 1u64]
+                m -= 1u64
+            }
+            hit_t[m] = kt
+            hit_idx[m] = ki
+            a += 1u64
+        }
+
+        let p: u64 = 0u64
+        while p < hcnt {
+            if hit_t[p] <= best.t && sp < 64u64 {
+                stack[sp] = hit_idx[p]
+                sp += 1u64
+            }
+            p += 1u64
+        }
+    }
+    best
+}
+
+pub fn Bvh4.ray_cast(
+    b: Bvh4,
+    ox: f32, oy: f32, oz: f32,
+    dx: f32, dy: f32, dz: f32,
+    t_max: f32,
+) -> RayHit {
+    Bvh4.ray_cast_masked(b, ox, oy, oz, dx, dy, dz, t_max, 0xFFFF_FFFFu32)
+}
+
+/// Appends original primitive indices of all AABBs overlapping sphere `(cx, cy, cz, r)`.
+/// Zero heap allocations when `out_indices` has sufficient spare capacity.
+pub fn Bvh4.query_sphere(
+    b: Bvh4,
+    cx: f32, cy: f32, cz: f32, r: f32,
+    mut out_indices: Vec<u32>,
+) -> u32 {
+    if b.nodes.len() == 0u64 || r < 0.0f32 { return 0u32 }
+    let r2: f32 = r * r
+    let stack: [u32; 64] = [
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+    ]
+    let sp: u64 = 1u64
+    stack[0u64] = 0u32
+    let found: u32 = 0u32
+
+    while sp > 0u64 {
+        sp -= 1u64
+        let node: Bvh4Node = b.nodes[stack[sp].to_u64()]
+        let k: u64 = 0u64
+        while k < 4u64 {
+            let ch: u32 = node.child[k]
+            if ch != SLOT_NIL && bvh4_aabb_sphere(
+                node.min_x[k], node.min_y[k], node.min_z[k],
+                node.max_x[k], node.max_y[k], node.max_z[k],
+                cx, cy, cz, r2,
+            ) {
+                if (ch & BVH4_LEAF_BIT) != 0u32 {
+                    let first: u32 = ch & BVH4_IDX_MASK
+                    let cnt: u32 = node.meta[k] & 0xFFu32
+                    let j: u32 = 0u32
+                    while j < cnt {
+                        let pi: u64 = (first + j).to_u64()
+                        let p: Aabb = b.prims[pi]
+                        if bvh4_aabb_sphere(p.min_x, p.min_y, p.min_z, p.max_x, p.max_y, p.max_z, cx, cy, cz, r2) {
+                            out_indices.push(b.prim_orig[pi])
+                            found += 1u32
+                        }
+                        j += 1u32
+                    }
+                } else if sp < 64u64 {
+                    stack[sp] = ch
+                    sp += 1u64
+                }
+            }
+            k += 1u64
+        }
+    }
+    found
+}
+
+/// Brute-force closest-hit ray-cast oracle (exact same slab test & tie-break as `Bvh4.ray_cast`).
+pub fn bvh4_ray_cast_brute(
+    input: [Aabb],
+    ox: f32, oy: f32, oz: f32,
+    dx: f32, dy: f32, dz: f32,
+    t_max: f32,
+) -> RayHit {
+    let best: RayHit = RayHit.miss(t_max)
+    if t_max < 0.0f32 { return best }
+    let n: u64 = input.len()
+    let i: u64 = 0u64
+    while i < n {
+        let p: Aabb = input[i]
+        let tp: f32 = aabb_ray_slab(
+            p.min_x, p.min_y, p.min_z,
+            p.max_x, p.max_y, p.max_z,
+            ox, oy, oz, dx, dy, dz, best.t,
+        )
+        if tp >= 0.0f32 {
+            let oi: u32 = i.to_u32()
+            if best.hit == 0u32 || tp < best.t || (tp == best.t && oi < best.prim_index) {
+                best = RayHit { t: tp, prim_index: oi, prim_id: p.id, hit: 1u32 }
+            }
+        }
+        i += 1u64
+    }
+    best
+}
+
+/// Brute-force sphere-overlap oracle.
+pub fn bvh4_query_sphere_brute(
+    input: [Aabb],
+    cx: f32, cy: f32, cz: f32, r: f32,
+    mut out_indices: Vec<u32>,
+) -> u32 {
+    if r < 0.0f32 { return 0u32 }
+    let r2: f32 = r * r
+    let n: u64 = input.len()
+    let found: u32 = 0u32
+    let i: u64 = 0u64
+    while i < n {
+        let p: Aabb = input[i]
+        if bvh4_aabb_sphere(p.min_x, p.min_y, p.min_z, p.max_x, p.max_y, p.max_z, cx, cy, cz, r2) {
+            out_indices.push(i.to_u32())
+            found += 1u32
+        }
+        i += 1u64
+    }
+    found
+}

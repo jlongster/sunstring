@@ -1,0 +1,808 @@
+/// Four-tier pure-Blood ECS storage primitives (zero std.Unsafe, zero ffi):
+/// - Column<T>:  dense slot-indexed SoA + 2-level u64 bitset (has + 4096-slot occ)
+///               + 512-slot chunk_ticks + written watermark.
+/// - TagPlane:   Vec<u32> (32 rows/word = 1 SIMD32) + O(1) BlockMeta (1024 rows/block).
+/// - Sparse<T>:  paged (4096-entry / 16 KiB pages) O(1) swap-pop, keyed by EntityId.index.
+/// - Pending<T>: deferred set/remove queue (no dummy T required for remove).
+/// - Events<E>:  double-buffered (prev/curr) event queue with zero-alloc swap().
+namespace ecs_core;
+
+pub const COL_WORD_SLOTS: u64    = 64u64
+pub const COL_WORD_SHIFT: u64    = 6u64
+pub const COL_WORD_MASK: u64     = 63u64
+pub const COL_OCC_SLOTS: u64     = 4_096u64
+pub const COL_CHUNK_SLOTS: u64   = 512u64
+pub const COL_CHUNK_SHIFT: u64   = 9u64
+
+pub const TAG_WORD_ROWS: u64     = 32u64
+pub const TAG_WORD_SHIFT: u64    = 5u64
+pub const TAG_WORD_MASK: u64     = 31u64
+pub const TAG_BLOCK_WORDS: u64   = 32u64
+pub const TAG_BLOCK_ROWS: u64    = 1_024u64
+
+pub const SPARSE_PAGE_SIZE: u64  = 4_096u64
+pub const SPARSE_PAGE_SHIFT: u64 = 12u64
+pub const SPARSE_PAGE_MASK: u64  = 4_095u64
+
+pub const PENDING_REMOVE: u8     = 0u8
+pub const PENDING_SET: u8        = 1u8
+
+priv const U64_ALL: u64          = 0xFFFF_FFFF_FFFF_FFFFu64
+priv const U32_ALL: u32          = 0xFFFF_FFFFu32
+
+/// Wrap-safe change-tick comparison (SYNTHESIS.md §4).
+/// Returns `true` iff `tick` occurred strictly after `last_sync` relative to `now`.
+@overflow(wrap)
+pub fn chunk_dirty(tick: u32, last_sync: u32, now: u32) -> bool {
+    (now - tick) < (now - last_sync)
+}
+
+@overflow(wrap)
+priv fn div_ceil_pow2(n: u64, shift: u64) -> u64 {
+    if n == 0u64 { 0u64 } else { ((n - 1u64) >> shift) + 1u64 }
+}
+
+// ---------------------------------------------------------------------------
+// S0: Column<T> — dense slot-indexed SoA with 2-level bitset & 512-slot ticks
+// ---------------------------------------------------------------------------
+
+pub struct Column<T> {
+    pub vals: Vec<T>,
+    pub has: Vec<u64>,
+    pub occ: Vec<u64>,
+    pub chunk_ticks: Vec<u32>,
+    pub count: u64,
+    pub written: u64,
+    pub default_val: T,
+}
+
+pub fn Column.new<T: std.Copy>(default_val: T) -> Column<T> {
+    Column {
+        vals: Vec.new<T>(),
+        has: Vec.new<u64>(),
+        occ: Vec.new<u64>(),
+        chunk_ticks: Vec.new<u32>(),
+        count: 0u64,
+        written: 0u64,
+        default_val: default_val.clone(),
+    }
+}
+
+/// Pre-allocates and initializes backing storage for `slots` entries so all
+/// subsequent `set`/`remove` calls on `slot < slots` perform zero heap allocs.
+pub fn Column.with_capacity<T: std.Copy>(slots: u64, default_val: T) -> Column<T> {
+    let n_has: u64 = div_ceil_pow2(slots, COL_WORD_SHIFT)
+    let n_occ: u64 = div_ceil_pow2(n_has, COL_WORD_SHIFT)
+    let n_chunks: u64 = div_ceil_pow2(slots, COL_CHUNK_SHIFT)
+    Column {
+        vals: Vec.filled<T>(slots, default_val.clone()),
+        has: Vec.filled<u64>(n_has, 0u64),
+        occ: Vec.filled<u64>(n_occ, 0u64),
+        chunk_ticks: Vec.filled<u32>(n_chunks, 0u32),
+        count: 0u64,
+        written: 0u64,
+        default_val: default_val.clone(),
+    }
+}
+
+/// Ensures backing arrays cover `[0, slots)`.
+pub fn Column.reserve_slots<T: std.Copy>(mut c: Column<T>, slots: u64) {
+    if slots > c.vals.len() {
+        let add: u64 = slots - c.vals.len()
+        c.vals.reserve(add)
+        let i: u64 = 0u64
+        while i < add {
+            c.vals.push(c.default_val.clone())
+            i += 1u64
+        }
+    }
+    let n_has: u64 = div_ceil_pow2(slots, COL_WORD_SHIFT)
+    if n_has > c.has.len() {
+        let add: u64 = n_has - c.has.len()
+        c.has.reserve(add)
+        let i: u64 = 0u64
+        while i < add {
+            c.has.push(0u64)
+            i += 1u64
+        }
+    }
+    let n_occ: u64 = div_ceil_pow2(n_has, COL_WORD_SHIFT)
+    if n_occ > c.occ.len() {
+        let add: u64 = n_occ - c.occ.len()
+        c.occ.reserve(add)
+        let i: u64 = 0u64
+        while i < add {
+            c.occ.push(0u64)
+            i += 1u64
+        }
+    }
+    let n_chunks: u64 = div_ceil_pow2(slots, COL_CHUNK_SHIFT)
+    if n_chunks > c.chunk_ticks.len() {
+        let add: u64 = n_chunks - c.chunk_ticks.len()
+        c.chunk_ticks.reserve(add)
+        let i: u64 = 0u64
+        while i < add {
+            c.chunk_ticks.push(0u32)
+            i += 1u64
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn Column.present<T: std.Copy>(c: Column<T>, slot: u64) -> bool {
+    let wi: u64 = slot >> COL_WORD_SHIFT
+    if wi >= c.has.len() {
+        return false
+    }
+    let bit: u64 = 1u64 << (slot & COL_WORD_MASK)
+    (c.has[wi] & bit) != 0u64
+}
+
+pub fn Column.read<T: std.Copy>(c: Column<T>, slot: u64) -> Option<T> {
+    if !Column.present<T>(c, slot) {
+        return Option.None
+    }
+    Option.Some(c.vals[slot].clone())
+}
+
+/// Inserts or overwrites `slot` and stamps its 512-slot chunk tick.
+/// Returns `true` if `slot` was previously absent.
+@overflow(wrap)
+pub fn Column.set<T: std.Copy>(mut c: Column<T>, slot: u64, val: T, tick: u32) -> bool {
+    if slot >= c.vals.len() {
+        Column.reserve_slots<T>(mut c, slot + 1u64)
+    }
+    c.vals[slot] = val.clone()
+    let wi: u64 = slot >> COL_WORD_SHIFT
+    let bit: u64 = 1u64 << (slot & COL_WORD_MASK)
+    let old_w: u64 = c.has[wi]
+    let inserted: bool = (old_w & bit) == 0u64
+    if inserted {
+        c.has[wi] = old_w | bit
+        let ow: u64 = wi >> COL_WORD_SHIFT
+        let obit: u64 = 1u64 << (wi & COL_WORD_MASK)
+        c.occ[ow] = c.occ[ow] | obit
+        c.count += 1u64
+    }
+    let ci: u64 = slot >> COL_CHUNK_SHIFT
+    if c.chunk_ticks[ci] != tick {
+        c.chunk_ticks[ci] = tick
+    }
+    c.written = tick.to_u64()
+    inserted
+}
+
+/// Removes `slot` if present, clearing its `occ` summary bit when the 64-slot
+/// `has` word becomes zero. Returns `true` if `slot` was present.
+@overflow(wrap)
+pub fn Column.remove<T: std.Copy>(mut c: Column<T>, slot: u64, tick: u32) -> bool {
+    let wi: u64 = slot >> COL_WORD_SHIFT
+    if wi >= c.has.len() {
+        return false
+    }
+    let bit: u64 = 1u64 << (slot & COL_WORD_MASK)
+    let old_w: u64 = c.has[wi]
+    if (old_w & bit) == 0u64 {
+        return false
+    }
+    let new_w: u64 = old_w & (U64_ALL ^ bit)
+    c.has[wi] = new_w
+    if new_w == 0u64 {
+        let ow: u64 = wi >> COL_WORD_SHIFT
+        let obit: u64 = 1u64 << (wi & COL_WORD_MASK)
+        c.occ[ow] = c.occ[ow] & (U64_ALL ^ obit)
+    }
+    c.count -= 1u64
+    let ci: u64 = slot >> COL_CHUNK_SHIFT
+    if c.chunk_ticks[ci] != tick {
+        c.chunk_ticks[ci] = tick
+    }
+    c.written = tick.to_u64()
+    true
+}
+
+@overflow(wrap)
+pub fn Column.mark_dirty<T: std.Copy>(mut c: Column<T>, slot: u64, tick: u32) {
+    let ci: u64 = slot >> COL_CHUNK_SHIFT
+    if ci < c.chunk_ticks.len() {
+        if c.chunk_ticks[ci] != tick {
+            c.chunk_ticks[ci] = tick
+        }
+        c.written = tick.to_u64()
+    }
+}
+
+pub fn Column.is_chunk_dirty<T: std.Copy>(c: Column<T>, chunk_idx: u64, last_sync: u32, now: u32) -> bool {
+    if chunk_idx >= c.chunk_ticks.len() {
+        return false
+    }
+    chunk_dirty(c.chunk_ticks[chunk_idx], last_sync, now)
+}
+
+pub fn Column.len<T: std.Copy>(c: Column<T>) -> u64 { c.count }
+
+pub fn Column.slot_cap<T: std.Copy>(c: Column<T>) -> u64 { c.vals.len() }
+
+/// Clears presence bits and ticks in place without releasing heap capacity.
+pub fn Column.clear<T: std.Copy>(mut c: Column<T>) {
+    let i: u64 = 0u64
+    while i < c.has.len() { c.has[i] = 0u64; i += 1u64 }
+    let j: u64 = 0u64
+    while j < c.occ.len() { c.occ[j] = 0u64; j += 1u64 }
+    let k: u64 = 0u64
+    while k < c.chunk_ticks.len() { c.chunk_ticks[k] = 0u32; k += 1u64 }
+    c.count = 0u64
+    c.written = 0u64
+}
+
+/// 2-level bitset single-column mutable walk with dense-word fast path and
+/// write-if-changed 512-slot dirty tick stamping.
+@overflow(wrap)
+pub fn each_1<A: std.Copy>(mut a: Column<A>, tick: u32, f: (u64, mut A) -> ()) {
+    let ow_n: u64 = a.occ.len()
+    let ow: u64 = 0u64
+    while ow < ow_n {
+        let om: u64 = a.occ[ow]
+        while om != 0u64 {
+            let wi: u64 = (ow << COL_WORD_SHIFT) + om.trailing_zeros()
+            om = om & (om - 1u64)
+            let m: u64 = a.has[wi]
+            if m == 0u64 { continue }
+            let base: u64 = wi << COL_WORD_SHIFT
+            if m == U64_ALL {
+                let s: u64 = base
+                let end: u64 = base + COL_WORD_SLOTS
+                while s < end {
+                    f(s, mut a.vals[s])
+                    s += 1u64
+                }
+            } else {
+                while m != 0u64 {
+                    let s: u64 = base + m.trailing_zeros()
+                    m = m & (m - 1u64)
+                    f(s, mut a.vals[s])
+                }
+            }
+            let ci: u64 = wi >> 3u64
+            if a.chunk_ticks[ci] != tick { a.chunk_ticks[ci] = tick }
+        }
+        ow += 1u64
+    }
+    a.written = tick.to_u64()
+}
+
+/// 2-level bitset two-column join (`mut A`, read-only `B`) matching SYNTHESIS.md §4.
+@overflow(wrap)
+pub fn each_2<A: std.Copy, B: std.Copy>(mut a: Column<A>, b: Column<B>, tick: u32, f: (u64, mut A, B) -> ()) {
+    let ow_n: u64 = if a.occ.len() < b.occ.len() { a.occ.len() } else { b.occ.len() }
+    let ow: u64 = 0u64
+    while ow < ow_n {
+        let om: u64 = a.occ[ow] & b.occ[ow]
+        while om != 0u64 {
+            let wi: u64 = (ow << COL_WORD_SHIFT) + om.trailing_zeros()
+            om = om & (om - 1u64)
+            let m: u64 = a.has[wi] & b.has[wi]
+            if m == 0u64 { continue }
+            let base: u64 = wi << COL_WORD_SHIFT
+            if m == U64_ALL {
+                let s: u64 = base
+                let end: u64 = base + COL_WORD_SLOTS
+                while s < end {
+                    f(s, mut a.vals[s], b.vals[s])
+                    s += 1u64
+                }
+            } else {
+                while m != 0u64 {
+                    let s: u64 = base + m.trailing_zeros()
+                    m = m & (m - 1u64)
+                    f(s, mut a.vals[s], b.vals[s])
+                }
+            }
+            let ci: u64 = wi >> 3u64
+            if a.chunk_ticks[ci] != tick { a.chunk_ticks[ci] = tick }
+        }
+        ow += 1u64
+    }
+    a.written = tick.to_u64()
+}
+
+// ---------------------------------------------------------------------------
+// S1: TagPlane — u32 bitset (32 rows/word) + O(1) 1024-row BlockMeta any/all
+// ---------------------------------------------------------------------------
+
+/// Per-1024-row (32 x u32 = 128 B = 1 cache line) summary.
+/// - `any`: bit `k` is 1 iff word `k` in the block is non-zero.
+/// - `all`: bit `k` is 1 iff word `k` in the block is `0xFFFF_FFFF`.
+/// - `count`: exact number of set rows in `[0, 1024]`.
+@repr(C, nopad) @derive(Copy)
+pub struct BlockMeta {
+    pub any: u32,
+    pub all: u32,
+    pub count: u32,
+    pub pad0: u32,
+}
+
+pub fn BlockMeta.empty() -> BlockMeta {
+    BlockMeta { any: 0u32, all: 0u32, count: 0u32, pad0: 0u32 }
+}
+
+pub fn BlockMeta.is_empty(b: BlockMeta) -> bool { b.any == 0u32 }
+
+pub fn BlockMeta.is_any(b: BlockMeta) -> bool { b.any != 0u32 }
+
+pub fn BlockMeta.is_all(b: BlockMeta) -> bool { b.all == U32_ALL }
+
+pub struct TagPlane {
+    pub words: Vec<u32>,
+    pub blocks: Vec<BlockMeta>,
+    pub count: u64,
+}
+
+pub fn TagPlane.new() -> TagPlane {
+    TagPlane {
+        words: Vec.new<u32>(),
+        blocks: Vec.new<BlockMeta>(),
+        count: 0u64,
+    }
+}
+
+pub fn TagPlane.with_capacity(rows: u64) -> TagPlane {
+    let n_words: u64 = div_ceil_pow2(rows, TAG_WORD_SHIFT)
+    let n_blocks: u64 = div_ceil_pow2(n_words, TAG_WORD_SHIFT)
+    TagPlane {
+        words: Vec.filled<u32>(n_words, 0u32),
+        blocks: Vec.filled<BlockMeta>(n_blocks, BlockMeta.empty()),
+        count: 0u64,
+    }
+}
+
+pub fn TagPlane.reserve_rows(mut t: TagPlane, rows: u64) {
+    let n_words: u64 = div_ceil_pow2(rows, TAG_WORD_SHIFT)
+    if n_words > t.words.len() {
+        let add: u64 = n_words - t.words.len()
+        t.words.reserve(add)
+        let i: u64 = 0u64
+        while i < add { t.words.push(0u32); i += 1u64 }
+    }
+    let n_blocks: u64 = div_ceil_pow2(n_words, TAG_WORD_SHIFT)
+    if n_blocks > t.blocks.len() {
+        let add: u64 = n_blocks - t.blocks.len()
+        t.blocks.reserve(add)
+        let i: u64 = 0u64
+        while i < add { t.blocks.push(BlockMeta.empty()); i += 1u64 }
+    }
+}
+
+/// Sets tag on `slot` in O(1) with zero entity moves. Returns `true` if newly set.
+@overflow(wrap)
+pub fn TagPlane.set(mut t: TagPlane, slot: u64) -> bool {
+    let wi: u64 = slot >> TAG_WORD_SHIFT
+    if wi >= t.words.len() {
+        TagPlane.reserve_rows(mut t, slot + 1u64)
+    }
+    let bit: u32 = 1u32 << (slot & TAG_WORD_MASK).to_u32()
+    let old_w: u32 = t.words[wi]
+    if (old_w & bit) != 0u32 {
+        return false
+    }
+    let new_w: u32 = old_w | bit
+    t.words[wi] = new_w
+    let bi: u64 = wi >> TAG_WORD_SHIFT
+    let wbit: u32 = 1u32 << (wi & TAG_WORD_MASK).to_u32()
+    let bm: BlockMeta = t.blocks[bi]
+    bm.any = bm.any | wbit
+    if new_w == U32_ALL {
+        bm.all = bm.all | wbit
+    }
+    bm.count += 1u32
+    t.blocks[bi] = bm
+    t.count += 1u64
+    true
+}
+
+/// Clears tag on `slot` in O(1) with zero entity moves. Returns `true` if it was set.
+@overflow(wrap)
+pub fn TagPlane.clear(mut t: TagPlane, slot: u64) -> bool {
+    let wi: u64 = slot >> TAG_WORD_SHIFT
+    if wi >= t.words.len() {
+        return false
+    }
+    let bit: u32 = 1u32 << (slot & TAG_WORD_MASK).to_u32()
+    let old_w: u32 = t.words[wi]
+    if (old_w & bit) == 0u32 {
+        return false
+    }
+    let new_w: u32 = old_w & (U32_ALL ^ bit)
+    t.words[wi] = new_w
+    let bi: u64 = wi >> TAG_WORD_SHIFT
+    let wbit: u32 = 1u32 << (wi & TAG_WORD_MASK).to_u32()
+    let bm: BlockMeta = t.blocks[bi]
+    if new_w == 0u32 {
+        bm.any = bm.any & (U32_ALL ^ wbit)
+    }
+    bm.all = bm.all & (U32_ALL ^ wbit)
+    bm.count -= 1u32
+    t.blocks[bi] = bm
+    t.count -= 1u64
+    true
+}
+
+@overflow(wrap)
+pub fn TagPlane.has(t: TagPlane, slot: u64) -> bool {
+    let wi: u64 = slot >> TAG_WORD_SHIFT
+    if wi >= t.words.len() {
+        return false
+    }
+    let bit: u32 = 1u32 << (slot & TAG_WORD_MASK).to_u32()
+    (t.words[wi] & bit) != 0u32
+}
+
+pub fn TagPlane.block_meta(t: TagPlane, block_idx: u64) -> BlockMeta {
+    if block_idx >= t.blocks.len() {
+        return BlockMeta.empty()
+    }
+    t.blocks[block_idx]
+}
+
+pub fn TagPlane.block_any(t: TagPlane, block_idx: u64) -> bool {
+    if block_idx >= t.blocks.len() { return false }
+    t.blocks[block_idx].any != 0u32
+}
+
+pub fn TagPlane.block_all(t: TagPlane, block_idx: u64) -> bool {
+    if block_idx >= t.blocks.len() { return false }
+    t.blocks[block_idx].all == U32_ALL
+}
+
+pub fn TagPlane.len(t: TagPlane) -> u64 { t.count }
+
+/// Zeros all words and block metadata in place without freeing heap memory.
+pub fn TagPlane.clear_all(mut t: TagPlane) {
+    let i: u64 = 0u64
+    while i < t.words.len() { t.words[i] = 0u32; i += 1u64 }
+    let j: u64 = 0u64
+    while j < t.blocks.len() { t.blocks[j] = BlockMeta.empty(); j += 1u64 }
+    t.count = 0u64
+}
+
+// ---------------------------------------------------------------------------
+// S2: Sparse<T> — paged (4096-entry pages), O(1) swap-pop, keyed by slot index
+// ---------------------------------------------------------------------------
+
+pub struct Sparse<T> {
+    pub page_dir: Vec<u32>,
+    pub pages: Vec<u32>,
+    pub slots: Vec<u32>,
+    pub vals: Vec<T>,
+    pub written: u64,
+}
+
+pub fn Sparse.new<T: std.Copy>() -> Sparse<T> {
+    Sparse {
+        page_dir: Vec.new<u32>(),
+        pages: Vec.new<u32>(),
+        slots: Vec.new<u32>(),
+        vals: Vec.new<T>(),
+        written: 0u64,
+    }
+}
+
+/// Pre-allocates dense capacity `dense_cap` and 4096-entry pages covering
+/// `[0, slot_cap)` so warm-frame inserts/removes in that range never allocate.
+pub fn Sparse.with_capacity<T: std.Copy>(dense_cap: u64, slot_cap: u64) -> Sparse<T> {
+    let n_pages: u64 = div_ceil_pow2(slot_cap, SPARSE_PAGE_SHIFT)
+    let dir: Vec<u32> = Vec.with_capacity<u32>(n_pages)
+    let p: u64 = 0u64
+    while p < n_pages {
+        dir.push(p.to_u32())
+        p += 1u64
+    }
+    Sparse {
+        page_dir: move dir,
+        pages: Vec.filled<u32>(n_pages * SPARSE_PAGE_SIZE, SLOT_NIL),
+        slots: Vec.with_capacity<u32>(dense_cap),
+        vals: Vec.with_capacity<T>(dense_cap),
+        written: 0u64,
+    }
+}
+
+@overflow(wrap)
+priv fn sparse_ensure_page<T: std.Copy>(mut s: Sparse<T>, page_id: u64) -> u64 {
+    if page_id >= s.page_dir.len() {
+        let add: u64 = (page_id + 1u64) - s.page_dir.len()
+        s.page_dir.reserve(add)
+        let i: u64 = 0u64
+        while i < add { s.page_dir.push(SLOT_NIL); i += 1u64 }
+    }
+    let phys: u32 = s.page_dir[page_id]
+    if phys != SLOT_NIL {
+        return phys.to_u64()
+    }
+    let new_phys: u64 = s.pages.len() >> SPARSE_PAGE_SHIFT
+    s.page_dir[page_id] = new_phys.to_u32()
+    s.pages.reserve(SPARSE_PAGE_SIZE)
+    let k: u64 = 0u64
+    while k < SPARSE_PAGE_SIZE {
+        s.pages.push(SLOT_NIL)
+        k += 1u64
+    }
+    new_phys
+}
+
+pub fn Sparse.reserve_slots<T: std.Copy>(mut s: Sparse<T>, slot_cap: u64) {
+    let n_pages: u64 = div_ceil_pow2(slot_cap, SPARSE_PAGE_SHIFT)
+    let p: u64 = 0u64
+    while p < n_pages {
+        let _phys: u64 = sparse_ensure_page<T>(mut s, p)
+        p += 1u64
+    }
+}
+
+pub fn Sparse.reserve_dense<T: std.Copy>(mut s: Sparse<T>, dense_cap: u64) {
+    if dense_cap > s.slots.cap() {
+        let spare: u64 = dense_cap - s.slots.len()
+        s.slots.reserve(spare)
+        s.vals.reserve(spare)
+    }
+}
+
+pub fn Sparse.len<T: std.Copy>(s: Sparse<T>) -> u64 { s.vals.len() }
+
+pub fn Sparse.is_empty<T: std.Copy>(s: Sparse<T>) -> bool { s.vals.len() == 0u64 }
+
+@overflow(wrap)
+pub fn Sparse.page_count<T: std.Copy>(s: Sparse<T>) -> u64 {
+    s.pages.len() >> SPARSE_PAGE_SHIFT
+}
+
+pub fn Sparse.slot_at<T: std.Copy>(s: Sparse<T>, row: u64) -> u64 {
+    s.slots[row].to_u64()
+}
+
+@overflow(wrap)
+pub fn Sparse.row_of<T: std.Copy>(s: Sparse<T>, slot: u32) -> u32 {
+    if slot == SLOT_NIL { return SLOT_NIL }
+    let s64: u64 = slot.to_u64()
+    let pid: u64 = s64 >> SPARSE_PAGE_SHIFT
+    if pid >= s.page_dir.len() { return SLOT_NIL }
+    let phys: u32 = s.page_dir[pid]
+    if phys == SLOT_NIL { return SLOT_NIL }
+    let off: u64 = (phys.to_u64() << SPARSE_PAGE_SHIFT) + (s64 & SPARSE_PAGE_MASK)
+    s.pages[off]
+}
+
+pub fn Sparse.has<T: std.Copy>(s: Sparse<T>, slot: u32) -> bool {
+    Sparse.row_of<T>(s, slot) != SLOT_NIL
+}
+
+pub fn Sparse.read<T: std.Copy>(s: Sparse<T>, slot: u32) -> Option<T> {
+    let row: u32 = Sparse.row_of<T>(s, slot)
+    if row == SLOT_NIL { return Option.None }
+    Option.Some(s.vals[row.to_u64()].clone())
+}
+
+/// Inserts or updates `slot` (`EntityId.index`). Returns `true` if newly inserted.
+@overflow(wrap)
+pub fn Sparse.set<T: std.Copy>(mut s: Sparse<T>, slot: u32, val: T) -> bool {
+    if slot == SLOT_NIL { return false }
+    let s64: u64 = slot.to_u64()
+    let pid: u64 = s64 >> SPARSE_PAGE_SHIFT
+    let phys: u64 = sparse_ensure_page<T>(mut s, pid)
+    let off: u64 = (phys << SPARSE_PAGE_SHIFT) + (s64 & SPARSE_PAGE_MASK)
+    let row: u32 = s.pages[off]
+    if row != SLOT_NIL {
+        s.vals[row.to_u64()] = val.clone()
+        s.written += 1u64
+        return false
+    }
+    let new_row: u32 = s.vals.len().to_u32()
+    s.pages[off] = new_row
+    s.slots.push(slot)
+    s.vals.push(val.clone())
+    s.written += 1u64
+    true
+}
+
+/// Removes `slot` in O(1) via swap-pop. Returns `true` if `slot` was present.
+@overflow(wrap)
+pub fn Sparse.remove<T: std.Copy>(mut s: Sparse<T>, slot: u32) -> bool {
+    if slot == SLOT_NIL { return false }
+    let s64: u64 = slot.to_u64()
+    let pid: u64 = s64 >> SPARSE_PAGE_SHIFT
+    if pid >= s.page_dir.len() { return false }
+    let phys: u32 = s.page_dir[pid]
+    if phys == SLOT_NIL { return false }
+    let off: u64 = (phys.to_u64() << SPARSE_PAGE_SHIFT) + (s64 & SPARSE_PAGE_MASK)
+    let row: u32 = s.pages[off]
+    if row == SLOT_NIL { return false }
+
+    let r64: u64 = row.to_u64()
+    let last: u64 = s.vals.len() - 1u64
+    if r64 != last {
+        let moved_slot: u32 = s.slots[last]
+        s.slots[r64] = moved_slot
+        s.vals.swap(r64, last)
+        let m64: u64 = moved_slot.to_u64()
+        let m_phys: u64 = s.page_dir[m64 >> SPARSE_PAGE_SHIFT].to_u64()
+        let m_off: u64 = (m_phys << SPARSE_PAGE_SHIFT) + (m64 & SPARSE_PAGE_MASK)
+        s.pages[m_off] = row
+    }
+    s.pages[off] = SLOT_NIL
+    s.slots.truncate(last)
+    s.vals.truncate(last)
+    s.written += 1u64
+    true
+}
+
+/// Clears all entries in O(len) while keeping allocated pages and dense capacity.
+@overflow(wrap)
+pub fn Sparse.clear<T: std.Copy>(mut s: Sparse<T>) {
+    let i: u64 = 0u64
+    let n: u64 = s.slots.len()
+    while i < n {
+        let s64: u64 = s.slots[i].to_u64()
+        let phys: u64 = s.page_dir[s64 >> SPARSE_PAGE_SHIFT].to_u64()
+        let off: u64 = (phys << SPARSE_PAGE_SHIFT) + (s64 & SPARSE_PAGE_MASK)
+        s.pages[off] = SLOT_NIL
+        i += 1u64
+    }
+    s.slots.clear()
+    s.vals.clear()
+}
+
+// ---------------------------------------------------------------------------
+// Pending<T> — deferred per-column/per-sparse set & remove queue
+// ---------------------------------------------------------------------------
+
+pub struct Pending<T> {
+    pub targets: Vec<EntityId>,
+    pub ops: Vec<u8>,
+    pub vals: Vec<T>,
+}
+
+pub fn Pending.new<T: std.Copy>() -> Pending<T> {
+    Pending {
+        targets: Vec.new<EntityId>(),
+        ops: Vec.new<u8>(),
+        vals: Vec.new<T>(),
+    }
+}
+
+pub fn Pending.with_capacity<T: std.Copy>(cap: u64) -> Pending<T> {
+    Pending {
+        targets: Vec.with_capacity<EntityId>(cap),
+        ops: Vec.with_capacity<u8>(cap),
+        vals: Vec.with_capacity<T>(cap),
+    }
+}
+
+pub fn Pending.set<T: std.Copy>(mut p: Pending<T>, target: EntityId, val: T) {
+    p.targets.push(target)
+    p.ops.push(PENDING_SET)
+    p.vals.push(val.clone())
+}
+
+pub fn Pending.remove<T: std.Copy>(mut p: Pending<T>, target: EntityId) {
+    p.targets.push(target)
+    p.ops.push(PENDING_REMOVE)
+}
+
+pub fn Pending.len<T: std.Copy>(p: Pending<T>) -> u64 { p.targets.len() }
+
+pub fn Pending.is_empty<T: std.Copy>(p: Pending<T>) -> bool { p.targets.len() == 0u64 }
+
+pub fn Pending.clear<T: std.Copy>(mut p: Pending<T>) {
+    p.targets.clear()
+    p.ops.clear()
+    p.vals.clear()
+}
+
+/// Applies queued ops directly (no TempId remap) to `col` and clears `p`.
+pub fn Pending.apply_column<T: std.Copy>(
+    mut p: Pending<T>,
+    es: Entities,
+    mut col: Column<T>,
+    tick: u32,
+) -> u32 {
+    let applied: u32 = 0u32
+    let vi: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = p.targets.len()
+    while i < n {
+        let id: EntityId = p.targets[i]
+        let op: u8 = p.ops[i]
+        if op == PENDING_SET {
+            let v: T = p.vals[vi].clone()
+            vi += 1u64
+            if Entities.is_alive(es, id) {
+                let _ins: bool = Column.set<T>(mut col, id.index.to_u64(), v, tick)
+                applied += 1u32
+            }
+        } else {
+            if Entities.is_alive(es, id) {
+                if Column.remove<T>(mut col, id.index.to_u64(), tick) {
+                    applied += 1u32
+                }
+            }
+        }
+        i += 1u64
+    }
+    Pending.clear<T>(mut p)
+    applied
+}
+
+/// Applies queued ops directly (no TempId remap) to `sp` and clears `p`.
+pub fn Pending.apply_sparse<T: std.Copy>(
+    mut p: Pending<T>,
+    es: Entities,
+    mut sp: Sparse<T>,
+) -> u32 {
+    let applied: u32 = 0u32
+    let vi: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = p.targets.len()
+    while i < n {
+        let id: EntityId = p.targets[i]
+        let op: u8 = p.ops[i]
+        if op == PENDING_SET {
+            let v: T = p.vals[vi].clone()
+            vi += 1u64
+            if Entities.is_alive(es, id) {
+                let _ins: bool = Sparse.set<T>(mut sp, id.index, v)
+                applied += 1u32
+            }
+        } else {
+            if Entities.is_alive(es, id) {
+                if Sparse.remove<T>(mut sp, id.index) {
+                    applied += 1u32
+                }
+            }
+        }
+        i += 1u64
+    }
+    Pending.clear<T>(mut p)
+    applied
+}
+
+// ---------------------------------------------------------------------------
+// Events<E> — double-buffered event queue (prev/curr, zero-alloc swap)
+// ---------------------------------------------------------------------------
+
+pub struct Events<E> {
+    pub prev: Vec<E>,
+    pub curr: Vec<E>,
+}
+
+pub fn Events.new<E: std.Copy>() -> Events<E> {
+    Events {
+        prev: Vec.new<E>(),
+        curr: Vec.new<E>(),
+    }
+}
+
+pub fn Events.with_capacity<E: std.Copy>(cap: u64) -> Events<E> {
+    Events {
+        prev: Vec.with_capacity<E>(cap),
+        curr: Vec.with_capacity<E>(cap),
+    }
+}
+
+pub fn Events.emit<E: std.Copy>(mut ev: Events<E>, e: E) {
+    ev.curr.push(e.clone())
+}
+
+/// Promotes `curr` to `prev` and clears the new `curr` while retaining both
+/// buffers' heap capacities (zero heap allocations).
+pub fn Events.swap<E: std.Copy + std.Storable>(mut ev: Events<E>) {
+    std.mem.swap(mut ev.prev, mut ev.curr)
+    ev.curr.clear()
+}
+
+pub fn Events.prev_len<E: std.Copy>(ev: Events<E>) -> u64 { ev.prev.len() }
+
+pub fn Events.curr_len<E: std.Copy>(ev: Events<E>) -> u64 { ev.curr.len() }
+
+pub fn Events.clear<E: std.Copy>(mut ev: Events<E>) {
+    ev.prev.clear()
+    ev.curr.clear()
+}

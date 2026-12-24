@@ -1,0 +1,1989 @@
+/// bow v3 integrated world: Sim + OrrerySim + CombatState + HordeDirector +
+/// vfx_core.VfxState + ecs_core.{Entities, HierarchyTable, Bvh4, FlowField}.
+namespace bow_core;
+
+pub const V3_MAX_TARGETS: u32 = 4u32
+pub const V3_FLOW_REBUILD_TICKS: u32 = 6u32
+pub const V3_FLOW_REBUILD_DIST_SQ: f32 = 1.0f32
+pub const V3_MAX_ENEMY_HIT_VFX: u32 = 24u32
+
+@repr(C, nopad) @derive(Copy)
+pub struct ArrowMeta {
+    pub kind: u32,
+    pub pierce_left: u32,
+    pub perfect: u32,
+    pub detonated: u32,
+    pub damage: i32,
+    pub gravity: f32,
+    pub aoe_radius: f32,
+    pub knockback: f32,
+    pub start_x: f32,
+    pub start_y: f32,
+    pub start_z: f32,
+    pub moved: u32,
+    pub gen: u32,
+    pub hit_cursor: u32,
+    pub pad0: u32,
+    pub pad1: u32,
+    pub recent_hits: [u32; 4],
+}
+
+pub fn zero_arrow_meta() -> ArrowMeta {
+    let nil: u32 = ecs_core.HORDE_SLOT_NIL
+    ArrowMeta {
+        kind: ecs_core.ARROW_KIND_PIERCE,
+        pierce_left: 0u32,
+        perfect: 0u32,
+        detonated: 0u32,
+        damage: 0i32,
+        gravity: PIERCE_GRAVITY,
+        aoe_radius: 0.0f32,
+        knockback: 0.0f32,
+        start_x: 0.0f32,
+        start_y: 0.0f32,
+        start_z: 0.0f32,
+        moved: 0u32,
+        gen: 0u32,
+        hit_cursor: 0u32,
+        pad0: 0u32,
+        pad1: 0u32,
+        recent_hits: [nil, nil, nil, nil],
+    }
+}
+
+fn zero_arrow_seg() -> ecs_core.ArrowSeg {
+    let nil: u32 = ecs_core.HORDE_SLOT_NIL
+    ecs_core.ArrowSeg {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, r_body_pad: ecs_core.HORDE_ARROW_BODY_PAD,
+        dx: 0.0f32, dy: 0.0f32, dz: 0.0f32, aoe_radius: 0.0f32,
+        arrow_id: 0u32, flags_pierce: 0u32, damage: 0i32, knockback: 0.0f32,
+        recent_hits: [nil, nil, nil, nil],
+    }
+}
+
+fn zero_attachment() -> ecs_core.Attachment {
+    ecs_core.Attachment {
+        qx: 0.0f32, qy: 0.0f32, qz: 0.0f32, qw: 1.0f32,
+        lx: 0.0f32, ly: 0.0f32, lz: 0.0f32, wobble_t: 0.0f32,
+        host: ecs_core.EntityId.nil(),
+        next_on_host: ecs_core.HORDE_SLOT_NIL,
+        part_id: 0u16, policy: 0u8, flags: 0u8,
+    }
+}
+
+fn zero_horde_header() -> ecs_core.HordeBatchHeader {
+    ecs_core.HordeBatchHeader {
+        tick: 0u32, flags: 0u32, target_count: 0u32, active_cap: 0u32,
+        delta_count: 0u32, arrow_count: 0u32, blast_count: 0u32, vortex_count: 0u32,
+        attach_count: 0u32, seed: 0u32, bulk_seed_count: 0u32, pad0: 0u32,
+        sim_dt: 0.0f32, sim_time: 0.0f32, lod_bias: 0.0f32, player_radius: PLAYER_RADIUS,
+    }
+}
+
+pub fn zero_horde_batch() -> ecs_core.HordeBatch {
+    ecs_core.HordeBatch {
+        header: zero_horde_header(),
+        pad_hdr: [0u32; 48],
+        deltas: [zero_delta_cmd(); 4096],
+        arrows: [zero_arrow_seg(); 128],
+        blasts: [zero_blast_slot(); 32],
+        vortices: [zero_vortex_slot(); 4],
+        pad_vtx: [0u32; 32],
+        attachments: [zero_attachment(); 128],
+    }
+}
+
+pub fn zero_hit_event() -> ecs_core.HitEvent {
+    ecs_core.HitEvent {
+        hx: 0.0f32, hy: 0.0f32, hz: 0.0f32, t: 0.0f32,
+        entity_id: ecs_core.HORDE_SLOT_NIL, entity_gen: 0u32,
+        arrow_id: 0u32, meta: 0u32,
+    }
+}
+
+pub struct WorldV3 {
+    pub sim: Sim,
+    pub orrery: OrrerySim,
+    pub combat: CombatState,
+    pub director: HordeDirector,
+    pub vfx_state: vfx_core.VfxState,
+    pub entities: ecs_core.Entities,
+    pub hier: ecs_core.HierarchyTable,
+    pub bvh: ecs_core.Bvh4,
+    pub flow: ecs_core.FlowField,
+    pub obstacles: Vec<ecs_core.SdfObstacle>,
+    pub bvh_scratch: Vec<u32>,
+    pub hit_scratch: Vec<ecs_core.HitEvent>,
+    pub orrery_root: ecs_core.EntityId,
+    pub orrery_rings: [ecs_core.EntityId; 3],
+    pub target_ents: [ecs_core.EntityId; 4],
+    pub target_prop_idx: [u32; 4],
+    pub target_rock: [f32; 4],
+    pub target_rock_vel: [f32; 4],
+    pub target_count: u32,
+    pub initial_horde: u32,
+    pub vfx_on: u32,
+    pub flow_dirty: u32,
+    pub flow_last_tick: u32,
+    pub flow_last_x: f32,
+    pub flow_last_z: f32,
+    pub draw_sec: f32,
+    pub sim_time: f32,
+    pub arrow_meta: [ArrowMeta; 64],
+    pub vfx_batch: vfx_core.VfxBatch,
+    pub horde_batch: ecs_core.HordeBatch,
+}
+
+fn v3_prop_aabb(p: BowProp, idx: u32) -> ecs_core.Aabb {
+    if p.kind == PROP_ARCH {
+        ecs_core.Aabb.new(
+            p.x - 4.75f32, p.y - 0.5f32, p.z - 1.05f32,
+            p.x + 4.75f32, p.y + 8.95f32, p.z + 1.05f32,
+            idx, 1u32,
+        )
+    } else if p.kind == PROP_TARGET {
+        let r: f32 = 1.25f32 * p.scale
+        ecs_core.Aabb.new(
+            p.x - r, p.y - 0.2f32, p.z - r,
+            p.x + r, p.y + 2.5f32 * p.scale, p.z + r,
+            idx, 2u32,
+        )
+    } else if p.kind == PROP_STONE {
+        let r: f32 = 0.60f32 * p.scale
+        ecs_core.Aabb.new(
+            p.x - r, p.y - 0.5f32 * p.scale, p.z - r,
+            p.x + r, p.y + 3.55f32 * p.scale, p.z + r,
+            idx, 1u32,
+        )
+    } else if p.kind == PROP_BOULDER {
+        let rx: f32 = 1.05f32 * p.scale
+        let rz: f32 = 1.02f32 * p.scale
+        ecs_core.Aabb.new(
+            p.x - rx, p.y - 0.30f32 * p.scale, p.z - rz,
+            p.x + rx, p.y + 1.35f32 * p.scale, p.z + rz,
+            idx, 1u32,
+        )
+    } else if p.kind == PROP_PINE {
+        let r: f32 = 0.38f32 * p.scale
+        ecs_core.Aabb.new(
+            p.x - r, p.y - 0.4f32 * p.scale, p.z - r,
+            p.x + r, p.y + 6.65f32 * p.scale, p.z + r,
+            idx, 1u32,
+        )
+    } else {
+        let r: f32 = 0.40f32 * p.scale
+        ecs_core.Aabb.new(
+            p.x - r, p.y - 0.4f32 * p.scale, p.z - r,
+            p.x + r, p.y + 3.75f32 * p.scale, p.z + r,
+            idx, 1u32,
+        )
+    }
+}
+
+fn v3_quat_tilt_spin(tilt_x: f32, spin_y: f32) -> (f32, f32, f32, f32) {
+    let hx: f32 = tilt_x * 0.5f32
+    let hy: f32 = spin_y * 0.5f32
+    let q: (f32, f32, f32, f32) = ecs_core.quat_mul(
+        hx.sin(), 0.0f32, 0.0f32, hx.cos(),
+        0.0f32, hy.sin(), 0.0f32, hy.cos(),
+    )
+    ecs_core.quat_norm(q.0, q.1, q.2, q.3)
+}
+
+fn v3_quat_yaw_pitch(yaw: f32, pitch: f32) -> (f32, f32, f32, f32) {
+    let hy: f32 = yaw * 0.5f32
+    let hp: f32 = pitch * 0.5f32
+    let q: (f32, f32, f32, f32) = ecs_core.quat_mul(
+        0.0f32, hy.sin(), 0.0f32, hy.cos(),
+        hp.sin(), 0.0f32, 0.0f32, hp.cos(),
+    )
+    ecs_core.quat_norm(q.0, q.1, q.2, q.3)
+}
+
+fn v3_sat_add_u32(a: u32, b: u32) -> u32 {
+    let s: u64 = a.to_u64() + b.to_u64()
+    if s > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { s.to_u32() }
+}
+
+fn v3_bump_hitmarker(mut s: Sim, kind: u32) {
+    if kind == HIT_KIND_NONE { return }
+    if s.hit_timer <= 0.0f32 || kind >= s.hit_kind {
+        s.hit_kind = kind
+    }
+    s.hit_timer = HITMARKER_TIME
+}
+
+pub fn WorldV3.init(seed: u32, initial_horde: u32, vfx_on: u32) -> WorldV3 {
+    let sim: Sim = Sim.init(seed)
+    let orrery: OrrerySim = OrrerySim.init(seed)
+    let combat: CombatState = CombatState.init()
+    let director: HordeDirector = HordeDirector.init(seed, initial_horde)
+
+    let cat: [vfx_core.VfxEffectDesc; 128] = vfx_core.vfx_catalog_empty()
+    let _named: u32 = fill_vfx_catalog(mut cat)
+    let cat_hash: u32 = vfx_catalog_hash(cat, VFX_MAX_EFFECTS)
+    let vfx_state: vfx_core.VfxState = vfx_core.VfxState.init(seed, cat_hash)
+
+    // Build static-prop BVH4 and FlowField/SDF obstacle list.
+    let pc: u64 = sim.prop_count.to_u64()
+    let boxes: Vec<ecs_core.Aabb> = Vec.with_capacity(pc)
+    let obstacles: Vec<ecs_core.SdfObstacle> = Vec.with_capacity(pc)
+    let target_prop_idx: [u32; 4] = [ecs_core.HORDE_SLOT_NIL; 4]
+    let target_count: u32 = 0u32
+
+    let i: u32 = 0u32
+    while i < sim.prop_count {
+        let p: BowProp = sim.props[i.to_u64()]
+        boxes.push(v3_prop_aabb(p, i))
+        if p.kind != PROP_ARCH && p.radius > 0.0f32 {
+            let soft: u32 = if p.kind == PROP_PINE || p.kind == PROP_AUTUMN { 1u32 } else { 0u32 }
+            obstacles.push(ecs_core.SdfObstacle {
+                x: p.x, z: p.z, radius: p.radius, is_soft: soft,
+            })
+        }
+        if p.kind == PROP_TARGET && target_count < V3_MAX_TARGETS {
+            target_prop_idx[target_count.to_u64()] = i
+            target_count += 1u32
+        }
+        i += 1u32
+    }
+    let bvh: ecs_core.Bvh4 = ecs_core.Bvh4.build(boxes)
+
+    // Build 256x256 FlowField and run initial Dijkstra solve toward spawn.
+    let flow: ecs_core.FlowField = ecs_core.FlowField.init()
+    ecs_core.FlowField.bake_static_cost(mut flow, obstacles)
+    platforms_stamp_flow_cost(mut flow, sim.platforms, sim.platform_count)
+    let _visited: u32 = platforms_rebuild_flow(mut flow, sim.platforms, sim.platform_count, sim.px, sim.pz)
+
+    // Live ECS scene graph: Orrery root + 3 gimbal rings + 4 rocking archery targets.
+    let entities: ecs_core.Entities = ecs_core.Entities.bounded(64u32, 8u32)
+    let hier: ecs_core.HierarchyTable = ecs_core.HierarchyTable.init_with_hier_cap(64u32, 32u32)
+
+    let orrery_root: ecs_core.EntityId = ecs_core.Entities.spawn_with(mut entities, 0u16, ecs_core.SCENE_TIER_T3)
+    let _r_ok: bool = ecs_core.HierarchyTable.spawn_root(
+        mut hier, orrery_root.index, ecs_core.SCENE_TIER_T3,
+        ecs_core.Trs32.from_pos_quat_scale(ORRERY_CX, ORRERY_CY, ORRERY_CZ, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32),
+    )
+
+    let tilts: [f32; 3] = [ORRERY_TILT0, ORRERY_TILT1, ORRERY_TILT2]
+    let orrery_rings: [ecs_core.EntityId; 3] = [ecs_core.EntityId.nil(); 3]
+    let ri: u32 = 0u32
+    while ri < 3u32 {
+        let eid: ecs_core.EntityId = ecs_core.Entities.spawn_with(mut entities, 1u16, ecs_core.SCENE_TIER_T3)
+        let q: (f32, f32, f32, f32) = v3_quat_tilt_spin(tilts[ri.to_u64()], 0.0f32)
+        let _ok: bool = ecs_core.HierarchyTable.spawn_root(
+            mut hier, eid.index, ecs_core.SCENE_TIER_T3,
+            ecs_core.Trs32.from_pos_quat_scale(0.0f32, 0.0f32, 0.0f32, q.0, q.1, q.2, q.3, 1.0f32),
+        )
+        let _pe: u32 = ecs_core.HierarchyTable.set_parent(mut hier, eid.index, orrery_root.index)
+        orrery_rings[ri.to_u64()] = eid
+        ri += 1u32
+    }
+
+    let target_ents: [ecs_core.EntityId; 4] = [ecs_core.EntityId.nil(); 4]
+    let ti: u32 = 0u32
+    while ti < target_count {
+        let pidx: u32 = target_prop_idx[ti.to_u64()]
+        let tp: BowProp = sim.props[pidx.to_u64()]
+        let eid: ecs_core.EntityId = ecs_core.Entities.spawn_with(mut entities, 2u16, ecs_core.SCENE_TIER_T3)
+        let q: (f32, f32, f32, f32) = v3_quat_yaw_pitch(tp.yaw, 0.0f32)
+        let _ok: bool = ecs_core.HierarchyTable.spawn_root(
+            mut hier, eid.index, ecs_core.SCENE_TIER_T3,
+            ecs_core.Trs32.from_pos_quat_scale(tp.x, tp.y, tp.z, q.0, q.1, q.2, q.3, tp.scale),
+        )
+        target_ents[ti.to_u64()] = eid
+        ti += 1u32
+    }
+    let _prop_n: u32 = ecs_core.HierarchyTable.propagate(mut hier)
+
+    let bvh_scratch: Vec<u32> = Vec.with_capacity(MAX_PROPS.to_u64())
+    let hit_scratch: Vec<ecs_core.HitEvent> = Vec.with_capacity(ecs_core.HORDE_MAX_HIT_EVENTS.to_u64())
+    let start_x: f32 = sim.px
+    let start_z: f32 = sim.pz
+
+    WorldV3 {
+        sim: sim,
+        orrery: orrery,
+        combat: combat,
+        director: director,
+        vfx_state: vfx_state,
+        entities: move entities,
+        hier: move hier,
+        bvh: move bvh,
+        flow: move flow,
+        obstacles: move obstacles,
+        bvh_scratch: move bvh_scratch,
+        hit_scratch: move hit_scratch,
+        orrery_root: orrery_root,
+        orrery_rings: orrery_rings,
+        target_ents: target_ents,
+        target_prop_idx: target_prop_idx,
+        target_rock: [0.0f32; 4],
+        target_rock_vel: [0.0f32; 4],
+        target_count: target_count,
+        initial_horde: initial_horde,
+        vfx_on: if vfx_on != 0u32 { 1u32 } else { 0u32 },
+        flow_dirty: 1u32,
+        flow_last_tick: 0u32,
+        flow_last_x: start_x,
+        flow_last_z: start_z,
+        draw_sec: 0.0f32,
+        sim_time: 0.0f32,
+        arrow_meta: [zero_arrow_meta(); 64],
+        vfx_batch: vfx_core.VfxBatch.zero(),
+        horde_batch: zero_horde_batch(),
+    }
+}
+
+pub fn WorldV3.set_pose(mut w: WorldV3, x: f32, z: f32, yaw_rad: f32, pitch_rad: f32) {
+    Sim.set_pose(mut w.sim, x, z, yaw_rad, pitch_rad)
+}
+
+pub fn WorldV3.set_pose3(mut w: WorldV3, x: f32, y: f32, z: f32, yaw_rad: f32, pitch_rad: f32, god_mode: u32) {
+    Sim.set_pose3(mut w.sim, x, y, z, yaw_rad, pitch_rad, god_mode)
+}
+
+/// Bakes 512x512x4 {h, sdf, gx, gz} including hard exact 2D box SDFs for all BLOCK_CREATURES platforms.
+pub fn WorldV3.bake_terrain_sdf(w: WorldV3) -> Vec<f32> {
+    let sdf: Vec<f32> = ecs_core.bake_terrain_sdf(w.obstacles)
+    platforms_stamp_terrain_sdf(mut sdf, w.sim.platforms, w.sim.platform_count)
+    sdf
+}
+
+pub fn WorldV3.set_arrow_kind(mut w: WorldV3, kind: u32) {
+    CombatState.select_arrow(mut w.combat, kind)
+}
+
+pub fn WorldV3.set_horde_target(mut w: WorldV3, count: u32) {
+    HordeDirector.set_target(mut w.director, count)
+}
+
+pub fn WorldV3.trigger_orrery_hit(mut w: WorldV3, is_core: u32) {
+    if is_core != 0u32 {
+        let hit: OrreryHit = OrreryHit {
+            kind: ORRERY_HIT_CORE, ring_idx: 0u32, t: 0.0f32,
+            hx: ORRERY_CX, hy: ORRERY_CY, hz: ORRERY_CZ + ORRERY_R_CORE,
+            nx: 0.0f32, ny: 0.0f32, nz: 1.0f32,
+        }
+        OrrerySim.apply_hit(mut w.orrery, hit)
+        let pts: u32 = 50u32 * (if w.orrery.charge_tier > 0u32 { w.orrery.charge_tier } else { 1u32 })
+        w.sim.score = v3_sat_add_u32(w.sim.score, pts)
+        w.sim.last_hit = pts
+        v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
+        let _hs: bool = CombatState.trigger_hitstop(mut w.combat, ORRERY_HITSTOP_S)
+    } else {
+        let hit: OrreryHit = OrreryHit {
+            kind: ORRERY_HIT_RING, ring_idx: 1u32, t: 0.0f32,
+            hx: ORRERY_CX + ORRERY_R_RING, hy: ORRERY_CY, hz: ORRERY_CZ,
+            nx: 1.0f32, ny: 0.0f32, nz: 0.0f32,
+        }
+        OrrerySim.apply_hit(mut w.orrery, hit)
+        v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
+    }
+}
+
+fn v3_emit_solar_blast_vfx(mut w: WorldV3, x: f32, y: f32, z: f32, radius: f32) {
+    if w.vfx_on == 0u32 { return }
+    let r_scale: f32 = (radius / SOLAR_LETHAL_R).clamp(0.5f32, 1.5f32)
+    let _b0: bool = vfx_core.VfxBatch.push_burst(
+        mut w.vfx_batch, mut w.vfx_state,
+        VFX_FX_SOLAR_BLAST, 28u32, VFX_PRIO_HERO, VFX_MAT_ENERGY, 0u32,
+        x, y + 0.35f32, z, 1.4f32 * r_scale, 1.25f32 * r_scale,
+        0.0f32, 1.5f32, 0.0f32, 1.15f32 * r_scale,
+        0.0f32, 1.0f32, 0.0f32, 0.5f32,
+    )
+    let _b1: bool = vfx_core.VfxBatch.push_burst(
+        mut w.vfx_batch, mut w.vfx_state,
+        VFX_FX_SOLAR_EMBERS, 6000u32, VFX_PRIO_HERO, VFX_MAT_ENERGY, VFX_CMD_SHELL,
+        x, y + 0.4f32, z, 1.1f32 * r_scale, r_scale,
+        0.0f32, 2.5f32, 0.0f32, 1.2f32 * r_scale,
+        0.0f32, 1.0f32, 0.0f32, 0.5f32,
+    )
+    let _ff: bool = vfx_core.VfxBatch.push_force(
+        mut w.vfx_batch,
+        vfx_core.VfxForceField.shockwave_shell(
+            x, y + 0.4f32, z, SOLAR_SHOCK_R * r_scale,
+            32.0f32, 2.8f32, 1.5f32, VFX_POOL_MASK_ALL,
+        ),
+    )
+    let sd: u32 = vfx_core.VfxState.next_seed(mut w.vfx_state, 0x501Au32)
+    let _ds: bool = vfx_core.VfxBatch.push_distorter(
+        mut w.vfx_batch,
+        vfx_core.VfxDistorter.shockwave(
+            x, y + 0.4f32, z, SOLAR_SHOCK_R * r_scale,
+            0.22f32, 2.2f32, 0.12f32, 0.0f32, 1.0f32, sd,
+        ),
+    )
+    let _pl: bool = vfx_core.VfxBatch.push_light_scored(
+        mut w.vfx_batch,
+        vfx_core.VfxProxyLight.make(
+            x, y + 1.0f32, z, 28.0f32 * r_scale,
+            18.0f32, 9.5f32, 2.2f32, 1.8f32,
+        ),
+        w.sim.px, w.sim.py + EYE_HEIGHT, w.sim.pz,
+    )
+}
+
+fn v3_emit_vortex_det_vfx(mut w: WorldV3, det: VortexDetEvent) {
+    if w.vfx_on == 0u32 || det.kind == VORTEX_DET_NONE { return }
+    let is_solar: bool = det.kind == VORTEX_DET_SOLAR_COLLAPSE
+    let _ff: bool = vfx_core.VfxBatch.push_force(
+        mut w.vfx_batch,
+        vfx_core.VfxForceField.shockwave_shell(
+            det.x, det.y, det.z, det.radius * 1.35f32,
+            if is_solar { 48.0f32 } else { 36.0f32 },
+            3.6f32, 1.4f32, VFX_POOL_MASK_ALL,
+        ),
+    )
+    let sd: u32 = vfx_core.VfxState.next_seed(mut w.vfx_state, 0x70DEu32)
+    let _ds: bool = vfx_core.VfxBatch.push_distorter(
+        mut w.vfx_batch,
+        vfx_core.VfxDistorter.shockwave(
+            det.x, det.y, det.z, det.radius * 1.25f32,
+            if is_solar { 0.34f32 } else { 0.24f32 },
+            3.0f32, 0.16f32, 0.0f32, 1.2f32, sd,
+        ),
+    )
+    let lr: f32 = if is_solar { 24.0f32 } else { 5.0f32 }
+    let lg: f32 = if is_solar { 16.0f32 } else { 14.0f32 }
+    let lb: f32 = if is_solar { 10.0f32 } else { 22.0f32 }
+    let _pl: bool = vfx_core.VfxBatch.push_light_scored(
+        mut w.vfx_batch,
+        vfx_core.VfxProxyLight.make(det.x, det.y + 0.5f32, det.z, det.radius * 1.8f32, lr, lg, lb, 2.4f32),
+        w.sim.px, w.sim.py + EYE_HEIGHT, w.sim.pz,
+    )
+}
+
+fn v3_emit_platform_vfx(mut w: WorldV3, sim_dt: f32) {
+    if w.vfx_on == 0u32 { return }
+    let ex: f32 = w.sim.px
+    let ey: f32 = w.sim.py + EYE_HEIGHT
+    let ez: f32 = w.sim.pz
+
+    // Crisp swirling updraft burst when the player launches off a jump-pad.
+    if w.sim.jumppad_fired != 0u32 {
+        let jx: f32 = w.sim.jumppad_fx
+        let jy: f32 = w.sim.jumppad_fy
+        let jz: f32 = w.sim.jumppad_fz
+        let _b0: bool = vfx_core.VfxBatch.push_burst(
+            mut w.vfx_batch, mut w.vfx_state,
+            VFX_FX_VORTEX_SWIRL, 180u32, VFX_PRIO_HERO, VFX_MAT_ENERGY, VFX_CMD_SHELL,
+            jx, jy + 0.25f32, jz, 1.15f32, 1.0f32,
+            0.0f32, 8.5f32, 0.0f32, 1.1f32,
+            0.0f32, 1.0f32, 0.0f32, 0.5f32,
+        )
+        let _b1: bool = vfx_core.VfxBatch.push_burst(
+            mut w.vfx_batch, mut w.vfx_state,
+            VFX_FX_ORRERY_SPARK, 90u32, VFX_PRIO_HERO, VFX_MAT_GOLD, 0u32,
+            jx, jy + 0.30f32, jz, 0.85f32, 0.9f32,
+            0.0f32, 11.0f32, 0.0f32, 1.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.5f32,
+        )
+        let _jl: bool = vfx_core.VfxBatch.push_light_scored(
+            mut w.vfx_batch,
+            vfx_core.VfxProxyLight.make(jx, jy + 1.2f32, jz, 14.0f32, 3.2f32, 7.5f32, 8.5f32, 0.9f32),
+            ex, ey, ez,
+        )
+    }
+
+    // Subtle ambient cyan-gold glow & rising updraft motes for each jump-pad.
+    let i: u32 = 0u32
+    while i < w.sim.platform_count {
+        let p: BowPlatform = w.sim.platforms[i.to_u64()]
+        if p.kind == PLAT_JUMPPAD {
+            let pulse: f32 = 0.85f32 + 0.15f32 * (w.sim_time * 2.6f32 + i.to_f32()).sin()
+            let _pl: bool = vfx_core.VfxBatch.push_light_scored(
+                mut w.vfx_batch,
+                vfx_core.VfxProxyLight.make(
+                    p.cx, p.top_y + 0.65f32, p.cz, 7.5f32,
+                    1.2f32 * pulse, 2.5f32 * pulse, 2.8f32 * pulse, 0.45f32,
+                ),
+                ex, ey, ez,
+            )
+            if sim_dt > 0.0f32 && ((w.sim.tick + i) % 3u32) == 0u32 {
+                let fx: u32 = if ((w.sim.tick + i) % 6u32) == 0u32 { VFX_FX_ORRERY_EMBER } else { VFX_FX_VORTEX_SWIRL }
+                let _m: bool = vfx_core.VfxBatch.push_burst(
+                    mut w.vfx_batch, mut w.vfx_state,
+                    fx, 4u32, VFX_PRIO_AMBIENT, VFX_MAT_ENERGY, 0u32,
+                    p.cx, p.top_y + 0.18f32, p.cz, 0.95f32, 0.65f32,
+                    0.0f32, 4.2f32, 0.0f32, 0.55f32,
+                    0.0f32, 1.0f32, 0.0f32, 0.5f32,
+                )
+            }
+        }
+        i += 1u32
+    }
+}
+
+fn v3_emit_impact_event_vfx(mut w: WorldV3, ev: BowEvent) {
+    if w.vfx_on == 0u32 || ev.kind == EVT_NONE { return }
+    let fx: u32 = if ev.kind == EVT_DIRT { VFX_FX_IMPACT_DIRT }
+        else if ev.kind == EVT_WOOD { VFX_FX_IMPACT_WOOD }
+        else if ev.kind == EVT_STONE { VFX_FX_IMPACT_STONE }
+        else if ev.kind == EVT_TARGET { VFX_FX_IMPACT_TARGET }
+        else if ev.kind == EVT_BULLSEYE { VFX_FX_IMPACT_BULLSEYE }
+        else { VFX_FX_IMPACT_WATER }
+    let mat: u32 = if ev.kind == EVT_DIRT { VFX_MAT_DIRT }
+        else if ev.kind == EVT_WOOD { VFX_MAT_WOOD }
+        else if ev.kind == EVT_STONE { VFX_MAT_STONE }
+        else if ev.kind == EVT_TARGET { VFX_MAT_TARGET }
+        else if ev.kind == EVT_BULLSEYE { VFX_MAT_BULLSEYE }
+        else { VFX_MAT_WATER }
+    let base_cnt: f32 = if ev.kind == EVT_BULLSEYE { 320.0f32 }
+        else if ev.kind == EVT_WATER { 240.0f32 }
+        else if ev.kind == EVT_STONE { 180.0f32 }
+        else { 120.0f32 }
+    let cnt: u32 = (base_cnt * ev.intensity.clamp(0.25f32, 1.5f32)).floor().to_u32()
+    let _ok: bool = vfx_core.VfxBatch.push_burst(
+        mut w.vfx_batch, mut w.vfx_state,
+        fx, if cnt > 0u32 { cnt } else { 1u32 }, VFX_PRIO_HERO, mat, 0u32,
+        ev.x, ev.y, ev.z, 0.14f32, ev.intensity.clamp(0.5f32, 1.4f32),
+        ev.nx * 1.5f32, ev.ny * 1.5f32, ev.nz * 1.5f32, ev.intensity.clamp(0.5f32, 1.4f32),
+        ev.nx, ev.ny, ev.nz, 0.5f32,
+    )
+    if ev.kind == EVT_DIRT {
+        let _dp: bool = vfx_core.VfxBatch.push_burst(
+            mut w.vfx_batch, mut w.vfx_state,
+            VFX_FX_DUST_PUFF, 6u32, VFX_PRIO_AMBIENT, VFX_MAT_DIRT, 0u32,
+            ev.x, ev.y + 0.08f32, ev.z, 0.25f32, 0.9f32,
+            0.0f32, 0.6f32, 0.0f32, 0.8f32,
+            ev.nx, ev.ny, ev.nz, 0.5f32,
+        )
+    } else if ev.kind == EVT_WATER {
+        let _ws: bool = vfx_core.VfxBatch.push_burst(
+            mut w.vfx_batch, mut w.vfx_state,
+            VFX_FX_WATER_SPLASH, 140u32, VFX_PRIO_HERO, VFX_MAT_WATER, 0u32,
+            ev.x, WATER_Y + 0.04f32, ev.z, 0.22f32, 1.0f32,
+            0.0f32, 2.0f32, 0.0f32, 1.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.5f32,
+        )
+    }
+}
+
+fn v3_emit_arrow_trail_vfx(
+    mut w: WorldV3,
+    meta: ArrowMeta,
+    a: ArrowSlot,
+    p0x: f32, p0y: f32, p0z: f32,
+    p1x: f32, p1y: f32, p1z: f32,
+    chord_len: f32,
+) {
+    if w.vfx_on == 0u32 { return }
+    let sp: ArrowSpec = arrow_spec(meta.kind)
+    let density: f32 = if meta.kind == ecs_core.ARROW_KIND_SOLAR { 140.0f32 }
+        else if meta.kind == ecs_core.ARROW_KIND_VORTEX { 120.0f32 }
+        else if meta.kind == ecs_core.ARROW_KIND_VOLLEY { 36.0f32 }
+        else if meta.perfect != 0u32 { 110.0f32 }
+        else { 55.0f32 }
+    let raw_cnt: f32 = (chord_len * density).clamp(4.0f32, 480.0f32)
+    let cnt: u32 = raw_cnt.floor().to_u32()
+    let uw_flag: u32 = if p1y < WATER_Y && a.splashed != 0u32 { VFX_CMD_UNDERWATER } else { 0u32 }
+    let _sw: bool = vfx_core.VfxBatch.push_swept(
+        mut w.vfx_batch, mut w.vfx_state,
+        sp.trail_fx, cnt, VFX_PRIO_HERO, VFX_MAT_ENERGY, uw_flag,
+        p0x, p0y, p0z, p1x, p1y, p1z,
+        0.05f32, if meta.perfect != 0u32 { 1.35f32 } else { 1.0f32 },
+        a.vx * 0.1f32, a.vy * 0.1f32, a.vz * 0.1f32, 1.0f32,
+        a.dx, a.dy, a.dz,
+        0.0f32, 1.0f32,
+    )
+
+    if a.state == ARROW_FLYING {
+        if meta.kind == ecs_core.ARROW_KIND_SOLAR {
+            let _l: bool = vfx_core.VfxBatch.push_arrow_light(
+                mut w.vfx_batch,
+                vfx_core.VfxProxyLight.make(p1x, p1y, p1z, 11.0f32, 6.5f32, 2.8f32, 0.55f32, 0.25f32),
+            )
+        } else if meta.kind == ecs_core.ARROW_KIND_VORTEX {
+            let _l: bool = vfx_core.VfxBatch.push_arrow_light(
+                mut w.vfx_batch,
+                vfx_core.VfxProxyLight.make(p1x, p1y, p1z, 10.0f32, 0.9f32, 3.0f32, 6.0f32, 0.25f32),
+            )
+        } else if meta.kind == ecs_core.ARROW_KIND_PIERCE && meta.perfect != 0u32 {
+            let _l: bool = vfx_core.VfxBatch.push_arrow_light(
+                mut w.vfx_batch,
+                vfx_core.VfxProxyLight.make(p1x, p1y, p1z, 8.0f32, 4.0f32, 3.2f32, 1.4f32, 0.2f32),
+            )
+        } else if meta.kind == ecs_core.ARROW_KIND_PIERCE {
+            let _l: bool = vfx_core.VfxBatch.push_arrow_light(
+                mut w.vfx_batch,
+                vfx_core.VfxProxyLight.make(p1x, p1y, p1z, 5.0f32, 1.6f32, 1.3f32, 0.8f32, 0.15f32),
+            )
+        }
+    }
+}
+
+/// BVH4-accelerated exact prop & target segment trace. Returns (HitInfo, hit_prop_index).
+fn v3_trace_props_bvh(
+    mut w: WorldV3,
+    ax: f32, ay: f32, az: f32,
+    dx: f32, dy: f32, dz: f32,
+) -> (HitInfo, u32) {
+    let best: HitInfo = HitInfo { t: 1.000001f32, nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, kind: EVT_NONE, pts: 0u32 }
+    let hit_idx: u32 = ecs_core.HORDE_SLOT_NIL
+    let rh: ecs_core.RayHit = ecs_core.Bvh4.ray_cast(w.bvh, ax, ay, az, dx, dy, dz, 1.0f32)
+    if rh.hit == 0u32 {
+        return (best, hit_idx)
+    }
+    let len: f32 = (dx * dx + dy * dy + dz * dz).sqrt()
+    let mx: f32 = ax + dx * 0.5f32
+    let my: f32 = ay + dy * 0.5f32
+    let mz: f32 = az + dz * 0.5f32
+    let rad: f32 = len * 0.5f32 + 0.05f32
+    w.bvh_scratch.clear()
+    let n: u32 = ecs_core.Bvh4.query_sphere(w.bvh, mx, my, mz, rad, mut w.bvh_scratch)
+    let i: u32 = 0u32
+    while i < n {
+        let pidx: u32 = w.bvh_scratch[i.to_u64()]
+        if pidx < w.sim.prop_count {
+            let prev_t: f32 = best.t
+            let p: BowProp = w.sim.props[pidx.to_u64()]
+            trace_single_prop(p, ax, ay, az, dx, dy, dz, mut best)
+            if best.t < prev_t {
+                hit_idx = pidx
+            }
+        }
+        i += 1u32
+    }
+    (best, hit_idx)
+}
+
+fn v3_impulse_target_rock(mut w: WorldV3, prop_idx: u32, strength: f32) {
+    let ti: u32 = 0u32
+    while ti < w.target_count {
+        if w.target_prop_idx[ti.to_u64()] == prop_idx {
+            w.target_rock_vel[ti.to_u64()] = (w.target_rock_vel[ti.to_u64()] - 3.6f32 * strength).clamp(-8.0f32, 8.0f32)
+            return
+        }
+        ti += 1u32
+    }
+}
+
+fn v3_fire_arrow(mut w: WorldV3) {
+    let want_kind: u32 = w.combat.arrow_kind
+    let fire_kind: u32 = if CombatState.try_consume_shot(mut w.combat, want_kind) {
+        want_kind
+    } else {
+        ecs_core.ARROW_KIND_PIERCE
+    }
+    let sp: ShotParams = eval_shot_params(fire_kind, w.draw_sec)
+    let d: f32 = sp.draw.clamp(0.0f32, 1.0f32)
+
+    let bob_x: f32 = w.sim.bob_phase.cos() * 0.024f32 * w.sim.bob_amp
+    let bob_y: f32 = (w.sim.bob_phase * 2.0f32).sin().abs() * 0.042f32 * w.sim.bob_amp
+    let cp: f32 = w.sim.pitch.cos()
+    let sp_p: f32 = w.sim.pitch.sin()
+    let sy: f32 = w.sim.yaw.sin()
+    let cy: f32 = w.sim.yaw.cos()
+    let fx: f32 = sy * cp
+    let fy: f32 = sp_p
+    let fz: f32 = -cy * cp
+    let rx: f32 = cy
+    let rz: f32 = sy
+    let ux: f32 = -rz * fy
+    let uy: f32 = rz * fx - rx * fz
+    let uz: f32 = rx * fy
+
+    let ex: f32 = w.sim.px + rx * bob_x
+    let ey: f32 = w.sim.py + EYE_HEIGHT + bob_y
+    let ez: f32 = w.sim.pz + rz * bob_x
+
+    let ox: f32 = ex + rx * 0.14f32 - ux * 0.07f32 + fx * 0.35f32
+    let oy: f32 = ey - uy * 0.07f32 + fy * 0.35f32
+    let oz: f32 = ez + rz * 0.14f32 - uz * 0.07f32 + fz * 0.35f32
+
+    let ray_len: f32 = 60.0f32
+    let rh: HitInfo = trace_props(w.sim, ex, ey, ez, fx * ray_len, fy * ray_len, fz * ray_len)
+    let conv: f32 = if rh.kind != EVT_NONE { (rh.t * ray_len).clamp(3.5f32, 60.0f32) } else { 40.0f32 }
+    let tx: f32 = ex + fx * conv - ox
+    let ty: f32 = ey + fy * conv - oy
+    let tz: f32 = ez + fz * conv - oz
+    let tl: f32 = (tx * tx + ty * ty + tz * tz).sqrt()
+    let ti: f32 = if tl > 0.0001f32 { 1.0f32 / tl } else { 1.0f32 }
+    let bdx: f32 = tx * ti
+    let bdy: f32 = ty * ti
+    let bdz: f32 = tz * ti
+
+    let nil: u32 = ecs_core.HORDE_SLOT_NIL
+    let k: u32 = 0u32
+    while k < sp.count {
+        let adx: f32 = bdx
+        let ady: f32 = bdy
+        let adz: f32 = bdz
+        if sp.count > 1u32 {
+            let yaw_off: f32 = volley_fan_yaw_offset(k, d)
+            let co: f32 = yaw_off.cos()
+            let so: f32 = yaw_off.sin()
+            adx = bdx * co + bdz * so
+            adz = -bdx * so + bdz * co
+            let al: f32 = (adx * adx + ady * ady + adz * adz).sqrt()
+            if al > 0.0001f32 {
+                adx = adx / al; ady = ady / al; adz = adz / al
+            }
+        }
+        let slot: u32 = alloc_arrow_slot(mut w.sim)
+        let aid: u32 = w.sim.next_arrow_id
+        w.sim.next_arrow_id += 1u32
+        let prev_gen: u32 = w.arrow_meta[slot.to_u64()].gen
+        w.sim.arrows[slot.to_u64()] = ArrowSlot {
+            px: ox, py: oy, pz: oz,
+            vx: adx * sp.speed, vy: ady * sp.speed, vz: adz * sp.speed,
+            dx: adx, dy: ady, dz: adz,
+            wobble: 0.0f32, age: 0.0f32,
+            state: ARROW_FLYING, id: aid, splashed: 0u32,
+        }
+        w.arrow_meta[slot.to_u64()] = ArrowMeta {
+            kind: sp.kind,
+            pierce_left: sp.pierce,
+            perfect: sp.perfect,
+            detonated: 0u32,
+            damage: sp.damage,
+            gravity: sp.gravity,
+            aoe_radius: sp.aoe_radius,
+            knockback: sp.knockback,
+            start_x: ox, start_y: oy, start_z: oz,
+            moved: 0u32,
+            gen: (prev_gen + 1u32) & 0xFFu32,
+            hit_cursor: 0u32,
+            pad0: 0u32, pad1: 0u32,
+            recent_hits: [nil, nil, nil, nil],
+        }
+        k += 1u32
+    }
+
+    w.sim.twang_t = 0.0001f32
+    w.sim.twang_amp = 0.35f32 + 0.65f32 * d
+    w.sim.recoil = 0.30f32 + 0.70f32 * d
+    w.sim.reload_t = RELOAD_TIME
+    w.sim.drawing = 0u32
+    w.sim.draw_t = 0.0f32
+    w.sim.draw = 0.0f32
+    w.draw_sec = 0.0f32
+}
+
+fn v3_step_arrows_sub(mut w: WorldV3, dt: f32) {
+    if dt <= 0.0f32 { return }
+    let i: u32 = 0u32
+    while i < MAX_ARROWS {
+        let a: ArrowSlot = w.sim.arrows[i.to_u64()]
+        let m: ArrowMeta = w.arrow_meta[i.to_u64()]
+        if a.state == ARROW_STUCK {
+            a.age = a.age + dt
+            if a.wobble > 0.0f32 {
+                a.wobble = (a.wobble - dt / ARROW_WOBBLE_TIME).clamp(0.0f32, 1.0f32)
+            }
+            w.sim.arrows[i.to_u64()] = a
+        } else if a.state == ARROW_FLYING {
+            let ax: f32 = a.px; let ay: f32 = a.py; let az: f32 = a.pz
+            let underwater: bool = ay < WATER_Y && a.splashed != 0u32
+            let grav: f32 = if underwater { m.gravity * 0.45f32 } else { m.gravity }
+            a.vy = a.vy - grav * dt
+
+            // Helion Orrery R_mag = 4.5 m gravity capture.
+            let ga: (f32, f32, f32) = OrrerySim.gravity_accel(ax, ay, az)
+            a.vx = a.vx + ga.0 * dt
+            a.vy = a.vy + ga.1 * dt
+            a.vz = a.vz + ga.2 * dt
+
+            if underwater {
+                let wdamp: f32 = exp_neg(4.5f32 * dt)
+                a.vx = a.vx * wdamp; a.vy = a.vy * wdamp; a.vz = a.vz * wdamp
+            }
+            let dx: f32 = a.vx * dt
+            let dy: f32 = a.vy * dt
+            let dz: f32 = a.vz * dt
+            let nx: f32 = ax + dx; let ny: f32 = ay + dy; let nz: f32 = az + dz
+
+            // 1. Shootable active VortexSlot synergy (Pierce -> Supernova, Solar -> Solar Collapse).
+            let vdet: VortexDetEvent = CombatState.check_arrow_vortex_hit(
+                mut w.combat, ax, ay, az, nx, ny, nz, m.kind, a.id,
+            )
+            if vdet.kind != VORTEX_DET_NONE {
+                a.px = vdet.x; a.py = vdet.y; a.pz = vdet.z
+                a.vx = 0.0f32; a.vy = 0.0f32; a.vz = 0.0f32
+                a.state = ARROW_NONE
+                m.detonated = 1u32
+                m.moved = 1u32
+                w.sim.arrows[i.to_u64()] = a
+                w.arrow_meta[i.to_u64()] = m
+                v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
+                v3_emit_vortex_det_vfx(mut w, vdet)
+                i += 1u32
+                continue
+            }
+
+            // 2. BVH4-accelerated static props & archery targets + elevated platforms.
+            let prop_res: (HitInfo, u32) = v3_trace_props_bvh(mut w, ax, ay, az, dx, dy, dz)
+            let best: HitInfo = prop_res.0
+            let hit_prop: u32 = prop_res.1
+            let prev_pt: f32 = best.t
+            trace_platforms(w.sim, ax, ay, az, dx, dy, dz, mut best)
+            if best.t < prev_pt {
+                hit_prop = ecs_core.HORDE_SLOT_NIL
+            }
+
+            // 3. Terrain swept check with 4-step bisection.
+            if ny <= terrain_height(nx, nz) {
+                let lo: f32 = 0.0f32
+                let hi: f32 = 1.0f32
+                let b: u32 = 0u32
+                while b < 4u32 {
+                    let mid: f32 = (lo + hi) * 0.5f32
+                    let mx: f32 = ax + dx * mid
+                    let my: f32 = ay + dy * mid
+                    let mz: f32 = az + dz * mid
+                    if my <= terrain_height(mx, mz) { hi = mid } else { lo = mid }
+                    b += 1u32
+                }
+                let tt: f32 = (lo + hi) * 0.5f32
+                if tt < best.t {
+                    let hx: f32 = ax + dx * tt
+                    let hz: f32 = az + dz * tt
+                    let e: f32 = 0.35f32
+                    let gx: f32 = terrain_height(hx + e, hz) - terrain_height(hx - e, hz)
+                    let gz: f32 = terrain_height(hx, hz + e) - terrain_height(hx, hz - e)
+                    let tnx: f32 = -gx; let tny: f32 = 2.0f32 * e; let tnz: f32 = -gz
+                    let tl: f32 = (tnx * tnx + tny * tny + tnz * tnz).sqrt()
+                    let ti: f32 = if tl > 0.0001f32 { 1.0f32 / tl } else { 1.0f32 }
+                    best.t = tt
+                    best.nx = tnx * ti; best.ny = tny * ti; best.nz = tnz * ti
+                    best.kind = EVT_DIRT; best.pts = 0u32
+                    hit_prop = ecs_core.HORDE_SLOT_NIL
+                }
+            }
+
+            // 4. Helion Orrery 2-tier hitbox (ring spark vs core 4-phase eruption).
+            let oh: OrreryHit = OrrerySim.trace_segment(ax, ay, az, nx, ny, nz)
+            let hit_orrery: bool = oh.kind != ORRERY_HIT_NONE && oh.t <= 1.0f32 && oh.t < best.t
+
+            // 5. Pond water surface crossing.
+            let t_cap: f32 = if hit_orrery { oh.t } else { best.t }
+            if a.splashed == 0u32 && ay > WATER_Y && ny <= WATER_Y {
+                let tw: f32 = (ay - WATER_Y) / (ay - ny)
+                if tw >= 0.0f32 && tw < t_cap {
+                    let wx: f32 = ax + dx * tw
+                    let wz: f32 = az + dz * tw
+                    if terrain_height(wx, wz) < WATER_Y {
+                        let spd_w: f32 = (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz).sqrt()
+                        push_event(mut w.sim, wx, WATER_Y, wz, 0.0f32, 1.0f32, 0.0f32, EVT_WATER, (spd_w / PIERCE_SPEED_FULL).clamp(0.25f32, 1.0f32))
+                        a.splashed = 1u32
+                        a.vx = a.vx * 0.52f32; a.vy = a.vy * 0.52f32; a.vz = a.vz * 0.52f32
+                    }
+                }
+            }
+
+            let spd: f32 = (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz).sqrt()
+            if spd > 0.001f32 {
+                a.dx = a.vx / spd; a.dy = a.vy / spd; a.dz = a.vz / spd
+            }
+            m.moved = 1u32
+
+            if hit_orrery {
+                a.px = oh.hx; a.py = oh.hy; a.pz = oh.hz
+                a.vx = 0.0f32; a.vy = 0.0f32; a.vz = 0.0f32
+                a.state = ARROW_NONE
+                OrrerySim.apply_hit(mut w.orrery, oh)
+                v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
+                if oh.kind == ORRERY_HIT_CORE {
+                    let pts: u32 = 50u32 * (if w.orrery.charge_tier > 0u32 { w.orrery.charge_tier } else { 1u32 })
+                    w.sim.score = v3_sat_add_u32(w.sim.score, pts)
+                    w.sim.last_hit = pts
+                    let _hs: bool = CombatState.trigger_hitstop(mut w.combat, ORRERY_HITSTOP_S)
+                }
+                if m.kind == ecs_core.ARROW_KIND_SOLAR && m.detonated == 0u32 {
+                    m.detonated = 1u32
+                    let _qb: bool = CombatState.queue_solar_blast(mut w.combat, oh.hx, oh.hy, oh.hz, m.aoe_radius, a.id)
+                    v3_emit_solar_blast_vfx(mut w, oh.hx, oh.hy, oh.hz, m.aoe_radius)
+                } else if m.kind == ecs_core.ARROW_KIND_VORTEX && m.detonated == 0u32 {
+                    m.detonated = 1u32
+                    let _vs: u32 = CombatState.spawn_vortex(mut w.combat, oh.hx, oh.hy, oh.hz)
+                }
+            } else if best.kind != EVT_NONE && best.t <= 1.0f32 {
+                let hx: f32 = ax + dx * best.t
+                let hy: f32 = ay + dy * best.t
+                let hz: f32 = az + dz * best.t
+                a.px = hx; a.py = hy; a.pz = hz
+                a.vx = 0.0f32; a.vy = 0.0f32; a.vz = 0.0f32
+                let inten: f32 = (spd / ARROW_SPEED_MAX).clamp(0.3f32, 1.0f32)
+                push_event(mut w.sim, hx, hy, hz, best.nx, best.ny, best.nz, best.kind, inten)
+                if best.pts > 0u32 {
+                    w.sim.score = v3_sat_add_u32(w.sim.score, best.pts)
+                    w.sim.last_hit = best.pts
+                    v3_bump_hitmarker(mut w.sim, if best.pts == 10u32 { HIT_KIND_GOLD } else { HIT_KIND_NORMAL })
+                }
+                if hit_prop != ecs_core.HORDE_SLOT_NIL {
+                    v3_impulse_target_rock(mut w, hit_prop, inten)
+                }
+                if m.kind == ecs_core.ARROW_KIND_SOLAR && m.detonated == 0u32 {
+                    m.detonated = 1u32
+                    a.state = ARROW_NONE
+                    let _qb: bool = CombatState.queue_solar_blast(mut w.combat, hx, hy, hz, m.aoe_radius, a.id)
+                    v3_emit_solar_blast_vfx(mut w, hx, hy, hz, m.aoe_radius)
+                } else if m.kind == ecs_core.ARROW_KIND_VORTEX && m.detonated == 0u32 {
+                    m.detonated = 1u32
+                    a.state = ARROW_NONE
+                    let _vs: u32 = CombatState.spawn_vortex(mut w.combat, hx, hy + 1.2f32, hz)
+                } else {
+                    a.state = ARROW_STUCK
+                    a.wobble = 1.0f32
+                    a.age = 0.0f32
+                }
+            } else {
+                a.px = nx; a.py = ny; a.pz = nz
+                a.age = a.age + dt
+                if a.age > 12.0f32 || nx * nx + nz * nz > 260.0f32 * 260.0f32 || ny < -30.0f32 {
+                    a.state = ARROW_NONE
+                }
+            }
+            w.sim.arrows[i.to_u64()] = a
+            w.arrow_meta[i.to_u64()] = m
+        }
+        i += 1u32
+    }
+}
+
+fn v3_ingest_hits(mut w: WorldV3, has_rb: bool, rb: ecs_core.CombatReadback) {
+    if has_rb {
+        let prev_tick: u32 = w.combat.last_rb_tick
+        let delta_score: u32 = CombatState.ingest_readback(mut w.combat, rb)
+        if delta_score > 0u32 {
+            w.sim.score = v3_sat_add_u32(w.sim.score, delta_score)
+            w.sim.last_hit = delta_score
+        }
+        if rb.frame_tick != 0u32 && rb.frame_tick != prev_tick {
+            if rb.kills_head > 0u32 || (rb.hit_flags & (ecs_core.HIT_FLAG_CRIT | ecs_core.HIT_FLAG_HEAD_KILL)) != 0u32 {
+                v3_bump_hitmarker(mut w.sim, HIT_KIND_CRIT)
+            } else if rb.kills_total > 0u32 || (rb.hit_flags & (ecs_core.HIT_FLAG_KILL | ecs_core.HIT_FLAG_VORTEX_DET | ecs_core.HIT_FLAG_SOLAR_COLLAPSE)) != 0u32 {
+                v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
+            } else if (rb.hit_flags & (ecs_core.HIT_FLAG_BODY | ecs_core.HIT_FLAG_PIERCE | ecs_core.HIT_FLAG_BLAST)) != 0u32 {
+                v3_bump_hitmarker(mut w.sim, HIT_KIND_NORMAL)
+            }
+        }
+    }
+
+    let n: u64 = w.hit_scratch.len()
+    let vfx_emitted: u32 = 0u32
+    let hi: u64 = 0u64
+    while hi < n {
+        let ev: ecs_core.HitEvent = w.hit_scratch[hi]
+        let is_crit: bool = (ev.meta & 1u32) != 0u32
+        let is_kill: bool = ((ev.meta >> 1u32) & 1u32) != 0u32
+        let is_aoe: bool = ((ev.meta >> 2u32) & 1u32) != 0u32
+        if is_crit {
+            v3_bump_hitmarker(mut w.sim, HIT_KIND_CRIT)
+        } else if is_kill {
+            v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
+        } else {
+            v3_bump_hitmarker(mut w.sim, HIT_KIND_NORMAL)
+        }
+
+        if w.vfx_on != 0u32 && vfx_emitted < V3_MAX_ENEMY_HIT_VFX && !is_aoe {
+            let _eh: bool = vfx_core.VfxBatch.push_burst(
+                mut w.vfx_batch, mut w.vfx_state,
+                VFX_FX_ENEMY_HIT, if is_crit { 48u32 } else { 24u32 },
+                VFX_PRIO_HORDE, VFX_MAT_OBSIDIAN, 0u32,
+                ev.hx, ev.hy, ev.hz, 0.2f32, if is_crit { 1.35f32 } else { 1.0f32 },
+                0.0f32, 1.0f32, 0.0f32, 1.0f32,
+                0.0f32, 1.0f32, 0.0f32, 0.5f32,
+            )
+            vfx_emitted += 1u32
+        }
+
+        if !is_aoe && ev.arrow_id != 0u32 {
+            let si: u32 = 0u32
+            while si < MAX_ARROWS {
+                let a: ArrowSlot = w.sim.arrows[si.to_u64()]
+                if a.id == ev.arrow_id {
+                    let m: ArrowMeta = w.arrow_meta[si.to_u64()]
+                    if m.kind == ecs_core.ARROW_KIND_SOLAR && m.detonated == 0u32 {
+                        m.detonated = 1u32
+                        if a.state == ARROW_FLYING { a.state = ARROW_NONE }
+                        w.sim.arrows[si.to_u64()] = a
+                        w.arrow_meta[si.to_u64()] = m
+                        let _qb: bool = CombatState.queue_solar_blast(mut w.combat, ev.hx, ev.hy, ev.hz, m.aoe_radius, ev.arrow_id)
+                        v3_emit_solar_blast_vfx(mut w, ev.hx, ev.hy, ev.hz, m.aoe_radius)
+                    } else if m.kind == ecs_core.ARROW_KIND_VORTEX && m.detonated == 0u32 {
+                        m.detonated = 1u32
+                        if a.state == ARROW_FLYING { a.state = ARROW_NONE }
+                        w.sim.arrows[si.to_u64()] = a
+                        w.arrow_meta[si.to_u64()] = m
+                        let _vs: u32 = CombatState.spawn_vortex(mut w.combat, ev.hx, ev.hy + 1.2f32, ev.hz)
+                    } else if a.state == ARROW_FLYING {
+                        let hc: u32 = m.hit_cursor & 3u32
+                        m.recent_hits[hc.to_u64()] = ev.entity_id
+                        m.hit_cursor = (hc + 1u32) & 3u32
+                        if m.pierce_left > 0u32 {
+                            m.pierce_left -= 1u32
+                            if m.pierce_left == 0u32 {
+                                a.state = ARROW_NONE
+                            }
+                        }
+                        w.sim.arrows[si.to_u64()] = a
+                        w.arrow_meta[si.to_u64()] = m
+                    }
+                    break
+                }
+                si += 1u32
+            }
+        }
+        hi += 1u64
+    }
+}
+
+fn v3_update_scene_graph(mut w: WorldV3, dt: f32) {
+    ecs_core.HierarchyTable.set_local(
+        mut w.hier, w.orrery_root.index,
+        ecs_core.Trs32.from_pos_quat_scale(
+            ORRERY_CX, ORRERY_CY, ORRERY_CZ,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+            w.orrery.core_scale,
+        ),
+    )
+    let q0: (f32, f32, f32, f32) = v3_quat_tilt_spin(ORRERY_TILT0, w.orrery.theta0)
+    let q1: (f32, f32, f32, f32) = v3_quat_tilt_spin(ORRERY_TILT1, w.orrery.theta1)
+    let q2: (f32, f32, f32, f32) = v3_quat_tilt_spin(ORRERY_TILT2, w.orrery.theta2)
+    let rs0: f32 = 1.0f32 + w.orrery.recoil_m / ORRERY_R_RING
+    let rs1: f32 = 1.0f32 + (w.orrery.recoil_m * 0.7f32) / ORRERY_R_RING1
+    let rs2: f32 = 1.0f32 + (w.orrery.recoil_m * 0.45f32) / ORRERY_R_RING2
+    ecs_core.HierarchyTable.set_local(
+        mut w.hier, w.orrery_rings[0u64].index,
+        ecs_core.Trs32.from_pos_quat_scale(0.0f32, 0.0f32, 0.0f32, q0.0, q0.1, q0.2, q0.3, rs0),
+    )
+    ecs_core.HierarchyTable.set_local(
+        mut w.hier, w.orrery_rings[1u64].index,
+        ecs_core.Trs32.from_pos_quat_scale(0.0f32, 0.0f32, 0.0f32, q1.0, q1.1, q1.2, q1.3, rs1),
+    )
+    ecs_core.HierarchyTable.set_local(
+        mut w.hier, w.orrery_rings[2u64].index,
+        ecs_core.Trs32.from_pos_quat_scale(0.0f32, 0.0f32, 0.0f32, q2.0, q2.1, q2.2, q2.3, rs2),
+    )
+
+    let ti: u32 = 0u32
+    while ti < w.target_count {
+        let ang: f32 = w.target_rock[ti.to_u64()]
+        let vel: f32 = w.target_rock_vel[ti.to_u64()]
+        if ang.abs() > 0.0001f32 || vel.abs() > 0.0001f32 {
+            let acc: f32 = -120.0f32 * ang - 11.0f32 * vel
+            vel = vel + acc * dt
+            ang = (ang + vel * dt).clamp(-0.35f32, 0.35f32)
+            if ang.abs() < 0.0002f32 && vel.abs() < 0.0005f32 {
+                ang = 0.0f32; vel = 0.0f32
+            }
+            w.target_rock[ti.to_u64()] = ang
+            w.target_rock_vel[ti.to_u64()] = vel
+            let pidx: u32 = w.target_prop_idx[ti.to_u64()]
+            let tp: BowProp = w.sim.props[pidx.to_u64()]
+            let qt: (f32, f32, f32, f32) = v3_quat_yaw_pitch(tp.yaw, ang)
+            ecs_core.HierarchyTable.set_local(
+                mut w.hier, w.target_ents[ti.to_u64()].index,
+                ecs_core.Trs32.from_pos_quat_scale(tp.x, tp.y, tp.z, qt.0, qt.1, qt.2, qt.3, tp.scale),
+            )
+        }
+        ti += 1u32
+    }
+    let _n: u32 = ecs_core.HierarchyTable.propagate(mut w.hier)
+    ecs_core.Entities.advance_frame(mut w.entities)
+}
+
+fn v3_eval_perfect_draw(drawing: u32, kind: u32, draw_sec: f32) -> (f32, bool) {
+    if drawing == 0u32 || kind != ecs_core.ARROW_KIND_PIERCE {
+        return (0.0f32, false)
+    }
+    if is_perfect_draw(kind, draw_sec) {
+        let u: f32 = ((draw_sec - PIERCE_DRAW_TIME) / PIERCE_PERFECT_WINDOW).clamp(0.0f32, 1.0f32)
+        return (1.0f32 - 0.4f32 * u, true)
+    }
+    if draw_sec < PIERCE_DRAW_TIME && draw_sec > PIERCE_DRAW_TIME - 0.12f32 {
+        let u: f32 = (draw_sec - (PIERCE_DRAW_TIME - 0.12f32)) / 0.12f32
+        return (0.45f32 * u.clamp(0.0f32, 1.0f32), false)
+    }
+    (0.0f32, false)
+}
+
+/// Steps `WorldV3` using any `HitEvent`s already loaded into `w.hit_scratch`.
+/// Zero heap allocations on warm frames.
+pub fn WorldV3.step_buffered(
+    mut w: WorldV3,
+    input: BowInput,
+    stats_in: BowStats,
+    has_rb: bool,
+    rb: ecs_core.CombatReadback,
+    vfx_budget_q: f32,
+    horde_lod_bias: f32,
+    mut frame: BowFrame,
+) -> u32 {
+    let _fps: f32 = stats_in.fps
+    let dt_real: f32 = input.dt_raw.clamp(0.0f32, 0.1f32)
+    if input.width > 0u32 { w.sim.width = input.width }
+    if input.height > 0u32 { w.sim.height = input.height }
+    let hh: u32 = if w.sim.height == 0u32 { 1u32 } else { w.sim.height }
+    w.sim.aspect = w.sim.width.to_f32() / hh.to_f32()
+
+    let buttons: u32 = input.buttons
+    let pressed: u32 = buttons & (~w.sim.prev_buttons)
+    w.sim.prev_buttons = buttons
+    w.sim.event_count = 0u32
+    w.sim.jumppad_fired = 0u32
+
+    let did_reset: bool = (pressed & BTN_RESET) != 0u32
+    if did_reset {
+        Sim.set_pose(mut w.sim, SPAWN_X, SPAWN_Z, 0.0f32, -0.06981317f32)
+        reset_bow_state(mut w.sim)
+        let ai: u32 = 0u32
+        while ai < MAX_ARROWS {
+            w.arrow_meta[ai.to_u64()] = zero_arrow_meta()
+            ai += 1u32
+        }
+        w.draw_sec = 0.0f32
+        let keep_mag: u32 = w.combat.magnet_on
+        w.combat = CombatState.init()
+        w.combat.magnet_on = keep_mag
+        w.orrery = OrrerySim.init(w.sim.seed)
+        vfx_core.VfxState.reset(mut w.vfx_state, w.sim.seed)
+        let want_horde: u32 = if w.director.target_count > 0u32 { w.director.target_count } else { w.initial_horde }
+        w.director = HordeDirector.init(w.sim.seed, want_horde)
+        w.director.pending_clear = 1u32
+        if want_horde > 0u32 { w.director.pending_seed = 1u32 }
+        w.target_rock = [0.0f32; 4]
+        w.target_rock_vel = [0.0f32; 4]
+    }
+    let want_quit: bool = (buttons & BTN_QUIT) != 0u32
+
+    // Arrow selection (1-4 keys + scroll wheel in reserved0).
+    if (pressed & BTN_ARROW1) != 0u32 { CombatState.select_arrow(mut w.combat, ecs_core.ARROW_KIND_PIERCE) }
+    if (pressed & BTN_ARROW2) != 0u32 { CombatState.select_arrow(mut w.combat, ecs_core.ARROW_KIND_SOLAR) }
+    if (pressed & BTN_ARROW3) != 0u32 { CombatState.select_arrow(mut w.combat, ecs_core.ARROW_KIND_VORTEX) }
+    if (pressed & BTN_ARROW4) != 0u32 { CombatState.select_arrow(mut w.combat, ecs_core.ARROW_KIND_VOLLEY) }
+    if input.reserved0 > 0.01f32 {
+        CombatState.select_arrow(mut w.combat, (w.combat.arrow_kind + 1u32) % ecs_core.ARROW_KIND_COUNT)
+    } else if input.reserved0 < -0.01f32 {
+        CombatState.select_arrow(mut w.combat, (w.combat.arrow_kind + ecs_core.ARROW_KIND_COUNT - 1u32) % ecs_core.ARROW_KIND_COUNT)
+    }
+
+    // Horde tier controls (- / = / H / 0) & toggles (M / V).
+    if (pressed & BTN_HORDE_DOWN) != 0u32 { HordeDirector.step_tier(mut w.director, -1i32) }
+    if (pressed & BTN_HORDE_UP) != 0u32 { HordeDirector.step_tier(mut w.director, 1i32) }
+    if (pressed & BTN_HORDE_CYCLE) != 0u32 { HordeDirector.cycle_or_refill(mut w.director, w.combat.last_alive_count) }
+    if (pressed & BTN_HORDE_CLEAR) != 0u32 { HordeDirector.clear(mut w.director) }
+    if (pressed & BTN_MAGNET) != 0u32 { CombatState.toggle_magnet(mut w.combat) }
+    if (pressed & BTN_VFX_TOGGLE) != 0u32 { w.vfx_on = if w.vfx_on != 0u32 { 0u32 } else { 1u32 } }
+    if !did_reset && (pressed & BTN_GOD_MODE) != 0u32 { Sim.toggle_god_mode(mut w.sim) }
+
+    // Begin per-frame combat & VFX batches.
+    CombatState.begin_frame(mut w.combat)
+    let vfx_flags: u32 = if did_reset { vfx_core.VFX_HDR_RESET } else { 0u32 }
+    vfx_core.VfxBatch.begin(mut w.vfx_batch, w.sim.tick, dt_real, w.sim_time, vfx_flags, vfx_budget_q)
+    let gust: f32 = 0.5f32 + 0.5f32 * (w.sim_time * 0.65f32).sin()
+    vfx_core.VfxBatch.set_env(mut w.vfx_batch, 1.8f32 + gust * 1.1f32, 0.12f32, -0.65f32, gust, WATER_Y)
+
+    // Ingest F-2 GPU combat readback + hit events (skip stale readback on reset frame).
+    if !did_reset {
+        v3_ingest_hits(mut w, has_rb, rb)
+    }
+
+    // Split-clock hitstop & cooldowns.
+    let sim_dt: f32 = CombatState.step_clock(mut w.combat, dt_real)
+    w.vfx_batch.header.sim_dt = sim_dt
+
+    // Snapshot start-of-frame positions for currently flying arrows.
+    let si: u32 = 0u32
+    while si < MAX_ARROWS {
+        let a: ArrowSlot = w.sim.arrows[si.to_u64()]
+        let m: ArrowMeta = w.arrow_meta[si.to_u64()]
+        m.moved = 0u32
+        if a.state == ARROW_FLYING {
+            m.start_x = a.px; m.start_y = a.py; m.start_z = a.pz
+        }
+        w.arrow_meta[si.to_u64()] = m
+        si += 1u32
+    }
+
+    // Immediate responsive mouse look (unscaled by hitstop).
+    let dyaw: f32 = input.look_dx * MOUSE_SENS
+    let dpitch: f32 = -input.look_dy * MOUSE_SENS
+    w.sim.yaw = w.sim.yaw + dyaw
+    if w.sim.yaw > PI { w.sim.yaw = w.sim.yaw - TAU }
+    if w.sim.yaw < -PI { w.sim.yaw = w.sim.yaw + TAU }
+    w.sim.pitch = (w.sim.pitch + dpitch).clamp(-PITCH_LIMIT, PITCH_LIMIT)
+
+    let sway_damp: f32 = exp_neg(dt_real * 10.5f32)
+    w.sim.sway_x = (w.sim.sway_x * sway_damp - dyaw * 0.42f32).clamp(-0.065f32, 0.065f32)
+    w.sim.sway_y = (w.sim.sway_y * sway_damp - dpitch * 0.35f32).clamp(-0.055f32, 0.055f32)
+
+    if (pressed & BTN_JUMP) != 0u32 { w.sim.jump_buf = JUMP_BUFFER }
+
+    let in_fwd: f32 = (if (buttons & BTN_FWD) != 0u32 { 1.0f32 } else { 0.0f32 })
+        - (if (buttons & BTN_BACK) != 0u32 { 1.0f32 } else { 0.0f32 })
+    let in_right: f32 = (if (buttons & BTN_RIGHT) != 0u32 { 1.0f32 } else { 0.0f32 })
+        - (if (buttons & BTN_LEFT) != 0u32 { 1.0f32 } else { 0.0f32 })
+    let hold_draw: bool = (buttons & BTN_DRAW) != 0u32
+    let press_cancel: bool = (pressed & BTN_CANCEL) != 0u32
+    if press_cancel && w.sim.drawing != 0u32 {
+        w.sim.drawing = 0u32
+        w.sim.draw_cancelled = 1u32
+        w.draw_sec = 0.0f32
+    }
+    if !hold_draw {
+        w.sim.draw_cancelled = 0u32
+        if w.sim.drawing != 0u32 {
+            if w.sim.draw >= DRAW_MIN_FIRE {
+                v3_fire_arrow(mut w)
+            } else {
+                w.sim.drawing = 0u32
+                w.draw_sec = 0.0f32
+            }
+        }
+    }
+    let raw_sprint: bool = (buttons & BTN_SPRINT) != 0u32 && in_fwd > 0.0f32
+    let want_sprint: bool = raw_sprint && w.sim.drawing == 0u32 && w.sim.draw <= 0.05f32
+        && !(hold_draw && w.sim.draw_cancelled == 0u32 && w.sim.reload_t <= 0.0f32)
+
+    // Fixed-timestep FPS controller & bow draw (real-time feel, matching v2).
+    w.sim.acc = w.sim.acc + dt_real
+    let substeps: u32 = 0u32
+    let cur_kind: u32 = w.combat.arrow_kind
+    while substeps < 6u32 && w.sim.acc + 0.0000001f32 >= FIXED_DT {
+        w.sim.acc = w.sim.acc - FIXED_DT
+        if w.sim.acc < 0.0f32 { w.sim.acc = 0.0f32 }
+
+        if w.sim.reload_t > 0.0f32 {
+            w.sim.reload_t = (w.sim.reload_t - FIXED_DT).clamp(0.0f32, RELOAD_TIME)
+        }
+        if w.sim.hit_timer > 0.0f32 {
+            w.sim.hit_timer = (w.sim.hit_timer - FIXED_DT).clamp(0.0f32, HITMARKER_TIME)
+        }
+        if w.sim.twang_t > 0.0f32 {
+            w.sim.twang_t = w.sim.twang_t + FIXED_DT
+            if w.sim.twang_t > 0.45f32 { w.sim.twang_t = 0.0f32 }
+        }
+        w.sim.recoil = w.sim.recoil * exp_neg(16.0f32 * FIXED_DT)
+        if w.sim.recoil < 0.0005f32 { w.sim.recoil = 0.0f32 }
+
+        if hold_draw && w.sim.draw_cancelled == 0u32 && w.sim.reload_t <= 0.0f32 {
+            w.sim.drawing = 1u32
+            w.draw_sec = (w.draw_sec + FIXED_DT).clamp(0.0f32, 30.0f32)
+            w.sim.draw_t = arrow_draw_frac(cur_kind, w.draw_sec)
+            let inv: f32 = 1.0f32 - w.sim.draw_t
+            w.sim.draw = 1.0f32 - inv * inv
+        } else {
+            w.sim.drawing = 0u32
+            w.draw_sec = 0.0f32
+            if w.sim.draw_t > 0.0f32 {
+                w.sim.draw_t = (w.sim.draw_t - FIXED_DT * 5.0f32).clamp(0.0f32, 1.0f32)
+                let inv: f32 = 1.0f32 - w.sim.draw_t
+                w.sim.draw = 1.0f32 - inv * inv
+            } else {
+                w.sim.draw = 0.0f32
+            }
+        }
+        let aim_rate: f32 = if w.sim.drawing != 0u32 { 16.0f32 } else { 10.0f32 }
+        let aa: f32 = 1.0f32 - exp_neg(aim_rate * FIXED_DT)
+        w.sim.aim_blend = w.sim.aim_blend + (w.sim.draw - w.sim.aim_blend) * aa
+
+        Sim.step_player_move(mut w.sim, buttons, in_fwd, in_right, raw_sprint, want_sprint)
+
+        w.sim.time = w.sim.time + FIXED_DT
+        w.sim.tick += 1u32
+        substeps += 1u32
+    }
+    if substeps == 6u32 && w.sim.acc >= FIXED_DT { w.sim.acc = 0.0f32 }
+
+    // Step v3 arrows on the hitstop-scaled sim_dt (substepped <= FIXED_DT, max 8).
+    if sim_dt > 0.0f32 {
+        let a_steps_f: f32 = (sim_dt / FIXED_DT).ceil()
+        let a_steps: u32 = a_steps_f.clamp(1.0f32, 8.0f32).to_u32()
+        let a_dt: f32 = sim_dt / a_steps.to_f32()
+        let ak: u32 = 0u32
+        while ak < a_steps {
+            v3_step_arrows_sub(mut w, a_dt)
+            ak += 1u32
+        }
+    }
+    w.sim_time = w.sim_time + sim_dt
+
+    // Step active vortices and Helion Orrery.
+    let _imploded: u32 = CombatState.step_vortices(mut w.combat, sim_dt)
+    OrrerySim.step(mut w.orrery, sim_dt)
+    if OrrerySim.take_stagger_blast(mut w.orrery) {
+        let _sb: bool = CombatState.push_blast(mut w.combat, OrrerySim.make_stagger_blast())
+    }
+
+    // Update live ECS scene graph (Orrery root + 3 rings + 4 rocking targets).
+    v3_update_scene_graph(mut w, sim_dt)
+
+    // Rebuild 256x256 FlowField on reset or every >= 6 ticks when player moved > 1.0 m.
+    let fdx: f32 = w.sim.px - w.flow_last_x
+    let fdz: f32 = w.sim.pz - w.flow_last_z
+    let moved_far: bool = fdx * fdx + fdz * fdz > V3_FLOW_REBUILD_DIST_SQ
+    let ticks_ok: bool = w.sim.tick >= w.flow_last_tick + V3_FLOW_REBUILD_TICKS
+    if did_reset || (ticks_ok && moved_far) {
+        let _vis: u32 = platforms_rebuild_flow(mut w.flow, w.sim.platforms, w.sim.platform_count, w.sim.px, w.sim.pz)
+        w.flow_last_tick = w.sim.tick
+        w.flow_last_x = w.sim.px
+        w.flow_last_z = w.sim.pz
+        w.flow_dirty = 1u32
+    }
+
+    // Emit clamped HordeArrowSegs + swept arrow VFX trails + arrow ProxyLights.
+    let seg_count: u32 = 0u32
+    let arrow_count: u32 = 0u32
+    let ai: u32 = 0u32
+    while ai < MAX_ARROWS {
+        let a: ArrowSlot = w.sim.arrows[ai.to_u64()]
+        let m: ArrowMeta = w.arrow_meta[ai.to_u64()]
+        if a.state != ARROW_NONE { arrow_count += 1u32 }
+        if m.moved != 0u32 {
+            let cdx: f32 = a.px - m.start_x
+            let cdy: f32 = a.py - m.start_y
+            let cdz: f32 = a.pz - m.start_z
+            let clen: f32 = (cdx * cdx + cdy * cdy + cdz * cdz).sqrt()
+            if clen > 0.0001f32 {
+                if seg_count < ecs_core.HORDE_MAX_ARROW_SEGS {
+                    let seg: ecs_core.ArrowSeg = make_arrow_seg(
+                        m.start_x, m.start_y, m.start_z,
+                        cdx, cdy, cdz,
+                        a.id, m.kind, m.pierce_left, m.perfect, m.gen,
+                        m.damage, m.aoe_radius, m.knockback,
+                    )
+                    seg.recent_hits = m.recent_hits
+                    w.horde_batch.arrows[seg_count.to_u64()] = seg
+                    seg_count += 1u32
+                }
+                v3_emit_arrow_trail_vfx(mut w, m, a, m.start_x, m.start_y, m.start_z, a.px, a.py, a.pz, clen)
+            }
+        }
+        ai += 1u32
+    }
+
+    // Emit world impact bursts.
+    let ei: u32 = 0u32
+    while ei < w.sim.event_count {
+        let ev: BowEvent = w.sim.events[ei.to_u64()]
+        v3_emit_impact_event_vfx(mut w, ev)
+        ei += 1u32
+    }
+
+    // Emit Orrery & Vortex VFX and finalize VfxBatch (cmd_prefix + tight light_count).
+    w.vfx_batch.header.tick = w.sim.tick
+    w.vfx_batch.header.sim_time = w.sim_time
+    if w.vfx_on != 0u32 {
+        OrrerySim.emit_vfx(mut w.orrery, mut w.vfx_batch, sim_dt)
+        CombatState.emit_vortex_vfx(mut w.combat, mut w.vfx_batch, sim_dt)
+        v3_emit_platform_vfx(mut w, sim_dt)
+        vfx_core.VfxBatch.apply_budget_q(mut w.vfx_batch)
+    } else {
+        vfx_core.VfxBatch.set_orrery(mut w.vfx_batch, OrrerySim.to_vfx_state(w.orrery))
+    }
+    let _total_spawn: u32 = vfx_core.VfxBatch.finalize(mut w.vfx_batch)
+
+    // Step HordeDirector and populate HordeBatch.
+    let dout: DirectorFrameOut = HordeDirector.step(
+        mut w.director, sim_dt,
+        w.combat.last_alive_count, w.combat.last_frame_kills,
+        w.sim.px, w.sim.pz,
+        mut w.horde_batch.deltas,
+    )
+    let bc: u32 = if w.combat.blast_count < ecs_core.HORDE_MAX_BLASTS { w.combat.blast_count } else { ecs_core.HORDE_MAX_BLASTS }
+    let bi: u32 = 0u32
+    while bi < bc {
+        w.horde_batch.blasts[bi.to_u64()] = w.combat.blasts[bi.to_u64()]
+        bi += 1u32
+    }
+    let vc: u32 = 0u32
+    let vi: u32 = 0u32
+    while vi < ecs_core.HORDE_MAX_VORTICES {
+        let vs: ecs_core.VortexSlot = w.combat.vortices[vi.to_u64()]
+        w.horde_batch.vortices[vi.to_u64()] = vs
+        if vs.flags != 0u32 { vc = vi + 1u32 }
+        vi += 1u32
+    }
+    w.horde_batch.header = ecs_core.HordeBatchHeader {
+        tick: w.sim.tick,
+        flags: dout.batch_flags,
+        target_count: dout.target_count,
+        active_cap: dout.active_cap,
+        delta_count: dout.delta_count,
+        arrow_count: seg_count,
+        blast_count: bc,
+        vortex_count: vc,
+        attach_count: 0u32,
+        seed: w.sim.seed,
+        bulk_seed_count: dout.bulk_seed_count,
+        pad0: 0u32,
+        sim_dt: sim_dt,
+        sim_time: w.sim_time,
+        lod_bias: horde_lod_bias,
+        player_radius: PLAYER_RADIUS,
+    }
+
+    // Build camera matrices & 528 B BowFrame.
+    let hspd: f32 = if w.sim.god_mode != 0u32 {
+        (w.sim.vx * w.sim.vx + w.sim.vy * w.sim.vy + w.sim.vz * w.sim.vz).sqrt()
+    } else {
+        (w.sim.vx * w.sim.vx + w.sim.vz * w.sim.vz).sqrt()
+    }
+    let bob_x: f32 = w.sim.bob_phase.cos() * 0.024f32 * w.sim.bob_amp
+    let bob_y: f32 = (w.sim.bob_phase * 2.0f32).sin().abs() * 0.042f32 * w.sim.bob_amp
+    let cp: f32 = w.sim.pitch.cos()
+    let sp_p: f32 = w.sim.pitch.sin()
+    let sy: f32 = w.sim.yaw.sin()
+    let cy: f32 = w.sim.yaw.cos()
+    let fx: f32 = sy * cp
+    let fy: f32 = sp_p
+    let fz: f32 = -cy * cp
+    let rx: f32 = cy
+    let rz: f32 = sy
+    let cam_x: f32 = w.sim.px + rx * bob_x
+    let cam_y: f32 = w.sim.py + EYE_HEIGHT + bob_y
+    let cam_z: f32 = w.sim.pz + rz * bob_x
+
+    let vp_pair: ([f32; 16], [f32; 16]) = look_at_rh_pair(cam_x, cam_y, cam_z, fx, fy, fz, 0.0f32, 1.0f32, 0.0f32)
+    let view: [f32; 16] = vp_pair.0
+    let inv_view: [f32; 16] = vp_pair.1
+    let pr_pair: ([f32; 16], [f32; 16]) = perspective_rh_zo_pair(w.sim.fov_rad, w.sim.aspect, NEAR_Z, FAR_Z)
+    let proj: [f32; 16] = pr_pair.0
+    let inv_proj: [f32; 16] = pr_pair.1
+    let view_proj: [f32; 16] = mat4_mul(proj, view)
+    let inv_view_proj: [f32; 16] = mat4_mul(inv_view, inv_proj)
+    let focus_x: f32 = w.sim.px + sy * 26.0f32
+    let focus_z: f32 = w.sim.pz - cy * 26.0f32
+    let focus_y: f32 = if w.sim.god_mode != 0u32 { terrain_height(focus_x, focus_z) } else { w.sim.py }
+    let light_vp: [f32; 16] = build_light_vp(focus_x, focus_y, focus_z)
+
+    let pd: (f32, bool) = v3_eval_perfect_draw(w.sim.drawing, w.combat.arrow_kind, w.draw_sec)
+    let flags: u32 = 0u32
+    if w.sim.grounded != 0u32 { flags = flags | FLAG_GROUNDED }
+    let is_sprint_flag: bool = if w.sim.god_mode != 0u32 { (buttons & BTN_SPRINT) != 0u32 && hspd > 10.0f32 } else { want_sprint && hspd > 3.5f32 }
+    if is_sprint_flag { flags = flags | FLAG_SPRINTING }
+    if did_reset { flags = flags | FLAG_RESET }
+    if want_quit { flags = flags | FLAG_QUIT }
+    if w.sim.drawing != 0u32 { flags = flags | FLAG_DRAWING }
+    if w.vfx_on != 0u32 { flags = flags | FLAG_VFX_ON }
+    if w.director.target_count > 0u32 || w.combat.last_alive_count > 0u32 { flags = flags | FLAG_HORDE_ON }
+    if pd.1 { flags = flags | FLAG_PERFECT_DRAW }
+    if w.flow_dirty != 0u32 { flags = flags | FLAG_FLOW_DIRTY }
+    if w.sim.god_mode != 0u32 { flags = flags | FLAG_GOD_MODE }
+    if w.sim.grounded != 0u32 && w.sim.on_platform != 0u32 { flags = flags | FLAG_ON_PLATFORM }
+
+    let twang: f32 = if w.sim.twang_t > 0.0f32 {
+        (w.sim.twang_t * 75.0f32).sin() * exp_neg(w.sim.twang_t * 18.0f32) * w.sim.twang_amp
+    } else {
+        0.0f32
+    }
+    let draw_tremor: f32 = if w.sim.drawing != 0u32 && w.sim.draw > 0.95f32 {
+        ((w.sim.draw - 0.95f32) / 0.05f32).clamp(0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+    let shock_tremor: f32 = OrrerySim.shockwave_tremor(w.orrery, cam_x, cam_y, cam_z)
+    let tremor: f32 = (draw_tremor + shock_tremor).clamp(0.0f32, 1.0f32)
+
+    frame.view_proj = view_proj
+    frame.inv_view_proj = inv_view_proj
+    frame.light_view_proj = light_vp
+    frame.view_mat = view
+    frame.proj_mat = proj
+    frame.cam_x = cam_x; frame.cam_y = cam_y; frame.cam_z = cam_z; frame.time = w.sim.time
+    frame.sun_x = SUN_X; frame.sun_y = SUN_Y; frame.sun_z = SUN_Z; frame.water_y = WATER_Y
+    frame.player_x = w.sim.px; frame.player_y = w.sim.py; frame.player_z = w.sim.pz; frame.speed = hspd
+    frame.sway_x = w.sim.sway_x; frame.sway_y = w.sim.sway_y; frame.bob_x = bob_x; frame.bob_y = bob_y
+    frame.yaw = w.sim.yaw; frame.pitch = w.sim.pitch; frame.fov_rad = w.sim.fov_rad; frame.aspect = w.sim.aspect
+    frame.tick = w.sim.tick; frame.flags = flags; frame.width = w.sim.width; frame.height = w.sim.height
+    frame.draw = w.sim.draw; frame.twang = twang; frame.recoil = w.sim.recoil
+    frame.reload = (w.sim.reload_t / RELOAD_TIME).clamp(0.0f32, 1.0f32)
+    frame.hit_timer = w.sim.hit_timer; frame.hit_kind = w.sim.hit_kind
+    frame.score = w.sim.score; frame.last_hit = w.sim.last_hit
+    frame.arrow_count = arrow_count; frame.event_count = w.sim.event_count
+    frame.aim_blend = w.sim.aim_blend; frame.tremor = tremor
+
+    // v3 tail (offsets 464..527)
+    frame.arrow_kind = w.combat.arrow_kind
+    frame.horde_target = w.director.target_count
+    frame.horde_alive = w.combat.last_alive_count
+    frame.kills = w.combat.total_kills
+    frame.combo = if w.combat.combo_mult == 0u32 { 1u32 } else { w.combat.combo_mult }
+    frame.combo_timer = w.combat.combo_timer
+    frame.orrery_tier = w.orrery.charge_tier
+    frame.magnet_on = w.combat.magnet_on
+    frame.perfect_draw = pd.0
+    frame.solar_charges = w.combat.solar_charges
+    frame.vortex_cd = w.combat.vortex_cd
+    frame.volley_cd = w.combat.volley_cd
+    frame.sim_dt = sim_dt
+    frame.hitstop_t = w.combat.hitstop_rem
+    frame.shock_r = w.orrery.shock_r
+    frame.shock_str = w.orrery.shock_str
+
+    w.sim.digest = fnv_state(w.sim.digest, frame)
+    w.hit_scratch.clear()
+    substeps
+}
+
+// ---- Focused v3 integration tests ----
+
+priv fn v3_mk_in(buttons: u32, dt: f32) -> BowInput {
+    BowInput {
+        dt_raw: dt, look_dx: 0.0f32, look_dy: 0.0f32, reserved0: 0.0f32,
+        buttons: buttons, width: 1920u32, height: 1080u32, reserved1: 0u32,
+    }
+}
+
+test "v3 Orrery core hit triggers 4-phase eruption, VfxBatch, and tier-3 stagger blast" {
+    let w: WorldV3 = WorldV3.init(0xB017u32, 0u32, 1u32)
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    let fr: BowFrame = zero_frame()
+
+    // Live scene graph: 1 root + 3 rings + 4 targets = 8 alive entities, 3 hier children.
+    assert ecs_core.Entities.alive_count(w.entities) == 8u32
+    assert ecs_core.HierarchyTable.total_hier_nodes(w.hier) == 3u32
+
+    WorldV3.trigger_orrery_hit(mut w, 1u32)
+    assert w.orrery.charge_tier == 1u32
+    assert OrrerySim.phase(w.orrery) == ORRERY_PHASE_INHALE
+
+    let saw_det: bool = false
+    let saw_shock: bool = false
+    let saw_rec: bool = false
+    let max_spawn: u32 = 0u32
+    let i: u32 = 0u32
+    while i < 120u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, 0.02f32), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        let ph: u32 = OrrerySim.phase(w.orrery)
+        if ph == ORRERY_PHASE_DETONATION { saw_det = true }
+        if ph == ORRERY_PHASE_SHOCKWAVE { saw_shock = true }
+        if ph == ORRERY_PHASE_RECOVERY { saw_rec = true }
+        let cc: u32 = w.vfx_batch.header.cmd_count
+        if cc > 0u32 {
+            let tot: u32 = w.vfx_batch.cmd_prefix[(cc - 1u32).to_u64()]
+            if tot > max_spawn { max_spawn = tot }
+        }
+        assert w.vfx_batch.header.light_count >= 4u32
+        i += 1u32
+    }
+    assert saw_det && saw_shock && saw_rec
+    assert max_spawn > 1000u32
+    assert fr.orrery_tier == 1u32 && fr.score >= 50u32
+
+    // Escalate to tier 3 and verify stagger blast is emitted into HordeBatch.
+    WorldV3.trigger_orrery_hit(mut w, 1u32)
+    WorldV3.trigger_orrery_hit(mut w, 1u32)
+    assert w.orrery.charge_tier == 3u32
+    let saw_stagger: bool = false
+    let j: u32 = 0u32
+    while j < 20u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, 0.02f32), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        if w.horde_batch.header.blast_count > 0u32 { saw_stagger = true }
+        j += 1u32
+    }
+    assert saw_stagger
+}
+
+test "v3 4 arrow types, Perfect Draw, Volley fan, and Vortex + Solar Collapse combo" {
+    let w: WorldV3 = WorldV3.init(0x42u32, 0u32, 1u32)
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    let fr: BowFrame = zero_frame()
+
+    // 1. Piercing Perfect Draw window (~0.55 s = 66 ticks @ 120 Hz).
+    WorldV3.set_pose(mut w, 0.0f32, 34.0f32, 0.0f32, 0.05f32)
+    let t: u32 = 0u32
+    while t < 66u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_DRAW, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        t += 1u32
+    }
+    assert (fr.flags & FLAG_PERFECT_DRAW) != 0u32 && fr.perfect_draw > 0.5f32
+    let _rel: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert w.horde_batch.header.arrow_count == 1u32
+    let fp: u32 = w.horde_batch.arrows[0u64].flags_pierce
+    assert ecs_core.arrow_fp_kind(fp) == ecs_core.ARROW_KIND_PIERCE
+    assert ecs_core.arrow_fp_pierce(fp) == 14u32 && ecs_core.arrow_fp_perfect(fp) == 1u32
+
+    // Wait out reload (0.20 s) and switch to Volley (key 4).
+    let r: u32 = 0u32
+    while r < 30u32 {
+        let b: u32 = if r == 0u32 { BTN_ARROW4 } else { 0u32 }
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(b, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        r += 1u32
+    }
+    assert fr.arrow_kind == ecs_core.ARROW_KIND_VOLLEY
+    let d: u32 = 0u32
+    while d < 40u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_DRAW, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        d += 1u32
+    }
+    let _vr: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert fr.volley_cd > 0.0f32
+    assert w.horde_batch.header.arrow_count >= 7u32
+
+    // 2. Spawn an active Vortex directly ahead of the player and shoot it with a Solar arrow.
+    WorldV3.set_pose(mut w, 0.0f32, 34.0f32, 0.0f32, 0.0f32)
+    let ey: f32 = w.sim.py + EYE_HEIGHT
+    let vslot: u32 = CombatState.spawn_vortex(mut w.combat, 0.0f32, ey, 22.0f32)
+    assert vslot < ecs_core.HORDE_MAX_VORTICES
+    let w2: u32 = 0u32
+    while w2 < 30u32 {
+        let b: u32 = if w2 == 0u32 { BTN_ARROW2 } else { 0u32 }
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(b, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        w2 += 1u32
+    }
+    assert fr.arrow_kind == ecs_core.ARROW_KIND_SOLAR && fr.solar_charges == 2u32
+    let sd: u32 = 0u32
+    while sd < 40u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_DRAW, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        sd += 1u32
+    }
+    let saw_collapse: bool = false
+    let k: u32 = 0u32
+    while k < 45u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        let bi: u32 = 0u32
+        while bi < w.horde_batch.header.blast_count {
+            let bl: ecs_core.BlastSlot = w.horde_batch.blasts[bi.to_u64()]
+            if (bl.radius - VORTEX_SOLAR_COLLAPSE_R).abs() < 0.01f32 {
+                saw_collapse = true
+            }
+            bi += 1u32
+        }
+        k += 1u32
+    }
+    assert saw_collapse && fr.solar_charges == 1u32
+}
+
+test "v3 HordeDirector tier switching, bulk_seed, readback hitmarkers, and reset" {
+    let w: WorldV3 = WorldV3.init(0x99u32, 5000u32, 1u32)
+    let st: BowStats = zero_stats()
+    let rb0: ecs_core.CombatReadback = zero_combat_readback()
+    let fr: BowFrame = zero_frame()
+
+    // Initial frame seeds 5,000 (512 vanguard + 4,488 bulk_seed) and sets FLAG_FLOW_DIRTY.
+    let _n0: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb0, 1.0f32, 0.0f32, mut fr)
+    assert (fr.flags & FLAG_FLOW_DIRTY) != 0u32
+    assert (fr.flags & FLAG_HORDE_ON) != 0u32
+    assert fr.horde_target == 5000u32
+    assert (w.horde_batch.header.flags & ecs_core.HORDE_BATCH_BULK_SEED) != 0u32
+    assert w.horde_batch.header.bulk_seed_count == 5000u32 - HORDE_VANGUARD_CAP
+
+    // Step tier up (=): 5,000 -> 20,000.
+    let _n1: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_HORDE_UP, FIXED_DT), st, false, rb0, 1.0f32, 0.0f32, mut fr)
+    assert fr.horde_target == 20000u32
+    assert (w.horde_batch.header.flags & ecs_core.HORDE_BATCH_CLEAR_ALL) != 0u32
+    assert w.horde_batch.header.bulk_seed_count == 20000u32 - HORDE_VANGUARD_CAP
+
+    // Ingest F-2 headshot kill readback -> cyan hitmarker (3), kills & score updated.
+    let rb1: ecs_core.CombatReadback = zero_combat_readback()
+    rb1.frame_tick = 1u32
+    rb1.alive_count = 19995u32
+    rb1.kills_total = 5u32
+    rb1.kills_head = 2u32
+    rb1.hit_flags = ecs_core.HIT_FLAG_CRIT | ecs_core.HIT_FLAG_HEAD_KILL | ecs_core.HIT_FLAG_KILL
+    let _n2: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, true, rb1, 1.0f32, 0.0f32, mut fr)
+    assert fr.kills == 5u32 && fr.horde_alive == 19995u32 && fr.score > 0u32
+    assert fr.hit_kind == HIT_KIND_CRIT
+
+    // Clear (0) -> target 0 + CLEAR_ALL; Reset (R) -> restores initial 5,000 and zeroes kills/score.
+    let _n3: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_HORDE_CLEAR, FIXED_DT), st, false, rb0, 1.0f32, 0.0f32, mut fr)
+    assert fr.horde_target == 0u32
+    assert (w.horde_batch.header.flags & ecs_core.HORDE_BATCH_CLEAR_ALL) != 0u32
+
+    let _n4: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_RESET, FIXED_DT), st, false, rb0, 1.0f32, 0.0f32, mut fr)
+    assert fr.kills == 0u32 && fr.score == 0u32 && fr.horde_target == 5000u32
+    assert (w.horde_batch.header.flags & ecs_core.HORDE_BATCH_BULK_SEED) != 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn v3_warm_200(mut w: WorldV3) -> u64 {
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    let fr: BowFrame = zero_frame()
+    let i: u32 = 0u32
+    while i < 200u32 {
+        let btns: u32 = if i < 120u32 { BTN_FWD | BTN_SPRINT } else { BTN_RIGHT }
+        let b2: u32 = if (i % 70u32) < 40u32 { btns | BTN_DRAW } else { btns }
+        let inp: BowInput = BowInput {
+            dt_raw: FIXED_DT, look_dx: 0.4f32, look_dy: 0.0f32, reserved0: 0.0f32,
+            buttons: b2, width: 1920u32, height: 1080u32, reserved1: 0u32,
+        }
+        let _n: u32 = WorldV3.step_buffered(mut w, inp, st, false, rb, 1.0f32, 0.0f32, mut fr)
+        i += 1u32
+    }
+    w.sim.digest
+}
+
+test "v3 WorldV3 200-tick warm-frame zero heap allocations" {
+    let w: WorldV3 = WorldV3.init(0xB017u32, 5000u32, 1u32)
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    let fr: BowFrame = zero_frame()
+    // Warmup outside @budget wrapper.
+    let _w0: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    let d: u64 = v3_warm_200(mut w)
+    assert d != 0u64 && w.sim.tick >= 201u32
+}
+
+test "platforms ABI 48B, non-floating foundations, clearances, and prop exclusion" {
+    assert std.mem.size_of<BowPlatform>() == 48u64 && std.mem.align_of<BowPlatform>() == 4u64
+    assert std.mem.size_of<BowInput>() == 32u64 && std.mem.size_of<BowFrame>() == 528u64
+
+    let s: Sim = Sim.init(0xB017u32)
+    assert s.platform_count >= 28u32 && s.platform_count <= BOW_MAX_PLATFORMS
+
+    let towers: u32 = 0u32
+    let steps: u32 = 0u32
+    let bridges: u32 = 0u32
+    let pads: u32 = 0u32
+    let i: u32 = 0u32
+    while i < s.platform_count {
+        let p: BowPlatform = s.platforms[i.to_u64()]
+        let min_th: f32 = platform_min_terrain_y(p.cx, p.cz, p.hx, p.hz)
+        assert p.base_y <= min_th - 2.0f32
+        assert p.top_y > terrain_height(p.cx, p.cz)
+        // Clear of spawn (0, 34), arch (0, -48), and pond center (-11, -6).
+        let ds: f32 = ((p.cx - SPAWN_X) * (p.cx - SPAWN_X) + (p.cz - SPAWN_Z) * (p.cz - SPAWN_Z)).sqrt()
+        assert ds > 10.0f32
+        let da: f32 = ((p.cx - ARCH_X) * (p.cx - ARCH_X) + (p.cz - ARCH_Z) * (p.cz - ARCH_Z)).sqrt()
+        assert da > 12.0f32
+        assert pond_dist(p.cx, p.cz) > 12.0f32
+
+        if p.kind == PLAT_TOWER {
+            towers += 1u32
+            assert (p.flags & (PLAT_FLAG_BLOCK_CREATURES | PLAT_FLAG_HAS_BRAZIERS)) == (PLAT_FLAG_BLOCK_CREATURES | PLAT_FLAG_HAS_BRAZIERS)
+        } else if p.kind == PLAT_STEP {
+            steps += 1u32
+            assert (p.flags & PLAT_FLAG_BLOCK_CREATURES) != 0u32
+        } else if p.kind == PLAT_BRIDGE {
+            bridges += 1u32
+            assert p.flags == 0u32
+            assert p.top_y - p.deck_thick > terrain_height(p.cx, p.cz) + 3.0f32
+        } else if p.kind == PLAT_JUMPPAD {
+            pads += 1u32
+            assert p.flags == 0u32 && p.launch_vy >= 16.0f32
+        }
+        i += 1u32
+    }
+    assert towers == 7u32 && pads == 7u32 && steps >= 12u32 && bridges >= 2u32
+
+    // No generated tree or boulder overlaps any platform (+ 1.8 m margin).
+    let pi: u32 = 0u32
+    while pi < s.prop_count {
+        let pr: BowProp = s.props[pi.to_u64()]
+        if pr.kind == PROP_PINE || pr.kind == PROP_AUTUMN || pr.kind == PROP_BOULDER {
+            assert !platforms_overlap_any(s.platforms, s.platform_count, pr.x, pr.z, PLAT_PROP_MARGIN - 0.001f32)
+        }
+        pi += 1u32
+    }
+}
+
+test "platform physics: land/walk, side block, step-up, bridge underpass, jump-pad, arrow hit" {
+    let w: WorldV3 = WorldV3.init(0xB017u32, 0u32, 1u32)
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    let fr: BowFrame = zero_frame()
+
+    // Spawn-East Watchtower is index 0: (13, 23), hx=3.4, hz=3.4.
+    let t1: BowPlatform = w.sim.platforms[0u64]
+    assert t1.kind == PLAT_TOWER
+
+    // 1. Drop onto tower deck -> lands cleanly and sets FLAG_ON_PLATFORM.
+    WorldV3.set_pose3(mut w, t1.cx, t1.top_y + 1.0f32, t1.cz, 0.0f32, 0.0f32, 0u32)
+    let i: u32 = 0u32
+    while i < 80u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        i += 1u32
+    }
+    assert (w.sim.py - t1.top_y).abs() < 0.001f32
+    assert (fr.flags & FLAG_GROUNDED) != 0u32 && (fr.flags & FLAG_ON_PLATFORM) != 0u32
+
+    // 2. Blocked from walking through the east side wall of the tower.
+    let start_x: f32 = t1.cx + t1.hx + PLAYER_RADIUS + 0.5f32
+    WorldV3.set_pose(mut w, start_x, t1.cz, -PI * 0.5f32, 0.0f32) // face -X (into tower)
+    let k: u32 = 0u32
+    while k < 60u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_FWD, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        k += 1u32
+    }
+    assert w.sim.px >= t1.cx + t1.hx + PLAYER_RADIUS - 0.001f32
+    assert (fr.flags & FLAG_ON_PLATFORM) == 0u32
+
+    // 3. Auto step-up onto a <= 0.50 m ledge (Spawn-East step 1 at index 1).
+    let step1: BowPlatform = w.sim.platforms[1u64]
+    assert step1.kind == PLAT_STEP
+    let step_start_y: f32 = step1.top_y - 0.30f32
+    WorldV3.set_pose3(mut w, step1.cx, step_start_y, step1.cz + step1.hz + PLAYER_RADIUS - 0.05f32, 0.0f32, 0.0f32, 0u32)
+    let _su: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert (w.sim.py - step1.top_y).abs() < 0.001f32 && (fr.flags & FLAG_ON_PLATFORM) != 0u32
+
+    // 4. Walk underneath a PLAT_BRIDGE without being pushed out.
+    let br: BowPlatform = w.sim.platforms[(w.sim.platform_count - 4u32).to_u64()]
+    assert br.kind == PLAT_BRIDGE
+    WorldV3.set_pose(mut w, br.cx, br.cz, 0.0f32, 0.0f32)
+    let _bu: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert (w.sim.px - br.cx).abs() < 0.001f32 && (w.sim.pz - br.cz).abs() < 0.001f32
+    assert (fr.flags & FLAG_ON_PLATFORM) == 0u32
+
+    // 5. Jump-pad at (8.2, 24.5) launches above Spawn-East top_y and emits VFX burst.
+    let pad: BowPlatform = w.sim.platforms[5u64]
+    assert pad.kind == PLAT_JUMPPAD
+    WorldV3.set_pose(mut w, pad.cx, pad.cz, 0.0f32, 0.0f32)
+    let _jp: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert w.sim.jumppad_fired == 1u32 && w.sim.vy > 15.0f32 && w.vfx_batch.header.cmd_count >= 2u32
+    let peak: f32 = w.sim.py
+    let landed_on_t1: bool = false
+    let j: u32 = 0u32
+    while j < 260u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        if w.sim.py > peak { peak = w.sim.py }
+        if (fr.flags & FLAG_ON_PLATFORM) != 0u32 && (w.sim.py - t1.top_y).abs() < 0.01f32 {
+            landed_on_t1 = true
+            break
+        }
+        j += 1u32
+    }
+    assert peak > t1.top_y + 1.5f32 && landed_on_t1
+
+    // 6. Arrow sticks into platform deck with EVT_STONE; PLAT_JUMPPAD is non-blocking.
+    let h_pad: HitInfo = HitInfo { t: 1.000001f32, nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, kind: EVT_NONE, pts: 0u32 }
+    trace_platforms(w.sim, pad.cx, pad.top_y + 1.0f32, pad.cz, 0.0f32, -2.0f32, 0.0f32, mut h_pad)
+    assert h_pad.kind == EVT_NONE
+
+    WorldV3.set_pose3(mut w, t1.cx, t1.top_y, t1.cz, 0.0f32, -1.2f32, 0u32)
+    let d: u32 = 0u32
+    while d < 30u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_DRAW, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        d += 1u32
+    }
+    let saw_stone: bool = false
+    let a: u32 = 0u32
+    while a < 30u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        if w.sim.event_count > 0u32 && w.sim.events[0u64].kind == EVT_STONE {
+            saw_stone = true
+            break
+        }
+        a += 1u32
+    }
+    assert saw_stone
+}
+
+@budget(max_heap_allocs: 0)
+priv fn v3_rebuild_flow_zero_alloc(mut w: WorldV3, gx: f32, gz: f32) -> u32 {
+    platforms_rebuild_flow(mut w.flow, w.sim.platforms, w.sim.platform_count, gx, gz)
+}
+
+test "FlowField and bake_terrain_sdf block platforms and swarm inward around occupied tower" {
+    let w: WorldV3 = WorldV3.init(0xB017u32, 0u32, 0u32)
+    let sdf: Vec<f32> = WorldV3.bake_terrain_sdf(w)
+    let half: f32 = ecs_core.FF_WORLD_HALF
+    let inv_cs: f32 = 1.0f32 / ecs_core.FF_SDF_CELL_SIZE
+
+    let i: u32 = 0u32
+    while i < w.sim.platform_count {
+        let p: BowPlatform = w.sim.platforms[i.to_u64()]
+        let cc: (u32, u32) = ecs_core.FlowField.world_to_cell(p.cx, p.cz)
+        let cost: u8 = w.flow.cost[((cc.1 << 8u32) | cc.0).to_u64()]
+        let sx: u32 = ((p.cx + half) * inv_cs).floor().clamp(0.0f32, 511.0f32).to_u32()
+        let sz: u32 = ((p.cz + half) * inv_cs).floor().clamp(0.0f32, 511.0f32).to_u32()
+        let base: u64 = ((sz << 9u32) | sx).to_u64() * 4u64
+        if (p.flags & PLAT_FLAG_BLOCK_CREATURES) != 0u32 {
+            assert cost == ecs_core.FF_COST_BLOCKED
+            assert sdf[base + 1u64] < -0.2f32
+        } else if p.kind == PLAT_BRIDGE {
+            assert cost < ecs_core.FF_COST_BLOCKED
+        }
+        i += 1u32
+    }
+
+    // Check exact outward normal just east of Central Ruined Monolith (6.5, -13.0, hx=3.0, ex=3.35).
+    let mx: f32 = 6.5f32 + 4.2f32
+    let mz: f32 = -13.0f32
+    let msx: u32 = ((mx + half) * inv_cs).floor().to_u32()
+    let msz: u32 = ((mz + half) * inv_cs).floor().to_u32()
+    let mb: u64 = ((msz << 9u32) | msx).to_u64() * 4u64
+    assert sdf[mb + 1u64] > 0.2f32 && sdf[mb + 1u64] < 1.5f32
+    assert sdf[mb + 2u64] > 0.95f32 && sdf[mb + 3u64].abs() < 0.05f32
+
+    // Player stands on top of Central Ruined Monolith (6.5, -13.0): zero-alloc rebuild yields
+    // walkable goal and inward flow from all 4 cardinal sides!
+    let vis: u32 = v3_rebuild_flow_zero_alloc(mut w, 6.5f32, -13.0f32)
+    assert vis > 10000u32
+    assert w.flow.cost[((w.flow.goal_z << 8u32) | w.flow.goal_x).to_u64()] < ecs_core.FF_COST_BLOCKED
+    let d_e: (f32, f32) = ecs_core.FlowField.sample_dir(w.flow, 6.5f32 + 6.0f32, -13.0f32)
+    let d_w: (f32, f32) = ecs_core.FlowField.sample_dir(w.flow, 6.5f32 - 5.5f32, -13.0f32)
+    let d_s: (f32, f32) = ecs_core.FlowField.sample_dir(w.flow, 6.5f32, -13.0f32 + 6.0f32)
+    let d_n: (f32, f32) = ecs_core.FlowField.sample_dir(w.flow, 6.5f32, -13.0f32 - 6.0f32)
+    assert d_e.0 < -0.5f32
+    assert d_w.0 > 0.5f32
+    assert d_s.1 < -0.5f32
+    assert d_n.1 > 0.5f32
+
+    // Flying in God Mode over the impassable pond center (-11, -6) still seeds a walkable cell.
+    let vis_p: u32 = v3_rebuild_flow_zero_alloc(mut w, POND_X, POND_Z)
+    assert vis_p > 10000u32
+    assert w.flow.cost[((w.flow.goal_z << 8u32) | w.flow.goal_x).to_u64()] < ecs_core.FF_COST_BLOCKED
+}
+
+test "God Mode toggle, 3D fly > 100m, Shift boost, set_pose3, shoot while flying, fall, reset" {
+    let w: WorldV3 = WorldV3.init(0xB017u32, 0u32, 1u32)
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    let fr: BowFrame = zero_frame()
+
+    // Toggle God Mode on (edge-triggered on BTN_GOD_MODE).
+    let _g0: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_GOD_MODE, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert (fr.flags & FLAG_GOD_MODE) != 0u32 && (fr.flags & FLAG_GROUNDED) == 0u32
+    // Holding G does not toggle it back off.
+    let _g1: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_GOD_MODE, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert (fr.flags & FLAG_GOD_MODE) != 0u32
+
+    // Fly straight up with Shift boost (90 m/s) for 1.5 s (180 ticks) -> y > 100 m, no head-bob.
+    let i: u32 = 0u32
+    while i < 180u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_FLY_UP | BTN_SPRINT, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        i += 1u32
+    }
+    assert w.sim.py > 100.0f32 && w.sim.py <= GOD_MAX_Y
+    assert fr.speed > 80.0f32 && fr.speed <= GOD_BOOST_SPEED + 0.1f32
+    assert fr.bob_x == 0.0f32 && fr.bob_y == 0.0f32
+
+    // Fly down with C (BTN_FLY_DOWN) without Shift -> approaches ~26 m/s.
+    let y_hi: f32 = w.sim.py
+    let dn: u32 = 0u32
+    while dn < 120u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_FLY_DOWN, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        dn += 1u32
+    }
+    assert w.sim.py < y_hi - 10.0f32
+
+    // Draw & shoot a Solar arrow while flying in God Mode.
+    let _sel: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_ARROW2, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    let dr: u32 = 0u32
+    while dr < 36u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_DRAW | BTN_FWD, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        dr += 1u32
+    }
+    let _sh: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert fr.arrow_count == 1u32 && fr.solar_charges == 1u32 && (fr.flags & FLAG_GOD_MODE) != 0u32
+
+    // set_pose3 places camera eye at y when god_mode != 0.
+    WorldV3.set_pose3(mut w, 0.0f32, 50.0f32, 0.0f32, 0.0f32, -0.3f32, 1u32)
+    let _p3: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert (fr.cam_y - 50.0f32).abs() < 0.001f32 && (fr.flags & FLAG_GOD_MODE) != 0u32
+
+    // Toggle God Mode off -> keeps position, zeroes vy, falls smoothly under gravity.
+    let y_drop: f32 = w.sim.py
+    let _off: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_GOD_MODE, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert (fr.flags & FLAG_GOD_MODE) == 0u32 && w.sim.vy < 0.0f32 && w.sim.vy > -0.5f32
+    let f: u32 = 0u32
+    while f < 60u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        f += 1u32
+    }
+    assert w.sim.py < y_drop - 1.5f32 && w.sim.vy < -7.0f32
+
+    // R resets to spawn overlook and turns God Mode off.
+    let _on2: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_GOD_MODE, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert (fr.flags & FLAG_GOD_MODE) != 0u32
+    let _rst: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_RESET, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert (fr.flags & FLAG_GOD_MODE) == 0u32
+    assert (w.sim.px - SPAWN_X).abs() < 0.001f32 && (w.sim.pz - SPAWN_Z).abs() < 0.001f32
+}

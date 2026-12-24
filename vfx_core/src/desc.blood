@@ -1,0 +1,351 @@
+/// Declarative, zero-alloc builders, validators, and hashing for VfxEffectDesc catalogs
+/// and per-frame force, proxy-light, distorter, and Orrery records.
+namespace vfx_core;
+
+/// Returns a sensible enabled baseline VfxEffectDesc for (pool_id, render_mode).
+pub fn VfxEffectDesc.defaults(pool_id: u32, render_mode: u32) -> VfxEffectDesc {
+    VfxEffectDesc {
+        pool_id: pool_id,
+        shape_kind: VFX_SHAPE_POINT,
+        render_mode: render_mode,
+        flags: 0u32,
+        life_min: 0.5f32,
+        life_max: 1.0f32,
+        speed_min: 1.0f32,
+        speed_max: 3.0f32,
+        spread_rad: 0.5f32,
+        inherit_vel: 0.0f32,
+        shape_r0: 0.0f32,
+        shape_r1: 0.0f32,
+        gravity_scale: 0.0f32,
+        drag: 0.0f32,
+        buoyancy: 0.0f32,
+        restitution: 0.3f32,
+        curl_amp: 0.0f32,
+        curl_freq: 0.1f32,
+        wind_w: 0.0f32,
+        force_w: 1.0f32,
+        size_birth: 0.05f32,
+        size_mid: 0.08f32,
+        size_death: 0.0f32,
+        size_mid_t: 0.35f32,
+        col0: 0xFFFFFFFFu32,
+        col1: 0xFFFFFFFFu32,
+        col2: 0xFFFFFFFFu32,
+        col3: 0x00FFFFFFu32,
+        emit_birth: 1.0f32,
+        emit_death: 0.0f32,
+        stretch: 0.0f32,
+        atlas_child: vfx_pack_atlas_child(0u32, VFX_RAMP_PLANCK, VFX_BLEND_ADDITIVE, VFX_FX_NONE, 0u32),
+    }
+}
+
+pub fn VfxEffectDesc.with_flags(d: VfxEffectDesc, flags: u32) -> VfxEffectDesc {
+    let out: VfxEffectDesc = d
+    out.flags = flags
+    out
+}
+
+pub fn VfxEffectDesc.with_shape(
+    d: VfxEffectDesc, shape_kind: u32, r0: f32, r1: f32, spread_rad: f32, inherit_vel: f32,
+) -> VfxEffectDesc {
+    let out: VfxEffectDesc = d
+    out.shape_kind = shape_kind
+    out.shape_r0 = r0
+    out.shape_r1 = r1
+    out.spread_rad = spread_rad
+    out.inherit_vel = inherit_vel
+    out
+}
+
+pub fn VfxEffectDesc.with_life(d: VfxEffectDesc, life_min: f32, life_max: f32) -> VfxEffectDesc {
+    let out: VfxEffectDesc = d
+    out.life_min = life_min
+    out.life_max = life_max
+    out
+}
+
+pub fn VfxEffectDesc.with_speed(d: VfxEffectDesc, speed_min: f32, speed_max: f32) -> VfxEffectDesc {
+    let out: VfxEffectDesc = d
+    out.speed_min = speed_min
+    out.speed_max = speed_max
+    out
+}
+
+pub fn VfxEffectDesc.with_physics(
+    d: VfxEffectDesc, gravity_scale: f32, drag: f32, buoyancy: f32, restitution: f32,
+) -> VfxEffectDesc {
+    let out: VfxEffectDesc = d
+    out.gravity_scale = gravity_scale
+    out.drag = drag
+    out.buoyancy = buoyancy
+    out.restitution = restitution
+    out
+}
+
+pub fn VfxEffectDesc.with_fields(
+    d: VfxEffectDesc, curl_amp: f32, curl_freq: f32, wind_w: f32, force_w: f32,
+) -> VfxEffectDesc {
+    let out: VfxEffectDesc = d
+    out.curl_amp = curl_amp
+    out.curl_freq = curl_freq
+    out.wind_w = wind_w
+    out.force_w = force_w
+    out
+}
+
+pub fn VfxEffectDesc.with_size(
+    d: VfxEffectDesc, birth: f32, mid: f32, death: f32, mid_t: f32,
+) -> VfxEffectDesc {
+    let out: VfxEffectDesc = d
+    out.size_birth = birth
+    out.size_mid = mid
+    out.size_death = death
+    out.size_mid_t = mid_t
+    out
+}
+
+pub fn VfxEffectDesc.with_colors(
+    d: VfxEffectDesc, col0: u32, col1: u32, col2: u32, col3: u32,
+) -> VfxEffectDesc {
+    let out: VfxEffectDesc = d
+    out.col0 = col0
+    out.col1 = col1
+    out.col2 = col2
+    out.col3 = col3
+    out
+}
+
+pub fn VfxEffectDesc.with_emission(
+    d: VfxEffectDesc, emit_birth: f32, emit_death: f32, stretch: f32,
+) -> VfxEffectDesc {
+    let out: VfxEffectDesc = d
+    out.emit_birth = emit_birth
+    out.emit_death = emit_death
+    out.stretch = stretch
+    out
+}
+
+pub fn VfxEffectDesc.with_atlas_child(
+    d: VfxEffectDesc, arch: u32, ramp: u32, blend: u32, child_fx: u32, child_cnt: u32,
+) -> VfxEffectDesc {
+    let out: VfxEffectDesc = d
+    out.atlas_child = vfx_pack_atlas_child(arch, ramp, blend, child_fx, child_cnt)
+    out
+}
+
+/// Validates enum bounds, range ordering, and float finiteness of a single descriptor.
+pub fn VfxEffectDesc.is_valid(d: VfxEffectDesc) -> bool {
+    if d.pool_id >= VFX_POOL_COUNT { return false }
+    if d.shape_kind > VFX_SHAPE_TORUS { return false }
+    if d.render_mode > VFX_RENDER_BOLT { return false }
+    let blend: u32 = vfx_ac_blend(d.atlas_child)
+    let ramp: u32 = vfx_ac_ramp(d.atlas_child)
+    let child_fx: u32 = vfx_ac_child_fx(d.atlas_child)
+    if blend > VFX_BLEND_OPAQUE { return false }
+    if ramp >= VFX_RAMP_H { return false }
+    if child_fx != VFX_FX_NONE && child_fx >= VFX_MAX_EFFECTS { return false }
+
+    let fin: bool =
+        vfx_is_finite(d.life_min) && vfx_is_finite(d.life_max)
+        && vfx_is_finite(d.speed_min) && vfx_is_finite(d.speed_max)
+        && vfx_is_finite(d.spread_rad) && vfx_is_finite(d.inherit_vel)
+        && vfx_is_finite(d.shape_r0) && vfx_is_finite(d.shape_r1)
+        && vfx_is_finite(d.gravity_scale) && vfx_is_finite(d.drag)
+        && vfx_is_finite(d.buoyancy) && vfx_is_finite(d.restitution)
+        && vfx_is_finite(d.curl_amp) && vfx_is_finite(d.curl_freq)
+        && vfx_is_finite(d.wind_w) && vfx_is_finite(d.force_w)
+        && vfx_is_finite(d.size_birth) && vfx_is_finite(d.size_mid)
+        && vfx_is_finite(d.size_death) && vfx_is_finite(d.size_mid_t)
+        && vfx_is_finite(d.emit_birth) && vfx_is_finite(d.emit_death)
+        && vfx_is_finite(d.stretch)
+    if !fin { return false }
+
+    if d.life_min < 0.0f32 || d.life_min > d.life_max { return false }
+    if d.speed_min > d.speed_max { return false }
+    if d.size_birth < 0.0f32 || d.size_mid < 0.0f32 || d.size_death < 0.0f32 { return false }
+    if d.size_mid_t < 0.0f32 || d.size_mid_t > 1.0f32 { return false }
+    if d.drag < 0.0f32 || d.restitution < 0.0f32 || d.restitution > 1.0f32 { return false }
+    true
+}
+
+/// Folds all 32 u32 words (128 B) of a VfxEffectDesc into an FNV-1a 32-bit hash.
+@overflow(wrap)
+pub fn vfx_desc_hash(h_in: u32, d: VfxEffectDesc) -> u32 {
+    let h: u32 = h_in
+    h = vfx_fnv1a_u32(h, d.pool_id)
+    h = vfx_fnv1a_u32(h, d.shape_kind)
+    h = vfx_fnv1a_u32(h, d.render_mode)
+    h = vfx_fnv1a_u32(h, d.flags)
+    h = vfx_fnv1a_u32(h, d.life_min.to_bits())
+    h = vfx_fnv1a_u32(h, d.life_max.to_bits())
+    h = vfx_fnv1a_u32(h, d.speed_min.to_bits())
+    h = vfx_fnv1a_u32(h, d.speed_max.to_bits())
+    h = vfx_fnv1a_u32(h, d.spread_rad.to_bits())
+    h = vfx_fnv1a_u32(h, d.inherit_vel.to_bits())
+    h = vfx_fnv1a_u32(h, d.shape_r0.to_bits())
+    h = vfx_fnv1a_u32(h, d.shape_r1.to_bits())
+    h = vfx_fnv1a_u32(h, d.gravity_scale.to_bits())
+    h = vfx_fnv1a_u32(h, d.drag.to_bits())
+    h = vfx_fnv1a_u32(h, d.buoyancy.to_bits())
+    h = vfx_fnv1a_u32(h, d.restitution.to_bits())
+    h = vfx_fnv1a_u32(h, d.curl_amp.to_bits())
+    h = vfx_fnv1a_u32(h, d.curl_freq.to_bits())
+    h = vfx_fnv1a_u32(h, d.wind_w.to_bits())
+    h = vfx_fnv1a_u32(h, d.force_w.to_bits())
+    h = vfx_fnv1a_u32(h, d.size_birth.to_bits())
+    h = vfx_fnv1a_u32(h, d.size_mid.to_bits())
+    h = vfx_fnv1a_u32(h, d.size_death.to_bits())
+    h = vfx_fnv1a_u32(h, d.size_mid_t.to_bits())
+    h = vfx_fnv1a_u32(h, d.col0)
+    h = vfx_fnv1a_u32(h, d.col1)
+    h = vfx_fnv1a_u32(h, d.col2)
+    h = vfx_fnv1a_u32(h, d.col3)
+    h = vfx_fnv1a_u32(h, d.emit_birth.to_bits())
+    h = vfx_fnv1a_u32(h, d.emit_death.to_bits())
+    h = vfx_fnv1a_u32(h, d.stretch.to_bits())
+    vfx_fnv1a_u32(h, d.atlas_child)
+}
+
+/// Returns a 128-entry catalog initialized with disabled (VFX_EF_NO_SPAWN) descriptors.
+pub fn vfx_catalog_empty() -> [VfxEffectDesc; 128] {
+    [VfxEffectDesc.zero(); 128]
+}
+
+/// Computes the 32-bit FNV-1a hash of a 128-entry effect catalog (init-time).
+@overflow(wrap)
+pub fn vfx_catalog_hash(cat: [VfxEffectDesc; 128]) -> u32 {
+    let h: u32 = VFX_FNV32_OFFSET
+    let i: u64 = 0u64
+    while i < 128u64 {
+        h = vfx_desc_hash(h, cat[i])
+        i += 1u64
+    }
+    h
+}
+
+/// Validates the first `count` entries (clamped to 128) of an effect catalog.
+pub fn vfx_catalog_is_valid(cat: [VfxEffectDesc; 128], count: u32) -> bool {
+    let n: u32 = if count > VFX_MAX_EFFECTS { VFX_MAX_EFFECTS } else { count }
+    let i: u32 = 0u32
+    while i < n {
+        if !VfxEffectDesc.is_valid(cat[i.to_u64()]) { return false }
+        i += 1u32
+    }
+    true
+}
+
+// ============================================================================
+// Convenience Constructors for Per-Frame Records
+// ============================================================================
+
+/// Idle Helion Orrery state at the locked center (0.0, 28.5, -48.0) m.
+pub fn VfxOrreryState.idle() -> VfxOrreryState {
+    VfxOrreryState {
+        cx: VFX_ORRERY_CX, cy: VFX_ORRERY_CY, cz: VFX_ORRERY_CZ, core_scale: 1.0f32,
+        theta0: 0.0f32, theta1: 0.0f32, theta2: 0.0f32, recoil_m: 0.0f32,
+        hit_age: 999.0f32, shock_r: 0.0f32, shock_str: 0.0f32, flash_env: 0.0f32,
+        light_i: 1.0f32, lens_mult: 1.0f32, spin_mult: 1.0f32,
+        tier_seed: 0u32,
+    }
+}
+
+priv fn safe_inv_radius(radius: f32) -> f32 {
+    if vfx_is_finite(radius) && radius > 0.0001f32 { 1.0f32 / radius } else { 0.0f32 }
+}
+
+pub fn VfxForceField.vorticle(
+    px: f32, py: f32, pz: f32, radius: f32,
+    ax: f32, ay: f32, az: f32,
+    radial_mps: f32, swirl_mps: f32, axial_mps: f32,
+    pool_mask: u32,
+) -> VfxForceField {
+    VfxForceField {
+        px: px, py: py, pz: pz, inv_r: safe_inv_radius(radius),
+        ax: ax, ay: ay, az: az, radial_mps: radial_mps,
+        swirl_mps: swirl_mps, axial_mps: axial_mps,
+        kind_mask: vfx_pack_force_kind_mask(VFX_FORCE_VORTICLE, pool_mask),
+        param_u32: 0u32,
+    }
+}
+
+pub fn VfxForceField.attract(
+    px: f32, py: f32, pz: f32, radius: f32, radial_mps: f32, pool_mask: u32,
+) -> VfxForceField {
+    VfxForceField {
+        px: px, py: py, pz: pz, inv_r: safe_inv_radius(radius),
+        ax: 0.0f32, ay: 1.0f32, az: 0.0f32, radial_mps: radial_mps,
+        swirl_mps: 0.0f32, axial_mps: 0.0f32,
+        kind_mask: vfx_pack_force_kind_mask(VFX_FORCE_ATTRACT, pool_mask),
+        param_u32: 0u32,
+    }
+}
+
+pub fn VfxForceField.shockwave_shell(
+    px: f32, py: f32, pz: f32, radius: f32,
+    radial_mps: f32, half_thick: f32, falloff_pow: f32, pool_mask: u32,
+) -> VfxForceField {
+    VfxForceField {
+        px: px, py: py, pz: pz, inv_r: safe_inv_radius(radius),
+        ax: 0.0f32, ay: 1.0f32, az: 0.0f32, radial_mps: radial_mps,
+        swirl_mps: 0.0f32, axial_mps: 0.0f32,
+        kind_mask: vfx_pack_force_kind_mask(VFX_FORCE_SHOCKWAVE_SHELL, pool_mask),
+        param_u32: vfx_pack_half2_f32(half_thick, falloff_pow),
+    }
+}
+
+pub fn VfxForceField.updraft(
+    px: f32, py: f32, pz: f32, radius: f32,
+    ax: f32, ay: f32, az: f32, axial_mps: f32, swirl_mps: f32, pool_mask: u32,
+) -> VfxForceField {
+    VfxForceField {
+        px: px, py: py, pz: pz, inv_r: safe_inv_radius(radius),
+        ax: ax, ay: ay, az: az, radial_mps: 0.0f32,
+        swirl_mps: swirl_mps, axial_mps: axial_mps,
+        kind_mask: vfx_pack_force_kind_mask(VFX_FORCE_UPDRAFT, pool_mask),
+        param_u32: 0u32,
+    }
+}
+
+pub fn VfxProxyLight.make(
+    px: f32, py: f32, pz: f32, radius: f32,
+    r: f32, g: f32, b: f32, src_radius: f32,
+) -> VfxProxyLight {
+    VfxProxyLight {
+        px: px, py: py, pz: pz, inv_r: safe_inv_radius(radius),
+        r: r, g: g, b: b, src_radius: src_radius,
+    }
+}
+
+pub fn VfxDistorter.shockwave(
+    px: f32, py: f32, pz: f32, radius: f32,
+    amp: f32, shell_width: f32, ca: f32, age: f32, soft_m: f32, seed: u32,
+) -> VfxDistorter {
+    VfxDistorter {
+        px: px, py: py, pz: pz, radius: radius,
+        amp: amp, param_a: shell_width, ca: ca, param_b: 0.0f32,
+        age: age, soft_m: soft_m, kind: VFX_DIST_SHOCKWAVE, seed: seed,
+    }
+}
+
+pub fn VfxDistorter.anomaly_lens(
+    px: f32, py: f32, pz: f32, radius: f32,
+    amp: f32, einstein_r: f32, ca: f32, spin: f32, age: f32, soft_m: f32, seed: u32,
+) -> VfxDistorter {
+    VfxDistorter {
+        px: px, py: py, pz: pz, radius: radius,
+        amp: amp, param_a: einstein_r, ca: ca, param_b: spin,
+        age: age, soft_m: soft_m, kind: VFX_DIST_ANOMALY_LENS, seed: seed,
+    }
+}
+
+pub fn VfxDistorter.heat_haze(
+    px: f32, py: f32, pz: f32, radius: f32,
+    amp: f32, freq: f32, ca: f32, speed: f32, age: f32, soft_m: f32, seed: u32,
+) -> VfxDistorter {
+    VfxDistorter {
+        px: px, py: py, pz: pz, radius: radius,
+        amp: amp, param_a: freq, ca: ca, param_b: speed,
+        age: age, soft_m: soft_m, kind: VFX_DIST_HEAT_HAZE, seed: seed,
+    }
+}

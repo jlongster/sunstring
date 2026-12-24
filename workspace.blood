@@ -1,0 +1,1 @@
+Workspace { members: ["vfx_core", "ecs_core", "bow_core", "bow_mac"] }

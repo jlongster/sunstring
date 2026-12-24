@@ -1,0 +1,367 @@
+/// Focused unit tests for vfx_core: ABI layout lock, bit-pack round-trips,
+/// descriptor validation/hashing, queue priority/budget/prefix-sum/light-slots,
+/// and a 1,000-tick zero-heap-allocation warm-frame budget test.
+namespace vfx_core;
+
+test "ABI struct sizes, alignments, batch offsets, and partition constants" {
+    assert std.mem.size_of<BowDeathEvent>() == 32u64 && std.mem.align_of<BowDeathEvent>() == 4u64
+    assert std.mem.size_of<VfxHeader>() == 64u64 && std.mem.align_of<VfxHeader>() == 4u64
+    assert std.mem.size_of<VfxOrreryState>() == 64u64 && std.mem.align_of<VfxOrreryState>() == 4u64
+    assert std.mem.size_of<VfxEmitterCmd>() == 64u64 && std.mem.align_of<VfxEmitterCmd>() == 4u64
+    assert std.mem.size_of<VfxForceField>() == 48u64 && std.mem.align_of<VfxForceField>() == 4u64
+    assert std.mem.size_of<VfxProxyLight>() == 32u64 && std.mem.align_of<VfxProxyLight>() == 4u64
+    assert std.mem.size_of<VfxDistorter>() == 48u64 && std.mem.align_of<VfxDistorter>() == 4u64
+    assert std.mem.size_of<VfxEffectDesc>() == 128u64 && std.mem.align_of<VfxEffectDesc>() == 4u64
+    assert std.mem.size_of<VfxStats>() == 64u64 && std.mem.align_of<VfxStats>() == 4u64
+    assert std.mem.size_of<VfxBatch>() == 43136u64 && std.mem.align_of<VfxBatch>() == 4u64
+    assert std.mem.size_of<VfxFrameGpu>() == 512u64 && std.mem.align_of<VfxFrameGpu>() == 4u64
+    assert std.mem.size_of<VfxState>() == 272u64 && std.mem.align_of<VfxState>() == 4u64
+
+    // Exact contiguous VfxBatch sub-region offsets (guaranteed by @repr(C, nopad)).
+    let o_hdr: u64 = 0u64
+    let o_orr: u64 = o_hdr + std.mem.size_of<VfxHeader>()
+    let o_cmd: u64 = o_orr + std.mem.size_of<VfxOrreryState>()
+    let o_pfx: u64 = o_cmd + std.mem.size_of<VfxEmitterCmd>() * 512u64
+    let o_frc: u64 = o_pfx + 4u64 * 512u64
+    let o_lgt: u64 = o_frc + std.mem.size_of<VfxForceField>() * 64u64
+    let o_dst: u64 = o_lgt + std.mem.size_of<VfxProxyLight>() * 64u64
+    let o_end: u64 = o_dst + std.mem.size_of<VfxDistorter>() * 64u64
+    assert o_hdr == VFX_BATCH_OFF_HEADER.to_u64()
+    assert o_orr == VFX_BATCH_OFF_ORRERY.to_u64()
+    assert o_cmd == VFX_BATCH_OFF_CMDS.to_u64()
+    assert o_pfx == VFX_BATCH_OFF_CMD_PREFIX.to_u64()
+    assert o_frc == VFX_BATCH_OFF_FORCES.to_u64()
+    assert o_lgt == VFX_BATCH_OFF_LIGHTS.to_u64()
+    assert o_dst == VFX_BATCH_OFF_DISTORTERS.to_u64()
+    assert o_end == VFX_BATCH_BYTES.to_u64()
+
+    assert VFX_ABI_VERSION == 3u32 && VFX_ABI_HASH == 0xD794479Au32
+    assert VFX_BATCH_STRIDE >= VFX_BATCH_BYTES && (VFX_BATCH_STRIDE % 256u32) == 0u32
+    assert VFX_A4_ORRERY_CAP + VFX_A4_LEAF_CAP + VFX_A4_DEBRIS_CAP == VFX_A4_CAP
+    assert VFX_A5_STRIPS_64_COUNT + VFX_A5_STRIPS_32_COUNT + VFX_A5_STRIPS_16_COUNT == VFX_A5_STRIPS
+    assert VFX_A5_STRIPS_64_COUNT * 64u32 + VFX_A5_STRIPS_32_COUNT * 32u32 + VFX_A5_STRIPS_16_COUNT * 16u32 == VFX_A5_NODES
+    assert VFX_CLUSTER_X * VFX_CLUSTER_Y * VFX_CLUSTER_Z == VFX_CLUSTER_COUNT
+    assert VFX_EVT_QUOTA_SPARK_BOUNCE + VFX_EVT_QUOTA_EMBER_SHATTER + VFX_EVT_QUOTA_FIREWORK + VFX_EVT_QUOTA_SPLASH_WATER == VFX_MAX_GPU_EVENTS
+}
+
+test "bit-pack and unpack round-trips" {
+    let cm: u32 = vfx_pack_cmd_meta(127u32, 9u32, 0x0Bu32, VFX_PRIO_HERO, 19u32, 127u32)
+    assert vfx_cmd_effect_id(cm) == 127u32
+    assert vfx_cmd_mat(cm) == 9u32
+    assert vfx_cmd_flags(cm) == 0x0Bu32
+    assert vfx_cmd_prio(cm) == VFX_PRIO_HERO
+    assert vfx_cmd_t0_u7(cm) == 19u32
+    assert vfx_cmd_t1_u7(cm) == 127u32
+    assert (vfx_cmd_t1(cm) - 1.0f32).abs() < 0.0001f32
+    assert vfx_quantize_u7(-1.0f32) == 0u32 && vfx_quantize_u7(2.0f32) == 127u32
+
+    let ts: u32 = vfx_pack_orrery_tier_seed(3u32, 2u32, 0xABCDEFu32)
+    assert vfx_orrery_tier(ts) == 3u32 && vfx_orrery_ring_hit(ts) == 2u32 && vfx_orrery_seed(ts) == 0xABCDEFu32
+
+    let km: u32 = vfx_pack_force_kind_mask(VFX_FORCE_SHOCKWAVE_SHELL, VFX_POOL_MASK_ALL)
+    assert vfx_force_kind(km) == VFX_FORCE_SHOCKWAVE_SHELL && vfx_force_pool_mask(km) == VFX_POOL_MASK_ALL
+
+    let ac: u32 = vfx_pack_atlas_child(11u32, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_MIXED, VFX_FX_SPARK_BOUNCE, 200u32)
+    assert vfx_ac_arch(ac) == 11u32
+    assert vfx_ac_ramp(ac) == VFX_RAMP_VIOLET_CYAN
+    assert vfx_ac_blend(ac) == VFX_BLEND_MIXED
+    assert vfx_ac_child_fx(ac) == VFX_FX_SPARK_BOUNCE
+    assert vfx_ac_child_cnt(ac) == 200u32
+
+    let em: u32 = vfx_pack_evt_meta(VFX_EVT_SPLASH_WATER, 1u32, VFX_MAT_WATER, 4095u32, 255u32)
+    assert vfx_evt_kind(em) == VFX_EVT_SPLASH_WATER
+    assert vfx_evt_depth(em) == 1u32
+    assert vfx_evt_mat(em) == VFX_MAT_WATER
+    assert vfx_evt_count(em) == 4095u32
+    assert (vfx_evt_t_hit(em) - 1.0f32).abs() < 0.0001f32
+
+    let dm: u32 = vfx_pack_death_meta(4u32, 7u32, 15u32, 0xBEEFu32)
+    assert vfx_death_arch(dm) == 4u32 && vfx_death_cause(dm) == 7u32
+    assert vfx_death_gen(dm) == 15u32 && vfx_death_weight_q(dm) == 0xBEEFu32
+
+    let mp: u32 = vfx_pack_vert_mat_part(VFX_VERT_MAT_GOLD, 5u32, 0u32, 255u32)
+    assert vfx_vert_mat(mp) == VFX_VERT_MAT_GOLD && vfx_vert_part(mp) == 5u32
+    assert vfx_vert_u(mp) == 0.0f32 && (vfx_vert_v(mp) - 1.0f32).abs() < 0.0001f32
+
+    assert vfx_pack_rgba8_u8(0x12u32, 0x34u32, 0x56u32, 0x78u32) == 0x78563412u32
+    assert vfx_a4_bucket(3u32, 1u32) == 7u32
+
+    // IEEE-754 binary16 exact spot checks.
+    assert vfx_f32_to_f16_bits(0.0f32) == 0x0000u32
+    assert vfx_f32_to_f16_bits(-0.0f32) == 0x8000u32
+    assert vfx_f32_to_f16_bits(1.0f32) == 0x3C00u32
+    assert vfx_f32_to_f16_bits(-2.0f32) == 0xC000u32
+    assert vfx_f32_to_f16_bits(0.5f32) == 0x3800u32
+    assert vfx_f32_to_f16_bits(100000.0f32) == 0x7C00u32
+    assert vfx_f32_to_f16_bits(-100000.0f32) == 0xFC00u32
+    assert vfx_pack_half2_f32(1.0f32, -2.0f32) == 0xC0003C00u32
+}
+
+priv fn check_oct(nx: f32, ny: f32, nz: f32) -> bool {
+    let len: f32 = (nx * nx + ny * ny + nz * nz).sqrt()
+    let ux: f32 = nx / len
+    let uy: f32 = ny / len
+    let uz: f32 = nz / len
+    let p: u32 = oct_encode_snorm16(ux, uy, uz)
+    let d: (f32, f32, f32) = oct_decode_snorm16(p)
+    let dot: f32 = ux * d.0 + uy * d.1 + uz * d.2
+    dot > 0.9999f32
+}
+
+test "oct_encode_snorm16 round-trips axes and negative-Z hemisphere" {
+    assert check_oct(1.0f32, 0.0f32, 0.0f32)
+    assert check_oct(-1.0f32, 0.0f32, 0.0f32)
+    assert check_oct(0.0f32, 1.0f32, 0.0f32)
+    assert check_oct(0.0f32, -1.0f32, 0.0f32)
+    assert check_oct(0.0f32, 0.0f32, 1.0f32)
+    assert check_oct(0.0f32, 0.0f32, -1.0f32)
+    assert check_oct(0.3f32, -0.7f32, 0.6f32)
+    assert check_oct(-0.5f32, 0.4f32, -0.75f32)
+    assert check_oct(-0.2f32, -0.9f32, -0.35f32)
+    assert oct_encode_snorm16(0.0f32, 0.0f32, 1.0f32) == 0u32
+    assert oct_encode_snorm16(1.0f32, 0.0f32, 0.0f32) == 0x00007FFFu32
+    assert oct_encode_snorm16(-1.0f32, 0.0f32, 0.0f32) == 0x00008001u32
+}
+
+test "VfxEffectDesc builder, validation, and catalog hash" {
+    let cat: [VfxEffectDesc; 128] = vfx_catalog_empty()
+    assert vfx_catalog_is_valid(cat, VFX_MAX_EFFECTS)
+    let h0: u32 = vfx_catalog_hash(cat)
+
+    let d: VfxEffectDesc = VfxEffectDesc.defaults(VFX_POOL_A2, VFX_RENDER_SPARK)
+    d = VfxEffectDesc.with_life(d, 0.1f32, 0.4f32)
+    d = VfxEffectDesc.with_speed(d, 8.0f32, 24.0f32)
+    d = VfxEffectDesc.with_flags(d, VFX_EF_TERRAIN | VFX_EF_CHILD_HIT)
+    d = VfxEffectDesc.with_atlas_child(d, 0u32, VFX_RAMP_GOLD_EMBER, VFX_BLEND_ADDITIVE, VFX_FX_SPARK_BOUNCE, 4u32)
+    assert VfxEffectDesc.is_valid(d)
+    cat[VFX_FX_IMPACT_STONE.to_u64()] = d
+    let h1: u32 = vfx_catalog_hash(cat)
+    assert h0 != h1
+
+    let bad_life: VfxEffectDesc = VfxEffectDesc.with_life(d, 1.0f32, 0.2f32)
+    assert !VfxEffectDesc.is_valid(bad_life)
+    let bad_child: VfxEffectDesc = VfxEffectDesc.with_atlas_child(d, 0u32, 0u32, 0u32, 200u32, 1u32)
+    assert !VfxEffectDesc.is_valid(bad_child)
+}
+
+test "priority tail reservation [448..512) for HERO commands" {
+    let b: VfxBatch = VfxBatch.zero()
+    let st: VfxState = VfxState.init(0x1234u32, 0u32)
+    VfxBatch.begin(mut b, 1u32, 1.0f32 / 120.0f32, 0.0f32, 0u32, 1.0f32)
+
+    // Fill [0..448) with AMBIENT and HORDE commands.
+    let i: u32 = 0u32
+    while i < VFX_HERO_CMD_BASE {
+        let prio: u32 = if (i & 1u32) == 0u32 { VFX_PRIO_AMBIENT } else { VFX_PRIO_HORDE }
+        let ok: bool = VfxBatch.push_burst(
+            mut b, mut st, VFX_FX_AMBIENT_POLLEN, 2u32, prio, VFX_MAT_NONE, 0u32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.5f32,
+        )
+        assert ok
+        i += 1u32
+    }
+    assert b.header.cmd_count == 448u32 && st.dropped_cmds == 0u32
+
+    // Non-hero commands must now be rejected and counted as dropped.
+    assert !VfxBatch.push_burst(
+        mut b, mut st, VFX_FX_AMBIENT_POLLEN, 5u32, VFX_PRIO_AMBIENT, 0u32, 0u32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+    )
+    assert !VfxBatch.push_burst(
+        mut b, mut st, VFX_FX_ENEMY_HIT, 5u32, VFX_PRIO_HORDE, 0u32, 0u32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+    )
+    assert b.header.cmd_count == 448u32 && st.dropped_cmds == 2u32
+
+    // Exactly 64 HERO commands fit into [448..512).
+    let h: u32 = 0u32
+    while h < 64u32 {
+        let ok: bool = VfxBatch.push_swept(
+            mut b, mut st, VFX_FX_ARROW_TRAIL_SOLAR, 4u32, VFX_PRIO_HERO, VFX_MAT_ENERGY, 0u32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32,
+            0.05f32, 1.0f32, 10.0f32, 0.0f32, 0.0f32, 1.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32,
+        )
+        assert ok
+        h += 1u32
+    }
+    assert b.header.cmd_count == VFX_MAX_CMDS
+    assert (vfx_cmd_flags(b.cmds[448u64].meta) & VFX_CMD_SWEPT) == VFX_CMD_SWEPT
+
+    // 65th HERO command overflows 512.
+    assert !VfxBatch.push_burst(
+        mut b, mut st, VFX_FX_SOLAR_BLAST, 10u32, VFX_PRIO_HERO, 0u32, 0u32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+    )
+    assert st.dropped_cmds == 3u32
+}
+
+test "MAX_CPU_SPAWN proportional scaling and inclusive cmd_prefix" {
+    let b: VfxBatch = VfxBatch.zero()
+    let st: VfxState = VfxState.init(99u32, 0u32)
+
+    // Case 1: HERO (62,144) stays verbatim; remaining 200,000 split 1:3 across 100k + 300k.
+    VfxBatch.begin(mut b, 1u32, 0.008f32, 0.0f32, 0u32, 1.0f32)
+    assert VfxBatch.push_burst(
+        mut b, mut st, VFX_FX_AMBIENT_POLLEN, 100000u32, VFX_PRIO_AMBIENT, 0u32, 0u32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+    )
+    assert VfxBatch.push_burst(
+        mut b, mut st, VFX_FX_ORRERY_CORE_ERUPT, 62144u32, VFX_PRIO_HERO, 0u32, 0u32,
+        0.0f32, 28.5f32, -48.0f32, 2.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.25f32,
+    )
+    assert VfxBatch.push_burst(
+        mut b, mut st, VFX_FX_ENEMY_HIT, 300000u32, VFX_PRIO_HORDE, 0u32, 0u32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.5f32,
+    )
+    let total1: u32 = VfxBatch.finalize(mut b)
+    assert b.cmds[0u64].count == 50000u32
+    assert b.cmds[1u64].count == 62144u32
+    assert b.cmds[2u64].count == 150000u32
+    assert b.cmd_prefix[0u64] == 50000u32
+    assert b.cmd_prefix[1u64] == 112144u32
+    assert b.cmd_prefix[2u64] == 262144u32
+    assert total1 == VFX_MAX_CPU_SPAWN
+
+    // Case 2: HERO alone exceeds MAX_CPU_SPAWN -> non-hero zeroed, HERO scaled 1:1.
+    VfxBatch.begin(mut b, 2u32, 0.008f32, 0.008f32, 0u32, 1.0f32)
+    assert VfxBatch.push_burst(
+        mut b, mut st, VFX_FX_AMBIENT_POLLEN, 50000u32, VFX_PRIO_AMBIENT, 0u32, 0u32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+    )
+    assert VfxBatch.push_burst(
+        mut b, mut st, VFX_FX_SOLAR_EMBERS, 262144u32, VFX_PRIO_HERO, 0u32, 0u32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+    )
+    assert VfxBatch.push_burst(
+        mut b, mut st, VFX_FX_ORRERY_CORE_ERUPT, 262144u32, VFX_PRIO_HERO, 0u32, 0u32,
+        0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+    )
+    let total2: u32 = VfxBatch.finalize(mut b)
+    assert b.cmds[0u64].count == 0u32
+    assert b.cmds[1u64].count == 131072u32
+    assert b.cmds[2u64].count == 131072u32
+    assert b.cmd_prefix[0u64] == 0u32
+    assert b.cmd_prefix[1u64] == 131072u32
+    assert b.cmd_prefix[2u64] == 262144u32
+    assert total2 == VFX_MAX_CPU_SPAWN
+}
+
+test "ProxyLight slot reservations, scored eviction, and force/distorter caps" {
+    let b: VfxBatch = VfxBatch.zero()
+    VfxBatch.begin(mut b, 1u32, 0.008f32, 0.0f32, 0u32, 1.0f32)
+
+    assert VfxBatch.set_orrery_core_light(mut b, VfxProxyLight.make(0.0f32, 28.5f32, -48.0f32, 200.0f32, 10.0f32, 8.0f32, 5.0f32, 8.0f32))
+    assert VfxBatch.set_orrery_ring_light(mut b, 0u32, VfxProxyLight.make(0.0f32, 28.5f32, -48.0f32, 20.0f32, 2.0f32, 1.0f32, 0.5f32, 1.0f32))
+    assert VfxBatch.set_orrery_ring_light(mut b, 2u32, VfxProxyLight.make(0.0f32, 28.5f32, -48.0f32, 20.0f32, 2.0f32, 1.0f32, 0.5f32, 1.0f32))
+    assert !VfxBatch.set_orrery_ring_light(mut b, 3u32, VfxProxyLight.make(0.0f32, 0.0f32, 0.0f32, 10.0f32, 1.0f32, 1.0f32, 1.0f32, 0.5f32))
+    assert b.header.light_count == 4u32 && b.lights[2u64].inv_r == 0.0f32
+
+    // 16 arrow slots [4..20).
+    let a: u32 = 0u32
+    while a < 16u32 {
+        assert VfxBatch.push_arrow_light(mut b, VfxProxyLight.make(a.to_f32(), 2.0f32, 0.0f32, 10.0f32, 1.0f32, 1.0f32, 1.0f32, 0.4f32))
+        a += 1u32
+    }
+    assert !VfxBatch.push_arrow_light(mut b, VfxProxyLight.make(0.0f32, 2.0f32, 0.0f32, 10.0f32, 1.0f32, 1.0f32, 1.0f32, 0.4f32))
+    assert b.header.light_count == 20u32
+
+    // 44 dynamic burst slots [20..64).
+    let d: u32 = 0u32
+    while d < 44u32 {
+        let inten: f32 = (d + 1u32).to_f32()
+        assert VfxBatch.push_light(mut b, VfxProxyLight.make(0.0f32, 0.0f32, 0.0f32, 5.0f32, inten, inten, inten, 0.2f32))
+        d += 1u32
+    }
+    assert !VfxBatch.push_light(mut b, VfxProxyLight.make(0.0f32, 0.0f32, 0.0f32, 5.0f32, 100.0f32, 100.0f32, 100.0f32, 0.2f32))
+    assert b.header.light_count == 64u32
+
+    // Scored push rejects dimmer than slot 20 (intensity 1) and evicts slot 20 for intensity 100.
+    assert !VfxBatch.push_light_scored(mut b, VfxProxyLight.make(0.0f32, 0.0f32, 0.0f32, 5.0f32, 0.1f32, 0.1f32, 0.1f32, 0.2f32), 0.0f32, 0.0f32, 0.0f32)
+    assert VfxBatch.push_light_scored(mut b, VfxProxyLight.make(0.0f32, 0.0f32, 0.0f32, 5.0f32, 100.0f32, 100.0f32, 100.0f32, 0.2f32), 0.0f32, 0.0f32, 0.0f32)
+    assert b.lights[20u64].r == 100.0f32
+    // Reserved slots 0..19 untouched.
+    assert b.lights[0u64].src_radius == 8.0f32
+    assert b.lights[19u64].src_radius == 0.4f32
+
+    VfxBatch.sort_dynamic_lights(mut b, 0.0f32, 0.0f32, 0.0f32)
+    assert b.lights[20u64].r == 100.0f32 && b.lights[21u64].r == 44.0f32 && b.lights[63u64].r == 2.0f32
+
+    // Force and distorter caps (64 each).
+    let f: u32 = 0u32
+    while f < VFX_MAX_FORCES {
+        assert VfxBatch.push_force(mut b, VfxForceField.shockwave_shell(0.0f32, 0.0f32, 0.0f32, 10.0f32, 20.0f32, 1.5f32, 2.0f32, VFX_POOL_MASK_ALL))
+        assert VfxBatch.push_distorter(mut b, VfxDistorter.shockwave(0.0f32, 0.0f32, 0.0f32, 10.0f32, 0.05f32, 1.0f32, 0.01f32, 0.1f32, 0.5f32, f))
+        f += 1u32
+    }
+    assert !VfxBatch.push_force(mut b, VfxForceField.attract(0.0f32, 0.0f32, 0.0f32, 5.0f32, -10.0f32, VFX_POOL_MASK_ALL))
+    assert !VfxBatch.push_distorter(mut b, VfxDistorter.heat_haze(0.0f32, 0.0f32, 0.0f32, 5.0f32, 0.01f32, 4.0f32, 0.0f32, 1.0f32, 0.0f32, 0.5f32, 0u32))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn warm_vfx_1000(seed: u32) -> (u64, u32) {
+    let b: VfxBatch = VfxBatch.zero()
+    let st: VfxState = VfxState.init(seed, 0xCAFEBABEu32)
+    let dt: f32 = 1.0f32 / 120.0f32
+    let total_spawned: u64 = 0u64
+    let t: u32 = 0u32
+    while t < 1000u32 {
+        let sim_t: f32 = t.to_f32() * dt
+        VfxBatch.begin(mut b, t, dt, sim_t, 0u32, 1.0f32)
+        VfxBatch.set_env(mut b, 2.5f32, 0.0f32, -1.2f32, 0.4f32, 0.0f32)
+        VfxBatch.set_orrery(mut b, VfxOrreryState.idle())
+
+        let _lc: bool = VfxBatch.set_orrery_core_light(
+            mut b, VfxProxyLight.make(VFX_ORRERY_CX, VFX_ORRERY_CY, VFX_ORRERY_CZ, 200.0f32, 12.0f32, 9.0f32, 4.0f32, 8.0f32),
+        )
+        let _la: bool = VfxBatch.push_arrow_light(
+            mut b, VfxProxyLight.make(0.0f32, 3.0f32, 10.0f32, 12.0f32, 3.0f32, 2.0f32, 1.0f32, 0.4f32),
+        )
+        let _ld: bool = VfxBatch.push_light(
+            mut b, VfxProxyLight.make(1.0f32, 2.0f32, -5.0f32, 8.0f32, 4.0f32, 1.5f32, 0.3f32, 0.25f32),
+        )
+        let _ff: bool = VfxBatch.push_force(
+            mut b, VfxForceField.vorticle(0.0f32, 28.5f32, -48.0f32, 18.0f32, 0.0f32, 1.0f32, 0.0f32, -4.0f32, 12.0f32, 2.0f32, VFX_POOL_MASK_A1 | VFX_POOL_MASK_A2),
+        )
+        let _ds: bool = VfxBatch.push_distorter(
+            mut b, VfxDistorter.anomaly_lens(0.0f32, 28.5f32, -48.0f32, 12.0f32, 0.08f32, 1.68f32, 0.01f32, 1.0f32, sim_t, 1.0f32, t),
+        )
+
+        let trail_n: u32 = VfxState.step_carry(mut st, 0u32, 300.0f32, dt)
+        let _s0: bool = VfxBatch.push_swept(
+            mut b, mut st, VFX_FX_ARROW_TRAIL_PIERCE, trail_n, VFX_PRIO_HERO, VFX_MAT_ENERGY, VFX_CMD_BALLISTIC,
+            0.0f32, 2.0f32, 10.0f32, 0.0f32, 2.1f32, 9.5f32,
+            0.02f32, 1.0f32, 0.0f32, 1.0f32, -60.0f32, 1.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32,
+        )
+        let _b0: bool = VfxBatch.push_burst(
+            mut b, mut st, VFX_FX_ORRERY_EMBER, 64u32, VFX_PRIO_AMBIENT, VFX_MAT_NONE, VFX_CMD_SHELL,
+            0.0f32, 28.5f32, -48.0f32, 4.9f32, 1.0f32,
+            0.0f32, 2.0f32, 0.0f32, 1.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.5f32,
+        )
+        let n: u32 = VfxBatch.finalize(mut b)
+        total_spawned += n.to_u64()
+        t += 1u32
+    }
+    (total_spawned, st.dropped_cmds)
+}
+
+test "1,000-tick warm-frame zero-heap-alloc budget and deterministic carry" {
+    let r0: (u64, u32) = warm_vfx_1000(0xFFFFFFF0u32)
+    let r1: (u64, u32) = warm_vfx_1000(0xFFFFFFF0u32)
+    assert r0.0 == r1.0 && r0.1 == 0u32
+    // 1000 * 64 ambient + ~2500 swept trail (300 Hz * 1000/120 s = 2500).
+    assert r0.0 >= 66499u64 && r0.0 <= 66501u64
+}
