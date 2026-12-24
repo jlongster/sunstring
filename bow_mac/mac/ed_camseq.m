@@ -988,9 +988,6 @@ bool ed_camseq_load(const char *json_path, EdCamSeq *out) {
         if (!keys && [dict[@"keyframes"] isKindOfClass:[NSArray class]]) {
             keys = dict[@"keyframes"];
         }
-        char ev_tmp[ED_MAX_CAMSEQ_KEYS][CS_EVENT_CAP];
-        memset(ev_tmp, 0, sizeof(ev_tmp));
-
         for (id item in keys) {
             if (![item isKindOfClass:[NSDictionary class]]) continue;
             if (tmp.key_count >= ED_MAX_CAMSEQ_KEYS) break;
@@ -1048,7 +1045,6 @@ bool ed_camseq_load(const char *json_path, EdCamSeq *out) {
                 }
             }
         }
-        (void)ev_tmp;
 
         cs_recompute_duration(&tmp);
         *out = tmp;
@@ -1845,7 +1841,6 @@ void ed_camseq_draw_timeline(EdCamSeq *seq, EdRect r, EdCam *cam) {
     const float xmax = r.x + r.w - pad;
 
     /* --- Row 1: Transport + Key + File + Record --- */
-    auto_btn:;
     struct { const char *lbl; float w; EdBtnStyle st; int act; } btns[] = {
         { seq->playing ? "Pause" : "Play", 44.0f, seq->playing ? ED_BTN_PRIMARY : ED_BTN_DEFAULT, 1 },
         { "Stop",  38.0f, ED_BTN_DEFAULT, 2 },
@@ -1857,7 +1852,6 @@ void ed_camseq_draw_timeline(EdCamSeq *seq, EdRect r, EdCam *cam) {
         { g_rec.active ? "StopRec" : "Rec", g_rec.active ? 56.0f : 38.0f,
           g_rec.active ? ED_BTN_DANGER : ED_BTN_DEFAULT, 8 },
     };
-    (void)&&auto_btn;
 
     for (size_t i = 0; i < sizeof(btns) / sizeof(btns[0]); ++i) {
         if (x + btns[i].w > xmax) break;

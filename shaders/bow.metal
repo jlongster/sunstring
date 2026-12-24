@@ -242,7 +242,26 @@ inline float3 apply_fog(float3 col, float3 wp, float3 cam_pos, float3 sun_dir) {
     return sky_v5_aerial_fog(col, wp, cam_pos, sun_dir);
 }
 
+constexpr sampler kPbrAniso2(
+    coord::normalized,
+    address::repeat,
+    filter::linear,
+    mip_filter::linear,
+    max_anisotropy(2)
+);
+
+constexpr sampler kPbrLinSamp(
+    coord::normalized,
+    address::repeat,
+    filter::linear,
+    mip_filter::linear
+);
+
 inline float3 apply_fog_mood(float3 col, float3 wp, float3 cam_pos, float3 sun_dir, constant BowMood &mood) {
+    /* Exact early-out inside fog start distance (avoids full Rayleigh/Mie/Ozone eval on near pixels). */
+    float3 dp = wp - cam_pos;
+    float  fstart = (wsv5_mood_non_golden_w(mood) <= 0.001f) ? 20.0f : max(mood.fog_tint_start[3], 0.0f);
+    if (dot(dp, dp) <= fstart * fstart) return col;
     return sky_v6_aerial_fog(col, wp, cam_pos, sun_dir, mood);
 }
 
@@ -289,18 +308,12 @@ inline float sample_shadow(
         return 1.0f;
     }
     float z = ndc.z - 0.0006f;
-    const float texel = 1.0f / 2048.0f;
-    float sum = 0.0f;
-    sum += shadow_tex.sample_compare(shadow_samp, uv + float2(-1.0f, -1.0f) * texel, z);
-    sum += shadow_tex.sample_compare(shadow_samp, uv + float2( 0.0f, -1.0f) * texel, z);
-    sum += shadow_tex.sample_compare(shadow_samp, uv + float2( 1.0f, -1.0f) * texel, z);
-    sum += shadow_tex.sample_compare(shadow_samp, uv + float2(-1.0f,  0.0f) * texel, z);
-    sum += shadow_tex.sample_compare(shadow_samp, uv, z) * 2.0f;
-    sum += shadow_tex.sample_compare(shadow_samp, uv + float2( 1.0f,  0.0f) * texel, z);
-    sum += shadow_tex.sample_compare(shadow_samp, uv + float2(-1.0f,  1.0f) * texel, z);
-    sum += shadow_tex.sample_compare(shadow_samp, uv + float2( 0.0f,  1.0f) * texel, z);
-    sum += shadow_tex.sample_compare(shadow_samp, uv + float2( 1.0f,  1.0f) * texel, z);
-    float sh = sum * 0.1f;
+    const float off = 0.65f / 2048.0f;
+    float sum = shadow_tex.sample_compare(shadow_samp, uv + float2(-off, -off), z)
+              + shadow_tex.sample_compare(shadow_samp, uv + float2( off, -off), z)
+              + shadow_tex.sample_compare(shadow_samp, uv + float2(-off,  off), z)
+              + shadow_tex.sample_compare(shadow_samp, uv + float2( off,  off), z);
+    float sh = sum * 0.25f;
 
     float2 edge = min(uv, 1.0f - uv);
     float fade = smoothstep(0.01f, 0.09f, min(edge.x, edge.y));
@@ -533,7 +546,7 @@ inline PbrSample bow_terrain_sample_layer(
     float2 fuv = pbrs_rot2(uv * far_ratio, mc, ms) + float2(0.31f, 0.67f);
     float2 fdx = pbrs_rot2(dx * far_ratio, mc, ms);
     float2 fdy = pbrs_rot2(dy * far_ratio, mc, ms);
-    PbrSample s_far = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp, fuv, fdx, fdy, layer);
+    PbrSample s_far = pbr_sample_uv_grad(albedo_ao, nrm_rh, kPbrAniso2, fuv, fdx, fdy, layer);
     s_far.normal_ts.xy = pbrs_rot2_inv(s_far.normal_ts.xy, mc, ms);
     if (hex_w <= 0.01f) {
         return s_far;
@@ -608,8 +621,9 @@ inline float3 bow_eval_proxy_light(
 ) {
     float3 to_l = float3(lt.px, lt.py, lt.pz) - wp;
     float d2 = dot(to_l, to_l);
+    if (d2 * (lt.inv_r * lt.inv_r) >= 1.0f) return float3(0.0f);
     float att = bow_karis_atten(d2, lt.inv_r, lt.src_radius);
-    if (att <= 1e-6f) return float3(0.0f);
+    if (att <= 2e-4f) return float3(0.0f);
 
     float3 l = to_l * rsqrt(max(d2, 1e-6f));
     float ndl_raw = dot(n, l);
@@ -695,41 +709,58 @@ inline float3 bow_eval_clustered_lights_pbr(
     float z_norm = log2(zc * (1.0f / VFX_CLUSTER_Z_NEAR)) * kClusterInvLog2Ratio;
     uint cz = min(uint(clamp(z_norm, 0.0f, 0.9999f) * float(VFX_CLUSTER_Z)), VFX_CLUSTER_Z - 1u);
 
+    if (view_z > 90.0f) return float3(0.0f);
     uint2 mask = clusters[(cz * VFX_CLUSTER_Y + cy) * VFX_CLUSTER_X + cx];
-    float3 sum = float3(0.0f);
-    uint active = 0u;
+    uint m0 = (count >= 32u) ? mask.x : (mask.x & ((1u << count) - 1u));
+    uint m1 = (count <= 32u) ? 0u : ((count >= 64u) ? mask.y : (mask.y & ((1u << (count - 32u)) - 1u)));
+    if ((m0 | m1) == 0u) return float3(0.0f);
 
-    uint m0 = mask.x;
-    while (m0 != 0u) {
-        uint idx = ctz(m0);
-        m0 &= (m0 - 1u);
-        if (idx < count) {
-            active += 1u;
+    /* Hoist invariant surface terms once outside the light loop; fast Hammon GGX (zero sqrt). */
+    float3 N        = surf.normal_ws;
+    float  NdotV    = max(dot(N, V), 1e-3f);
+    float  rough    = clamp(surf.roughness, kPbrMinRoughness, kPbrMaxRoughness);
+    float  alpha    = max(rough * rough, 0.01f);
+    float  a2       = alpha * alpha;
+    float3 f0       = mix(float3(surf.f0_dielectric), surf.albedo, surf.metallic);
+    float3 diff_col = surf.albedo * ((1.0f - surf.metallic) * 0.31830989f);
+    bool   do_spec  = (view_z < 42.0f) && (rough < 0.72f || surf.metallic > 0.10f);
+    float  sss_w    = surf.translucency * (1.0f - surf.metallic) * 0.22f;
+
+    float3 sum = float3(0.0f);
+    uint active = popcount(m0) + popcount(m1);
+
+    for (uint word = 0u; word < 2u; ++word) {
+        uint m = (word == 0u) ? m0 : m1;
+        uint base = word * 32u;
+        while (m != 0u) {
+            uint idx = base + ctz(m);
+            m &= (m - 1u);
             VfxProxyLight lt = lights[idx];
             float3 to_l = float3(lt.px, lt.py, lt.pz) - wp;
             float d2 = dot(to_l, to_l);
+            float u2 = d2 * (lt.inv_r * lt.inv_r);
+            if (u2 >= 1.0f) continue;
             float att = bow_karis_atten(d2, lt.inv_r, lt.src_radius);
-            if (att > 1e-6f) {
-                float3 L = to_l * rsqrt(max(d2, 1e-6f));
-                float3 rad = float3(lt.r, lt.g, lt.b) * (att * 2.85f);
-                sum += pbr_eval_direct(surf, V, L, rad, false);
-            }
-        }
-    }
-    uint m1 = mask.y;
-    while (m1 != 0u) {
-        uint idx = 32u + ctz(m1);
-        m1 &= (m1 - 1u);
-        if (idx < count) {
-            active += 1u;
-            VfxProxyLight lt = lights[idx];
-            float3 to_l = float3(lt.px, lt.py, lt.pz) - wp;
-            float d2 = dot(to_l, to_l);
-            float att = bow_karis_atten(d2, lt.inv_r, lt.src_radius);
-            if (att > 1e-6f) {
-                float3 L = to_l * rsqrt(max(d2, 1e-6f));
-                float3 rad = float3(lt.r, lt.g, lt.b) * (att * 2.85f);
-                sum += pbr_eval_direct(surf, V, L, rad, false);
+            float3 rad = float3(lt.r, lt.g, lt.b) * (att * 2.85f);
+            if (max(rad.r, max(rad.g, rad.b)) <= 2.5e-3f) continue;
+
+            float3 L = to_l * rsqrt(max(d2, 1e-6f));
+            float ndl_raw = dot(N, L);
+            if (ndl_raw > 0.0f) {
+                float3 c = diff_col;
+                if (do_spec) {
+                    float3 hv = V + L;
+                    float3 H = hv * rsqrt(max(dot(hv, hv), 1e-6f));
+                    float ndh = saturate(dot(N, H));
+                    float d_den = ndh * ndh * (a2 - 1.0f) + 1.0f;
+                    float D = a2 / max(M_PI_F * d_den * d_den, 1e-4f);
+                    float vis = 0.5f / max(mix(2.0f * ndl_raw * NdotV, ndl_raw + NdotV, alpha), 0.04f);
+                    c += f0 * min(D * vis, 4.0f);
+                }
+                sum += c * (rad * ndl_raw);
+            } else if (sss_w > 0.005f) {
+                float wrap = saturate((ndl_raw + 0.45f) * (1.0f / 1.45f));
+                sum += diff_col * (rad * (wrap * sss_w));
             }
         }
     }
@@ -986,8 +1017,8 @@ fragment float4 terrain_fs(
     float3 ddx_wp = dfdx(in.wp);
     float3 ddy_wp = dfdy(in.wp);
 
-    // Smoothly transition 3-tap stochastic hex-tiling (< 38 m) to fast 1-tap + macro FBM over 28..38 m.
-    float hex_w = 1.0f - smoothstep(28.0f, 38.0f, cam_dist);
+    // Smoothly transition stochastic hex-tiling (< 22 m) to fast 1-tap rotated macro over 14..22 m.
+    float hex_w = 1.0f - smoothstep(14.0f, 22.0f, cam_dist);
 
     // Macro / medium / fine organic noise for biome masks & meadow color variation.
     float n_macro = fbm3(xz * 0.028f + float2(2.3f, -4.1f));
@@ -1020,15 +1051,16 @@ fragment float4 terrain_fs(
     PbrSample s_moss  = kEmpty;
     PbrSample s_sand  = kEmpty;
 
-    // Branch-skip inactive PBR layers (<= 0.025) so flat meadow/path/cliff pixels fetch only 1-2 layers.
-    splat4 = select(float4(0.0f), splat4, splat4 > float4(0.025f));
+    // Branch-skip inactive PBR layers (<= 0.045) so flat meadow/path/cliff pixels fetch only 1-2 layers.
+    splat4 = select(float4(0.0f), splat4, splat4 > float4(0.045f));
     float3 fol_tint = bow_mood_foliage_tint(mood);
     float  far_var  = mix(1.0f, 0.85f + 0.30f * (n_macro * 0.55f + n_fine * 0.45f), 1.0f - hex_w);
 
-    if (w_rock < 0.975f) {
-        if (splat4.x > 0.025f) {
-            s_grass = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-                                               xz, ddx_xz, ddy_xz, 0.34f, PBR_MAT_MEADOW_GRASS, hex_w, 1.0f);
+    if (w_rock < 0.95f) {
+        if (splat4.x > 0.045f) {
+            float g_hex = (splat4.x > 0.30f) ? (1.0f - smoothstep(9.0f, 15.0f, cam_dist)) : 0.0f;
+            s_grass = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, kPbrAniso2,
+                                               xz, ddx_xz, ddy_xz, 0.34f, PBR_MAT_MEADOW_GRASS, g_hex, 1.0f);
             // Ghost-of-Tsushima macro meadow variation: deep emerald hollows vs warm sunlit golden-sage.
             float3 emerald_tint = float3(0.74f, 0.98f, 0.82f);
             float3 sage_tint    = float3(1.16f, 1.06f, 0.78f);
@@ -1037,24 +1069,25 @@ fragment float4 terrain_fs(
             m_tint = mix(m_tint, gold_tint, smoothstep(0.56f, 0.88f, n_med) * 0.46f);
             s_grass.albedo = saturate(s_grass.albedo * m_tint * far_var * fol_tint);
         }
-        if (splat4.y > 0.025f) {
+        if (splat4.y > 0.045f) {
+            float d_hex = (splat4.y > 0.25f) ? hex_w : 0.0f;
             s_dirt = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-                                              xz, ddx_xz, ddy_xz, 0.38f, PBR_MAT_DIRT_PATH, hex_w, 1.0f);
+                                              xz, ddx_xz, ddy_xz, 0.38f, PBR_MAT_DIRT_PATH, d_hex, 1.0f);
             float3 dirt_tint = mix(float3(0.88f, 0.82f, 0.76f), float3(1.14f, 1.04f, 0.90f), n_med);
             s_dirt.albedo = saturate(s_dirt.albedo * dirt_tint * mix(1.0f, far_var, 0.6f));
             // Slightly smoother packed center of the trail.
             s_dirt.roughness = clamp(s_dirt.roughness - smoothstep(0.55f, 0.95f, in.path) * 0.08f,
                                      kPbrMinRoughness, kPbrMaxRoughness);
         }
-        if (splat4.z > 0.025f) {
-            float moss_hex = (splat4.z > 0.32f && cam_dist < 38.0f) ? hex_w : 0.0f;
-            s_moss = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-                                              xz, ddx_xz, ddy_xz, 0.44f, PBR_MAT_MOSS, moss_hex, 1.0f);
+        if (splat4.z > 0.045f) {
+            s_moss = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, kPbrLinSamp,
+                                        xz * 0.185f, ddx_xz * 0.185f, ddy_xz * 0.185f, PBR_MAT_MOSS);
             s_moss.albedo = saturate(s_moss.albedo * mix(float3(0.86f, 0.96f, 0.82f), float3(1.10f, 1.06f, 0.84f), n_macro) * fol_tint);
         }
-        if (splat4.w > 0.025f) {
+        if (splat4.w > 0.045f) {
+            float sn_hex = (splat4.w > 0.30f) ? hex_w : 0.0f;
             s_sand = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-                                              xz, ddx_xz, ddy_xz, 0.42f, PBR_MAT_POND_SAND, hex_w, 1.0f);
+                                              xz, ddx_xz, ddy_xz, 0.42f, PBR_MAT_POND_SAND, sn_hex, 1.0f);
             s_sand.albedo = saturate(s_sand.albedo * mix(1.0f, far_var, 0.45f));
         }
     }
@@ -1062,11 +1095,11 @@ fragment float4 terrain_fs(
     float4 bw4 = float4(1.0f, 0.0f, 0.0f, 0.0f);
     PbrSample planar = pbr_height_blend4(s_grass, s_dirt, s_moss, s_sand, splat4, bw4, 0.20f);
 
-    // Close-up micro-detail RNM normal (skipped beyond 16 m).
-    if (cam_dist < 16.0f && w_rock < 0.975f) {
-        float detail_w = 1.0f - smoothstep(6.0f, 16.0f, cam_dist);
+    // Close-up micro-detail RNM normal (skipped beyond 12 m).
+    if (cam_dist < 12.0f && w_rock < 0.95f) {
+        float detail_w = 1.0f - smoothstep(5.0f, 12.0f, cam_dist);
         const float d_scale = 2.4f;
-        float4 det = detail_nrm.sample(aniso_samp, xz * d_scale,
+        float4 det = detail_nrm.sample(kPbrLinSamp, xz * d_scale,
                                        gradient2d(ddx_xz * d_scale, ddy_xz * d_scale));
         planar = pbr_apply_detail_sample(planar, det, 0.50f * detail_w, 0.18f * detail_w, 0.30f * detail_w);
     }
@@ -1083,12 +1116,12 @@ fragment float4 terrain_fs(
     if (w_rock > 0.025f) {
         const float rock_scale = 0.22f;
         PbrTriplanarSample sr;
-        if (w_rock > 0.04f && geom_n.y < 0.85f) {
+        if (w_rock > 0.06f && geom_n.y < 0.82f && cam_dist < 50.0f) {
             sr = bow_sample_triplanar_grad(
-                pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
+                pbr_albedo_ao, pbr_nrm_rh, kPbrAniso2,
                 in.wp, ddx_wp, ddy_wp, geom_n, rock_scale, PBR_MAT_CLIFF_ROCK, 4.5f, 1.12f);
         } else {
-            PbrSample s1 = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
+            PbrSample s1 = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, kPbrLinSamp,
                                               xz * rock_scale, ddx_xz * rock_scale, ddy_xz * rock_scale,
                                               PBR_MAT_CLIFF_ROCK);
             sr.albedo    = s1.albedo;
@@ -1122,7 +1155,7 @@ fragment float4 terrain_fs(
     float w_snow = pbr_ridge_snow_weight(surf_h, geom_n.y, in.wp.y + (n_macro - 0.5f) * 7.5f, 42.0f, 12.0f);
     if (w_snow > 0.025f) {
         const float sn_scale = 0.26f;
-        PbrSample s_snow = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
+        PbrSample s_snow = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, kPbrLinSamp,
                                               xz * sn_scale, ddx_xz * sn_scale, ddy_xz * sn_scale, PBR_MAT_SNOW);
         float4 sw = pbr_height_weights4(float4(1.0f - w_snow, w_snow, 0.0f, 0.0f),
                                         float4(surf_h, s_snow.height, 0.0f, 0.0f), 0.20f);
@@ -1165,8 +1198,10 @@ fragment float4 terrain_fs(
     }
     surf.ao = saturate(surf.ao * contact_ao);
 
-    // 3x3 PCF directional shadow + gentle Helion Orrery eclipse umbra.
-    float sh = sample_shadow(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, geom_n, sun_dir);
+    // 4-tap HW-bilinear PCF near (< 48 m), 1-tap fast PCF far + gentle Helion Orrery eclipse umbra.
+    float sh = (cam_dist < 48.0f)
+        ? sample_shadow(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, geom_n, sun_dir)
+        : sample_shadow_fast(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, geom_n, sun_dir, 1.0f);
     float3 orr_c = (v3.vfx_on != 0u) ? bow_orrery_center(orrery)
                                      : float3(VFX_ORRERY_CX, VFX_ORRERY_CY, VFX_ORRERY_CZ);
     if (v3.vfx_on != 0u) {
@@ -1189,7 +1224,7 @@ fragment float4 terrain_fs(
 
     // Clustered VFX proxy lights (Orrery core, arrows, blasts).
     uint cluster_cnt = 0u;
-    if (v3.vfx_on != 0u && v3.light_count > 0u && fr.width > 0u && fr.height > 0u) {
+    if (v3.vfx_on != 0u && v3.light_count > 0u && cam_dist < 90.0f && fr.width > 0u && fr.height > 0u) {
         float2 suv = in.pos.xy / float2(float(fr.width), float(fr.height));
         float view_z = -(fr.view_mat * float4(in.wp, 1.0f)).z;
         lit += bow_eval_clustered_lights_pbr(v3, lights, clusters, suv, view_z,
@@ -1433,10 +1468,16 @@ vertex ShadowOut prop_v5_shadow_vs(
     const device WorldVertV5 *verts [[buffer(1)]],
     const device BowProp *props [[buffer(2)]]
 ) {
+    BowProp p = props[iid];
+    ShadowOut o;
+    float4 lc = fr.light_view_proj * float4(p.x, p.y + 3.0f * p.scale, p.z, 1.0f);
+    if (fabs(lc.x) > 1.25f || fabs(lc.y) > 1.25f) {
+        o.pos = float4(0.0f, 0.0f, -2.0f, 1.0f);
+        return o;
+    }
     float3 wn, wt;
     float bsign;
-    float3 wp = transform_wv5_pos(verts[vid], props[iid], fr.cam_time.w, false, wn, wt, bsign);
-    ShadowOut o;
+    float3 wp = transform_wv5_pos(verts[vid], p, fr.cam_time.w, false, wn, wt, bsign);
     o.pos = fr.light_view_proj * float4(wp, 1.0f);
     return o;
 }
@@ -1636,7 +1677,7 @@ fragment float4 prop_v5_fs(
         mw = max(mw, smoothstep(0.62f, 0.88f, n_up) * moss_amt * 0.82f);
         if (mw > 0.025f) {
             const float ms = 0.52f;
-            PbrSample sm = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
+            PbrSample sm = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, kPbrLinSamp,
                                               in.wp.xz * ms, ddx_xz * ms, ddy_xz * ms, PBR_MAT_MOSS);
             float4 mbw = pbr_height_weights4(float4(1.0f - mw, mw, 0.0f, 0.0f),
                                              float4(surf_h, sm.height, 0.0f, 0.0f), 0.20f);
@@ -1677,7 +1718,9 @@ fragment float4 prop_v5_fs(
     surf = pbr_apply_wetness_surface(surf, geom_n, wet.x, wet.y);
     surf.roughness = pbr_geometric_specular_aa(surf.normal_ws, surf.roughness);
 
-    float sh = sample_shadow(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, geom_n, sun_dir);
+    float sh = (cam_dist < 42.0f)
+        ? sample_shadow(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, geom_n, sun_dir)
+        : sample_shadow_fast(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, geom_n, sun_dir, 1.0f);
     if (v3.vfx_on != 0u) {
         sh *= bow_orrery_umbra(in.wp, sun_dir, float3(VFX_ORRERY_CX, VFX_ORRERY_CY, VFX_ORRERY_CZ), 1.0f);
     }
@@ -1690,7 +1733,7 @@ fragment float4 prop_v5_fs(
     float3 col = (dir.diffuse + dir.specular) * sh + pbr_light_sum(ibl) + emissive;
 
     uint cluster_cnt = 0u;
-    if (v3.vfx_on != 0u && v3.light_count > 0u && fr.width > 0u && fr.height > 0u) {
+    if (v3.vfx_on != 0u && v3.light_count > 0u && cam_dist < 90.0f && fr.width > 0u && fr.height > 0u) {
         float2 suv = in.pos.xy / float2(float(fr.width), float(fr.height));
         float view_z = -(fr.view_mat * float4(in.wp, 1.0f)).z;
         col += bow_eval_clustered_lights_pbr(v3, lights, clusters, suv, view_z,
@@ -1715,6 +1758,13 @@ struct FolShadowOut {
     uint   layer [[flat]];
 };
 
+constexpr sampler kFolLinSamp(
+    coord::normalized,
+    address::repeat,
+    filter::linear,
+    mip_filter::linear
+);
+
 vertex FolShadowOut foliage_v5_shadow_vs(
     uint vid [[vertex_id]],
     uint iid [[instance_id]],
@@ -1722,11 +1772,20 @@ vertex FolShadowOut foliage_v5_shadow_vs(
     const device WorldVertV5 *verts [[buffer(1)]],
     const device BowProp *props [[buffer(2)]]
 ) {
+    BowProp p = props[iid];
+    FolShadowOut o;
+    float3 dp = float3(p.x, p.y, p.z) - fr.cam_time.xyz;
+    float4 lc = fr.light_view_proj * float4(p.x, p.y + 4.0f * p.scale, p.z, 1.0f);
+    if (dot(dp, dp) > (55.0f * 55.0f) || fabs(lc.x) > 1.20f || fabs(lc.y) > 1.20f) {
+        o.pos   = float4(0.0f, 0.0f, -2.0f, 1.0f);
+        o.uv    = float2(0.0f);
+        o.layer = 0u;
+        return o;
+    }
     WorldVertV5 v = verts[vid];
     float3 wn, wt;
     float bsign;
-    float3 wp = transform_wv5_pos(v, props[iid], fr.cam_time.w, true, wn, wt, bsign);
-    FolShadowOut o;
+    float3 wp = transform_wv5_pos(v, p, fr.cam_time.w, true, wn, wt, bsign);
     o.pos   = fr.light_view_proj * float4(wp, 1.0f);
     o.uv    = float2(v.u, v.v);
     o.layer = min(v.meta & 0xFFu, FOL_CARD_COUNT - 1u);
@@ -1738,7 +1797,8 @@ fragment void foliage_v5_shadow_fs(
     texture2d_array<float> fol_albedo_a [[texture(8)]],
     sampler aniso_samp [[sampler(2)]]
 ) {
-    float a = fol_albedo_a.sample(aniso_samp, in.uv, in.layer, bias(-0.25f)).a;
+    (void)aniso_samp;
+    float a = fol_albedo_a.sample(kFolLinSamp, in.uv, in.layer, bias(-0.20f)).a;
     float cov_boost = (in.layer == FOL_PINE_BOUGH) ? 0.48f : 0.20f;
     float alpha_cut = (in.layer == FOL_PINE_BOUGH) ? 0.24f : 0.42f;
     a = pbr_foliage_alpha_coverage(a, in.uv, 512.0f, cov_boost);
@@ -1767,12 +1827,43 @@ vertex FolV5Out foliage_v5_vs(
 ) {
     WorldVertV5 v = verts[vid];
     BowProp p = props[iid];
+    uint layer = min(v.meta & 0xFFu, FOL_CARD_COUNT - 1u);
+    bool is_scatter = (layer == FOL_WILDFLOWER || layer == FOL_GRASS_REED);
+
+    // Distance-fade/cull wildflowers & reeds (> 46 m) + conservative frustum cull for all foliage.
+    if (is_scatter) {
+        float3 dp = float3(p.x, p.y, p.z) - fr.cam_time.xyz;
+        float d2 = dot(dp, dp);
+        if (d2 > (42.0f * 42.0f)) {
+            FolV5Out oc = {};
+            oc.pos = float4(0.0f, 0.0f, -2.0f, 1.0f);
+            return oc;
+        }
+        float r = 1.6f * max(p.scale, 0.5f);
+        float4 cc = fr.view_proj * float4(p.x, p.y + 0.5f * p.scale, p.z, 1.0f);
+        if (cc.w < -r || fabs(cc.x) > cc.w + r * 1.5f || fabs(cc.y) > cc.w + r * 1.5f) {
+            FolV5Out oc = {};
+            oc.pos = float4(0.0f, 0.0f, -2.0f, 1.0f);
+            return oc;
+        }
+        if (d2 > (30.0f * 30.0f)) {
+            p.scale *= 1.0f - smoothstep(30.0f, 42.0f, sqrt(d2));
+        }
+    } else {
+        float r = 7.5f * max(p.scale, 0.6f);
+        float4 cc = fr.view_proj * float4(p.x, p.y + 4.5f * p.scale, p.z, 1.0f);
+        if (cc.w < -r || fabs(cc.x) > cc.w + r * 1.5f || fabs(cc.y) > cc.w + r * 1.5f) {
+            FolV5Out oc = {};
+            oc.pos = float4(0.0f, 0.0f, -2.0f, 1.0f);
+            return oc;
+        }
+    }
+
     float3 wn, wt;
     float bsign;
     float3 wp = transform_wv5_pos(v, p, fr.cam_time.w, true, wn, wt, bsign, bow_mood_wind(mood));
 
     // Smooth upward-spherical canopy normal so crossed cards shade as lush 3D volume.
-    uint layer = min(v.meta & 0xFFu, FOL_CARD_COUNT - 1u);
     float3 cn_l;
     if (layer == FOL_PINE_BOUGH || layer == FOL_AUTUMN_CLUSTER) {
         float cy0 = (layer == FOL_PINE_BOUGH) ? 3.2f : 4.2f;
@@ -1820,9 +1911,10 @@ fragment float4 foliage_v5_fs(
 
     // Sample folAlbedoA FIRST + compute explicit UV grads in uniform quad flow, then discard
     // BEFORE fetching folNrmRt, shadow map, IBL, or clustered lights!
+    (void)aniso_samp;
     float2 ddx_uv = dfdx(in.uv);
     float2 ddy_uv = dfdy(in.uv);
-    float4 aa = fol_albedo_a.sample(aniso_samp, in.uv, layer, bias(-0.35f));
+    float4 aa = fol_albedo_a.sample(kFolLinSamp, in.uv, layer, bias(-0.35f));
     float cov_boost = (layer == FOL_PINE_BOUGH) ? 0.48f : 0.24f;
     float alpha_cut = (layer == FOL_PINE_BOUGH) ? 0.24f : 0.40f;
     float rho2 = max(dot(ddx_uv, ddx_uv), dot(ddy_uv, ddy_uv)) * (512.0f * 512.0f);
@@ -1830,17 +1922,28 @@ fragment float4 foliage_v5_fs(
     float alpha = saturate(saturate(aa.a) * (1.0f + mip * cov_boost));
     if (alpha < alpha_cut) discard_fragment();
 
-    // 2^-0.35 ~= 0.784584 matches bias(-0.35f) safely after discard_fragment().
-    float4 nr = fol_nrm_rt.sample(aniso_samp, in.uv, layer, gradient2d(ddx_uv * 0.784584f, ddy_uv * 0.784584f));
+    float3 to_cam = fr.cam_time.xyz - in.wp;
+    float  cam_d2 = dot(to_cam, to_cam);
+    float3 V      = to_cam * rsqrt(max(cam_d2, 1e-6f));
+    bool   is_tree = (layer == FOL_PINE_BOUGH || layer == FOL_AUTUMN_CLUSTER);
+    float  nrm_max_d2 = is_tree ? (42.0f * 42.0f) : (20.0f * 20.0f);
+
     PbrFoliageSample fs;
-    fs.albedo       = max(aa.rgb, float3(0.0f));
-    fs.alpha        = saturate(aa.a);
-    fs.normal_ts    = pbr_unpack_normal_rg(nr.rg);
-    fs.roughness    = clamp(nr.b, kPbrMinRoughness, kPbrMaxRoughness);
-    fs.translucency = saturate(nr.a);
+    fs.albedo = max(aa.rgb, float3(0.0f));
+    fs.alpha  = saturate(aa.a);
+    if (cam_d2 < nrm_max_d2) {
+        // 2^-0.35 ~= 0.784584 matches bias(-0.35f) safely after discard_fragment().
+        float4 nr = fol_nrm_rt.sample(kFolLinSamp, in.uv, layer, gradient2d(ddx_uv * 0.784584f, ddy_uv * 0.784584f));
+        fs.normal_ts    = pbr_unpack_normal_rg(nr.rg);
+        fs.roughness    = clamp(nr.b, kPbrMinRoughness, kPbrMaxRoughness);
+        fs.translucency = saturate(nr.a);
+    } else {
+        fs.normal_ts    = float3(0.0f, 0.0f, 1.0f);
+        fs.roughness    = 0.72f;
+        fs.translucency = 0.48f;
+    }
 
     float3 sun_dir = bow_mood_sun_dir(fr, mood);
-    float3 V = pbr_safe_normalize(fr.cam_time.xyz - in.wp, float3(0.0f, 0.0f, 1.0f));
 
     // Two-sided card normal blended with smooth spherical canopy normal for painterly 3D volume.
     float face_s = is_front ? 1.0f : -1.0f;
@@ -1902,15 +2005,19 @@ fragment float4 foliage_v5_fs(
         sh *= bow_orrery_umbra(in.wp, sun_dir, float3(VFX_ORRERY_CX, VFX_ORRERY_CY, VFX_ORRERY_CZ), 1.0f);
     }
 
+    (void)brdf_lut;
     PbrLightResult dir = pbr_eval_direct_split(surf, V, sun_dir, bow_mood_sun_radiance(mood), false);
-    PbrLightResult ibl = pbr_eval_ibl_split(surf, V, sky_ibl, brdf_lut, clamp_samp, clamp_samp, 1.02f);
+    float3 irr = sky_ibl.sample(clamp_samp, surf.normal_ws, level(kPbrSkyIblMaxMip)).rgb;
+    float3 mao = gtao_multibounce(surf.ao, surf.albedo);
+    float3 sss_c = mix(surf.albedo, surf.albedo * float3(1.25f, 1.12f, 0.65f), 0.35f);
+    float3 ibl_sum = irr * (surf.albedo * 0.99f + sss_c * (surf.translucency * 0.14f) + float3(0.018f)) * (mao * 1.02f);
     float3 ibl_tint = bow_mood_ibl_tint(surf.normal_ws, mood);
     float3 col = (dir.diffuse + dir.specular) * sh
                + dir.sss * mix(0.22f, 1.0f, sh)
-               + pbr_light_sum(ibl) * ibl_tint;
+               + ibl_sum * ibl_tint;
     col = bow_soft_cap(col, 2.35f);
 
-    if (v3.vfx_on != 0u && v3.light_count > 0u && fr.width > 0u && fr.height > 0u) {
+    if (v3.vfx_on != 0u && v3.light_count > 0u && cam_d2 < (36.0f * 36.0f) && fr.width > 0u && fr.height > 0u) {
         float2 suv = in.pos.xy / float2(float(fr.width), float(fr.height));
         float view_z = -(fr.view_mat * float4(in.wp, 1.0f)).z;
         uint dummy_cnt = 0u;
@@ -2015,7 +2122,7 @@ fragment float4 platform_fs(
         mw = max(mw, smoothstep(0.62f, 0.90f, n_up) * 0.50f) * (1.0f - step_rim * 0.75f);
         if (mw > 0.025f) {
             const float ms = 0.50f;
-            PbrSample sm = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
+            PbrSample sm = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, kPbrLinSamp,
                                               in.wp.xz * ms, ddx_xz * ms, ddy_xz * ms, PBR_MAT_MOSS);
             float4 mbw = pbr_height_weights4(float4(1.0f - mw, mw, 0.0f, 0.0f),
                                              float4(surf_h, sm.height, 0.0f, 0.0f), 0.20f);
@@ -2034,7 +2141,7 @@ fragment float4 platform_fs(
             pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
             in.wp, geom_n, 0.52f, PBR_MAT_ASHLAR_STONE, 5.0f, 0.85f, false);
         PbrTriplanarSample tm = pbr_sample_triplanar(
-            pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
+            pbr_albedo_ao, pbr_nrm_rh, kPbrAniso2,
             in.wp, geom_n, 0.65f, PBR_MAT_FORGED_METAL, 5.0f, 0.85f, false);
         float metal_w = mix(0.32f, 0.58f, smoothstep(0.45f, 0.82f, ts.height));
         float3 dark_stone = ts.albedo * float3(0.42f, 0.43f, 0.48f);
@@ -2150,7 +2257,9 @@ fragment float4 platform_fs(
     }
     surf.roughness = pbr_geometric_specular_aa(surf.normal_ws, surf.roughness);
 
-    float sh = sample_shadow(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, geom_n, sun_dir);
+    float sh = (cam_dist < 42.0f)
+        ? sample_shadow(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, geom_n, sun_dir)
+        : sample_shadow_fast(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, geom_n, sun_dir, 1.0f);
     if (v3.vfx_on != 0u) {
         sh *= bow_orrery_umbra(in.wp, sun_dir, float3(VFX_ORRERY_CX, VFX_ORRERY_CY, VFX_ORRERY_CZ), 1.0f);
     }
@@ -2163,7 +2272,7 @@ fragment float4 platform_fs(
     float3 col = (dir.diffuse + dir.specular) * sh + pbr_light_sum(ibl) + emissive;
 
     uint cluster_cnt = 0u;
-    if (v3.vfx_on != 0u && v3.light_count > 0u && fr.width > 0u && fr.height > 0u) {
+    if (v3.vfx_on != 0u && v3.light_count > 0u && cam_dist < 90.0f && fr.width > 0u && fr.height > 0u) {
         float2 suv = in.pos.xy / float2(float(fr.width), float(fr.height));
         float view_z = -(fr.view_mat * float4(in.wp, 1.0f)).z;
         col += bow_eval_clustered_lights_pbr(v3, lights, clusters, suv, view_z,
@@ -2201,6 +2310,22 @@ vertex GrassOut grass_vs(
     constant BowMood &mood [[buffer(12)]]
 ) {
     GrassInst g = insts[iid];
+    float3 to_g = float3(g.x, g.y, g.z) - fr.cam_time.xyz;
+    float g_d2 = dot(to_g, to_g);
+    if (g_d2 > (68.0f * 68.0f)) {
+        GrassOut oc = {};
+        oc.pos = float4(0.0f, 0.0f, -2.0f, 1.0f);
+        return oc;
+    }
+    float4 gc = fr.view_proj * float4(g.x, g.y + g.height * 0.5f, g.z, 1.0f);
+    if (gc.w < -1.0f || fabs(gc.x) > gc.w + 1.5f || fabs(gc.y) > gc.w + 1.5f) {
+        GrassOut oc = {};
+        oc.pos = float4(0.0f, 0.0f, -2.0f, 1.0f);
+        return oc;
+    }
+    if (g_d2 > (52.0f * 52.0f)) {
+        g.height *= 1.0f - smoothstep(52.0f, 68.0f, sqrt(g_d2));
+    }
     // vid 0,1 -> base; 2,3 -> mid; 4 -> tip
     float t = (vid < 2u) ? 0.0f : ((vid < 4u) ? 0.52f : 1.0f);
     float side = (vid == 4u) ? 0.0f : ((vid & 1u) == 0u ? -1.0f : 1.0f);
@@ -2254,13 +2379,15 @@ vertex GrassOut grass_vs(
 
     float4 cp = fr.view_proj * float4(wp, 1.0f);
     float3 vfx_irr = float3(0.0f);
-    if (v3.vfx_on != 0u && v3.light_count > 0u && cp.w > 1e-3f) {
+    if (v3.vfx_on != 0u && v3.light_count > 0u && g_d2 < (45.0f * 45.0f) && cp.w > 1e-3f) {
         float2 ndc = cp.xy / cp.w;
+        if (fabs(ndc.x) <= 1.05f && fabs(ndc.y) <= 1.05f) {
         float2 suv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
         float view_z = -(fr.view_mat * float4(wp, 1.0f)).z;
         vfx_irr = bow_eval_clustered_lights(v3, lights, clusters, suv, view_z,
                                             wp, float3(0.0f, 1.0f, 0.0f), float3(0.0f, 1.0f, 0.0f),
                                             float3(1.0f), 0.0f, 1.0f, 0.45f, 3.0f);
+        }
     }
 
     GrassOut o;
@@ -3255,8 +3382,12 @@ fragment float4 composite_fs(
         float emit_protect = smoothstep(1.8f, 2.5f, luma);
         hdr *= mix(ao_col, float3(1.0f), emit_protect);
 
-        float3 vol = bow_upsample_vol_sun(vol_sun_tex, depth_tex, uv_eff, z_lin_eff);
-        hdr += min(vol, float3(3.0f)) * vol_k;
+        if (vol_k > 0.002f) {
+            float3 vol = (z_lin_eff > 36.0f)
+                ? max(vol_sun_tex.sample(samp, uv_eff, level(0)).rgb, float3(0.0f))
+                : bow_upsample_vol_sun(vol_sun_tex, depth_tex, uv_eff, z_lin_eff);
+            hdr += min(vol, float3(3.0f)) * vol_k;
+        }
     }
 
     float3 bloom = bloom_tex.sample(samp, in.uv).rgb;

@@ -246,9 +246,9 @@ constant float4 kWbCulledPos    = float4(0.0f, 0.0f, -2.0f, 1.0f);
 
 /* Corrupted / Enemy / Orrery (NO cyan / bright blue!) */
 constant float3 kColObsidian    = float3(0.018f, 0.011f, 0.014f);
-constant float3 kColBloodDeep   = float3(0.75f,  0.035f, 0.025f);
-constant float3 kColBloodCrim   = float3(2.90f,  0.14f,  0.085f);
-constant float3 kColMagmaEmber  = float3(4.80f,  0.92f,  0.12f);
+constant float3 kColBloodDeep   = float3(0.58f,  0.012f, 0.004f);
+constant float3 kColBloodCrim   = float3(2.15f,  0.042f, 0.008f);
+constant float3 kColMagmaEmber  = float3(3.95f,  0.58f,  0.032f);
 constant float3 kColDarkAmber   = float3(1.85f,  0.46f,  0.07f);
 constant float3 kColEclipseVoid = float3(0.055f, 0.012f, 0.038f);
 
@@ -489,27 +489,28 @@ vertex ShrineBeamOut shrine_beam_vs(
         if ((params.flags & WB_BEAM_FLAG_ECLIPSE_LOCK) != 0u) ecl_lock = 1.0f;
 
         /* Bound shrines hold a taut crimson tether; purifying surges a gold lance;
-         * lit shrines dissolve the tether (leaving only a faint harmonic thread,
-         * or re-locking in blazing gold during the Eclipse prologue). */
-        float bound_w = 1.0f - smoothstep(0.75f, 1.0f, purity);
-        float pur_w   = (sh.phase == SHRINE_PHASE_PURIFYING) ? 1.45f : 0.0f;
-        float lit_w   = (sh.phase == SHRINE_PHASE_LIT) ? mix(0.14f, 1.35f, ecl_lock) : 0.0f;
-        float vis     = max(max(bound_w, pur_w), lit_w);
+         * once unbound/purified (LIT), the chain is snapped & gone (only the
+         * vertical golden beacon pillar rises). */
+        (void)ecl_lock;
+        if (sh.phase == SHRINE_PHASE_LIT) return o;
+        float bound_w = 1.0f - smoothstep(0.75f, 0.98f, purity);
+        float pur_w   = (sh.phase == SHRINE_PHASE_PURIFYING) ? 1.35f : 0.0f;
+        float vis     = max(bound_w, pur_w);
         if (vis <= 0.01f) return o;
 
         p0 = float3(sh.px, sh.py + 4.2f, sh.pz);
         p1 = wb_orrery_pos(frame, params.orrery_cy);
 
-        /* Taut subtle catenary sag on bound chains; zero sag when purifying/locked */
-        sag_m = mix(1.15f, 0.0f, saturate(purity + ecl_lock));
-        float ritual_boost = (sh.phase == SHRINE_PHASE_RITUAL) ? 1.45f
-                           : ((sh.phase == SHRINE_PHASE_PURIFYING) ? 1.85f : 1.0f);
+        /* Taut subtle catenary sag on bound chains; zero sag when purifying */
+        sag_m = mix(1.05f, 0.0f, saturate(purity));
+        float ritual_boost = (sh.phase == SHRINE_PHASE_RITUAL) ? 1.35f
+                           : ((sh.phase == SHRINE_PHASE_PURIFYING) ? 1.65f : 1.0f);
         vib_m = (sh.phase == SHRINE_PHASE_RITUAL || sh.phase == SHRINE_PHASE_PURIFYING)
-              ? 0.22f : 0.06f;
+              ? 0.20f : 0.05f;
 
-        /* Slightly wider near both anchor sockets (shrine crystal & Orrery) */
-        float end_flare = 1.0f + 0.45f * exp2(-18.0f * s) + 0.65f * exp2(-16.0f * (1.0f - s));
-        half_w = mix(1.35f, 0.95f, purity) * end_flare * mix(1.0f, 1.30f, ecl_lock);
+        /* ~32% slimmer taut tether with subtle flare at anchor sockets */
+        float end_flare = 1.0f + 0.28f * exp2(-18.0f * s) + 0.38f * exp2(-16.0f * (1.0f - s));
+        half_w = mix(0.92f, 0.64f, purity) * end_flare;
         gain  *= vis * mood_beam * ritual_boost;
         if (params.flare_shrine_idx == iid && params.wind_flare > 0.0f) {
             gain *= 1.0f + 0.65f * saturate(params.wind_flare);
@@ -543,11 +544,11 @@ vertex ShrineBeamOut shrine_beam_vs(
             flare = 1.0f + 1.2f * saturate(params.wind_flare);
         }
 
-        /* Gently widens upward like a soft cathedral sun-shaft */
-        float base_r = mix(1.80f, 2.75f, purity);
-        half_w = base_r * mix(0.85f, 1.65f, s) * (1.0f + 0.20f * (flare - 1.0f));
-        float overdrive = (sh.overdrive_s > 0.0f) ? 1.35f : 1.0f;
-        gain *= near_fade * flare * overdrive * mix(0.72f, 1.25f, purity) * mood_beam;
+        /* Slim, ethereal cathedral sun-shaft (~45% slimmer when purified) */
+        float base_r = mix(1.20f, 1.50f, purity);
+        half_w = base_r * mix(0.82f, 1.38f, s) * (1.0f + 0.18f * (flare - 1.0f));
+        float overdrive = (sh.overdrive_s > 0.0f) ? 1.22f : 1.0f;
+        gain *= near_fade * flare * overdrive * mix(0.58f, 0.78f, purity) * mood_beam;
         if (gain <= 0.005f) return o;
     } else {
         /* ---- 8..17: Delicate vertical discovery pillars for unclaimed Relics ---- */
@@ -639,35 +640,37 @@ fragment half4 shrine_beam_fs(
         float dist_m = s * in.span_m;
         float end_fade = smoothstep(0.0f, 0.035f, s) * (1.0f - smoothstep(0.955f, 1.0f, s));
 
-        /* 3 counter-braided helical energy strands siphoning upward to the Orrery */
-        float twist = dist_m * 0.62f - t * 2.8f + in.phase_f;
-        float y0 = 0.34f * sin(twist);
-        float y1 = 0.34f * sin(twist + 2.094395f);
-        float y2 = 0.34f * sin(twist + 4.188790f);
+        /* 3 tight counter-braided helical energy strands siphoning upward to the Orrery */
+        float twist = dist_m * 0.78f - t * 3.2f + in.phase_f;
+        float y0 = 0.25f * sin(twist);
+        float y1 = 0.25f * sin(twist + 2.094395f);
+        float y2 = 0.25f * sin(twist + 4.188790f);
         float z0 = 0.5f + 0.5f * cos(twist);
         float z1 = 0.5f + 0.5f * cos(twist + 2.094395f);
         float z2 = 0.5f + 0.5f * cos(twist + 4.188790f);
 
-        float st0 = exp2(-62.0f * (y - y0) * (y - y0)) * (0.55f + 0.65f * z0);
-        float st1 = exp2(-62.0f * (y - y1) * (y - y1)) * (0.55f + 0.65f * z1);
-        float st2 = exp2(-62.0f * (y - y2) * (y - y2)) * (0.55f + 0.65f * z2);
+        float st0 = exp2(-118.0f * (y - y0) * (y - y0)) * (0.48f + 0.72f * z0);
+        float st1 = exp2(-118.0f * (y - y1) * (y - y1)) * (0.48f + 0.72f * z1);
+        float st2 = exp2(-118.0f * (y - y2) * (y - y2)) * (0.48f + 0.72f * z2);
         float braid = st0 + st1 + st2;
 
-        /* Interlocking taut chain-link cadence + upward-traveling siphon pulses */
-        float link_wave = 0.58f + 0.42f * cos(dist_m * 2.35f - t * 1.4f + in.phase_f);
-        float siphon    = pow(max(0.5f + 0.5f * sin(dist_m * 0.24f - t * 5.2f + in.phase_f), 1e-4f), 6.0f);
+        /* Interlocking taut chain-link cadence + dual animated energy-pulse flow */
+        float link_wave = 0.52f + 0.48f * cos(dist_m * 2.55f - t * 1.8f + in.phase_f);
+        float siphon    = pow(max(0.5f + 0.5f * sin(dist_m * 0.28f - t * 5.6f + in.phase_f), 1e-4f), 6.0f);
+        float pulse2    = pow(max(0.5f + 0.5f * sin(dist_m * 0.62f - t * 8.8f + in.phase_f * 1.7f), 1e-4f), 8.0f);
+        float flow_p    = siphon * 0.85f + pulse2 * 0.55f;
         float n         = wb_noise2(float2(dist_m * 0.35f - t * 1.9f, y * 2.8f + in.phase_f));
 
-        float core = exp2(-28.0f * ay * ay);
-        float halo = exp2(-3.2f * ay * ay) * (0.55f + 0.45f * n);
+        float core = exp2(-58.0f * ay * ay);
+        float halo = exp2(-4.8f * ay * ay) * (0.55f + 0.45f * n);
 
-        /* Corrupted: smoldering blood-crimson / dark-amber with obsidian-smoke weight */
-        float3 c_corrupt = kColBloodDeep * (halo * 0.55f)
-                         + kColBloodCrim * (braid * link_wave * 0.95f + core * 0.55f)
-                         + kColDarkAmber * (braid * (0.35f + 0.65f * n) * 0.45f)
-                         + kColMagmaEmber * (siphon * (core * 1.15f + braid * 0.55f));
-        float a_corrupt = saturate((exp2(-11.0f * ay * ay) * 0.26f + braid * 0.10f)
-                                   * link_wave * (1.0f - 0.35f * eclipse));
+        /* Corrupted: sharp braided blood-crimson / molten-amber core (avoids AgX salmon wash) */
+        float3 c_corrupt = kColBloodDeep * (halo * 0.42f)
+                         + kColBloodCrim * (braid * link_wave * 0.78f + core * 0.48f)
+                         + kColDarkAmber * (braid * (0.25f + 0.55f * n) * 0.28f)
+                         + kColMagmaEmber * (core * (0.22f + flow_p * 0.85f) + braid * flow_p * 0.42f);
+        float a_corrupt = saturate((exp2(-14.0f * ay * ay) * 0.34f + braid * 0.14f)
+                                   * link_wave * (1.0f - 0.30f * eclipse));
 
         /* Purified / Eclipse-locked: radiant warm pale-gold braided sunstring */
         float3 c_pure = kColPaleGold * (halo * 0.48f + braid * 0.72f)
@@ -710,29 +713,30 @@ fragment half4 shrine_beam_fs(
         float fil = 0.5f + 0.5f * sin(y * 14.0f + sin(s * 5.0f - t * 0.9f + in.phase_f) * 1.4f);
         fil = fil * fil * exp2(-5.5f * ay * ay);
 
-        float core = exp2(-22.0f * ay * ay);
-        float mid  = exp2(-5.2f * ay * ay);
-        float halo = exp2(-1.85f * ay * ay);
+        float core = exp2(-52.0f * ay * ay);
+        float mid  = exp2(-8.8f * ay * ay);
+        float halo = exp2(-2.5f * ay * ay);
 
         float pulse = 0.88f + 0.12f * sin(t * 1.9f + in.phase_f);
 
-        /* Unlit: subtle smoldering crimson-amber waypoint pillar */
-        float3 c_unlit = kColBloodCrim * (mid * 0.34f + halo * 0.14f)
-                       + kColDarkAmber * (core * 0.62f + fil * 0.22f)
-                       + kColMagmaEmber * (core * 0.25f * (1.0f - s));
+        /* Unlit: deep smoldering blood-crimson / molten-amber waypoint pillar */
+        float3 c_unlit = kColBloodDeep * (mid * 0.42f + halo * 0.16f)
+                       + kColBloodCrim * (core * 0.38f + mid * 0.16f)
+                       + kColDarkAmber * (core * 0.28f + fil * 0.14f)
+                       + kColMagmaEmber * (core * 0.18f * (1.0f - s));
 
-        /* Purified: radiant warm pale-gold beacon dissolving gently into the sky */
-        float3 c_lit = kColPaleGold * (mid * 0.52f + halo * 0.22f + fil * 0.30f)
-                     + kColSunGold  * (core * 0.55f)
-                     + kColIvoryHot * (core * 0.52f * (0.45f + 0.55f * (1.0f - s)));
+        /* Purified: crisp delicate golden-ivory core + soft ethereal low-alpha outer glow */
+        float3 c_lit = kColPaleGold * (mid * 0.22f + halo * 0.08f + fil * 0.14f)
+                     + kColSunGold  * (core * 0.42f + mid * 0.12f)
+                     + kColIvoryHot * (core * 0.30f * (0.45f + 0.55f * (1.0f - s)));
 
         /* Subtle soft base bloom where pillar meets the shrine altar */
-        float base_bloom = exp2(-20.0f * s) * exp2(-3.0f * ay * ay);
+        float base_bloom = exp2(-22.0f * s) * exp2(-4.5f * ay * ay);
         float3 rgb = mix(c_unlit, c_lit, in.purity) * (shimmer * pulse)
-                   + mix(kColDarkAmber, kColPaleGold, in.purity) * (base_bloom * 0.55f);
+                   + mix(kColBloodCrim * 0.65f, kColSunGold, in.purity) * (base_bloom * 0.34f);
 
         float mask = edge * base_in * sky_out * in.gain;
-        return half4(half3(clamp(rgb * mask, 0.0f, 18.0f)), 0.0h);
+        return half4(half3(clamp(rgb * mask, 0.0f, 9.5f)), 0.0h);
     }
 
     /* ---- Unclaimed Relic Delicate Vertical Discovery Pillar ---- */
@@ -1019,12 +1023,15 @@ vertex AllyVolleyOut ally_volley_vs(
     float  cam_d   = max(length(to_cam), 1e-3f);
     float3 side    = wb_safe_norm(cross(tan_v, to_cam / cam_d), float3(0.0f, 1.0f, 0.0f));
 
-    /* Sleek tapered streak: crisp glowing head, slender vanishing tail */
+    /* Razor-sharp tapered golden arrow (~45% sleeker, clamped max screen width, near-cam fade) */
     float impact_t = saturate((u_head - 0.96f) / 0.10f);
-    float half_w   = mix(0.025f, 0.155f, s * s) * (1.0f + 0.85f * impact_t * s);
-    float min_hw   = wb_meters_per_px(frame, cam_d) * mix(0.55f, 1.25f, s);
-    float w_draw   = max(half_w, min_hw);
-    float w_att    = clamp(half_w / w_draw, 0.32f, 1.0f);
+    float half_w   = mix(0.013f, 0.082f, s * s) * (1.0f + 0.50f * impact_t * s);
+    float mpp      = wb_meters_per_px(frame, cam_d);
+    float min_hw   = mpp * mix(0.45f, 0.95f, s);
+    float max_hw   = mpp * mix(1.35f, 3.40f, s);
+    float w_draw   = clamp(half_w, min_hw, max_hw);
+    float w_att    = (w_draw > half_w) ? clamp(half_w / w_draw, 0.35f, 1.0f) : 1.0f;
+    float cam_fade = smoothstep(0.8f, 4.0f, cam_d);
 
     float birth_f  = smoothstep(0.0f, 0.05f, u_head);
     float death_f  = 1.0f - smoothstep(1.0f, 1.0f + 0.12f / my_flight, u_head);
@@ -1036,7 +1043,7 @@ vertex AllyVolleyOut ally_volley_vs(
     float4x4 vp = wb_mat4(frame.view_proj);
     o.pos   = vp * float4(wp, 1.0f);
     o.uv    = float2(s, side_sign);
-    o.gain  = params.intensity * birth_f * death_f * w_att * wb_vfx_gain(mood);
+    o.gain  = params.intensity * birth_f * death_f * cam_fade * w_att * wb_vfx_gain(mood);
     o.flash = saturate(launch_g * 0.7f + impact_g * 1.15f);
     o.warm  = r_lat;
     return o;
@@ -1048,21 +1055,21 @@ fragment half4 ally_volley_fs(AllyVolleyOut in [[stage_in]]) {
     float s  = saturate(in.uv.x); /* 0 = tail, 1 = arrowhead */
     float ay = fabs(in.uv.y);
 
-    float core = exp2(-18.0f * ay * ay);
-    float halo = exp2(-3.1f * ay * ay);
-    float edge = 1.0f - smoothstep(0.75f, 1.0f, ay);
+    float core = exp2(-28.0f * ay * ay);
+    float halo = exp2(-5.4f * ay * ay);
+    float edge = 1.0f - smoothstep(0.72f, 1.0f, ay);
 
-    /* Tapered streak + razor-bright blazing arrowhead tip */
-    float tail_env = pow(max(s, 1e-4f), 1.85f) * (1.0f - smoothstep(0.96f, 1.0f, s));
-    float head_tip = exp2(-42.0f * (s - 0.91f) * (s - 0.91f));
+    /* Tapered streak + razor-bright blazing golden arrowhead tip */
+    float tail_env = pow(max(s, 1e-4f), 1.95f) * (1.0f - smoothstep(0.96f, 1.0f, s));
+    float head_tip = exp2(-50.0f * (s - 0.91f) * (s - 0.91f));
 
     float3 tail_col = mix(kColDarkAmber, kColSunGold, s);
-    float3 body_col = mix(kColSunGold, kColPaleGold, in.warm * 0.55f);
-    float3 rgb = tail_col * (halo * tail_env * 0.72f)
-               + body_col * (core * tail_env * 1.35f)
-               + kColIvoryHot * ((core * head_tip * 1.65f) + (halo * head_tip * in.flash * 0.95f));
+    float3 body_col = mix(kColSunGold, kColPaleGold, in.warm * 0.45f);
+    float3 rgb = tail_col * (halo * tail_env * 0.46f)
+               + body_col * (core * tail_env * 1.15f)
+               + kColIvoryHot * ((core * head_tip * 1.12f) + (halo * head_tip * in.flash * 0.52f));
 
-    rgb = clamp(rgb * (edge * in.gain), 0.0f, 24.0f);
+    rgb = clamp(rgb * (edge * in.gain), 0.0f, 13.5f);
     return half4(half3(rgb), 0.0h);
 }
 
@@ -1311,17 +1318,23 @@ fragment half4 hero_prop_fs(
         float vein  = 0.5f + 0.5f * sin(in.lp.y * 5.2f - t * 2.4f + gr0 * 4.5f + seed_ph);
         vein = vein * vein;
 
-        float3 alb_corrupt = float3(0.14f, 0.012f, 0.016f);
+        float3 alb_corrupt = float3(0.08f, 0.003f, 0.002f);
         float3 alb_pure    = float3(0.68f, 0.48f,  0.18f);
         albedo   = mix(alb_corrupt, alb_pure, purity);
-        metallic = mix(0.08f, 0.25f, purity);
-        rough    = clamp(mix(0.20f, 0.14f, purity) + 0.08f * gr0, 0.10f, 0.32f);
-        f0       = mix(float3(0.08f, 0.03f, 0.03f), float3(0.24f, 0.18f, 0.08f), purity);
+        metallic = mix(0.06f, 0.25f, purity);
+        rough    = clamp(mix(0.24f, 0.14f, purity) + 0.08f * gr0, 0.10f, 0.36f);
+        f0       = mix(float3(0.032f, 0.006f, 0.003f), float3(0.24f, 0.18f, 0.08f), purity);
 
-        float3 hot_col = mix(kColMagmaEmber, kColIvoryHot, smoothstep(0.35f, 1.0f, purity));
         float  ew      = max(emiss_w, 0.45f);
-        float  part_b  = (part_id == 1u) ? 1.35f : 0.95f;
-        emit = (energy_col * (0.55f + 0.75f * vein) + hot_col * (0.35f * fres + 0.30f * vein * vein))
+        float  part_b  = (part_id == 1u) ? 1.25f : 0.95f;
+        /* Deep blood-crimson core + smoldering molten-ember veins (stays rich under AgX, never salmon-pink) */
+        float3 deep_crim = float3(1.12f, 0.014f, 0.002f);
+        float3 hot_ember = float3(2.85f, 0.32f,  0.010f);
+        float3 emit_c    = deep_crim * (0.34f + 0.78f * vein + 0.26f * ndv_c)
+                         + hot_ember * (0.24f * fres + 0.52f * vein * vein);
+        float3 emit_p    = energy_col * (0.55f + 0.75f * vein)
+                         + kColIvoryHot * (0.35f * fres + 0.30f * vein * vein);
+        emit = mix(emit_c * 0.72f, emit_p, smoothstep(0.0f, 1.0f, purity))
              * (ew * part_b * heart * em_gain);
     } else {
         /* mat_id == 4: dark carved basalt / forged iron */
@@ -1389,9 +1402,11 @@ fragment half4 hero_prop_fs(
     float3 rvec = reflect(-v, nb);
     float3 env  = mix(hemi_gnd * 1.4f, hemi_sky * 1.9f, saturate(rvec.y * 0.5f + 0.5f))
                 + sun_col * (pow(max(saturate(dot(rvec, sun_dir)), 1e-4f), 10.0f) * 0.38f);
-    float3 amb  = (kd * albedo * hemi * 1.12f + F_v * env * (0.35f + 0.65f * (1.0f - rough))) * ao;
+    /* Suppress cool-blue sky reflection/rim on corrupted crimson crystals so AgX stays blood-crimson */
+    float  crys_env_w = (mat_id == 3u) ? mix(0.18f, 1.0f, purity) : 1.0f;
+    float3 amb  = (kd * albedo * hemi * 1.12f + F_v * env * ((0.35f + 0.65f * (1.0f - rough)) * crys_env_w)) * ao;
     float  rim  = pow(max(1.0f - saturate(ndv), 1e-4f), 3.2f) * saturate(nb.y * 0.5f + 0.5f);
-    float3 lit_rim = rim_col * (rim * rim_str * ao);
+    float3 lit_rim = rim_col * (rim * rim_str * ao * crys_env_w);
 
     float3 col = amb + lit_sun + lit_local + lit_rim + emit;
 

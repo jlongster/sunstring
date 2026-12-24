@@ -746,9 +746,9 @@ vertex EdDbgLineVOut ed_dbg_lines_vs(
 }
 
 fragment half4 ed_dbg_lines_fs(
-    EdDbgLineVOut          in        [[stage_in]],
-    constant EdGizmoFrame &gf        [[buffer(0)]],
-    texture2d<float>       depth_tex [[texture(0)]]
+    EdDbgLineVOut                in        [[stage_in]],
+    constant EdGizmoFrame       &gf        [[buffer(0)]],
+    depth2d<float, access::read> depth_tex [[texture(0)]]
 ) {
     float2 uv = in.pos.xy / max(float2(gf.vp_px[0], gf.vp_px[1]), float2(1.0f));
     uint rw = depth_tex.get_width();
@@ -756,7 +756,7 @@ fragment half4 ed_dbg_lines_fs(
     float atten = 1.0f;
     if (rw > 0u && rh > 0u) {
         uint2 tc = uint2(clamp(uv * float2(rw, rh), float2(0.0f), float2(float(rw - 1u), float(rh - 1u))));
-        float d_buf = depth_tex.read(tc).x;
+        float d_buf = depth_tex.read(tc);
         float scene_ndc = ed_depth_to_ndc(d_buf);
         if (scene_ndc >= 0.0f && in.z_ndc > scene_ndc + 0.00025f) {
             atten = 0.22f; /* soft X-ray depth cue when behind geometry */
@@ -786,29 +786,29 @@ fragment half4 ed_dbg_sdf_overlay_fs(
     EdDbgFsVOut                   in          [[stage_in]],
     constant EdGizmoFrame        &gf          [[buffer(0)]],
     constant EdDebugOverlayParams &p          [[buffer(1)]],
-    texture2d<float>              depth_tex   [[texture(0)]],
+    depth2d<float, access::read>  depth_tex   [[texture(0)]],
     texture2d<float>              terrain_sdf [[texture(1)]],
     sampler                       lin_clamp   [[sampler(0)]]
 ) {
     uint rw = depth_tex.get_width();
     uint rh = depth_tex.get_height();
-    if (rw == 0u || rh == 0u) discard_fragment();
+    if (rw == 0u || rh == 0u) return half4(0.0h);
 
     uint2 tc = uint2(clamp(in.uv * float2(rw, rh), float2(0.0f), float2(float(rw - 1u), float(rh - 1u))));
-    float z_ndc = ed_depth_to_ndc(depth_tex.read(tc).x);
-    if (z_ndc < 0.0f) discard_fragment();
+    float z_ndc = ed_depth_to_ndc(depth_tex.read(tc));
+    if (z_ndc < 0.0f) return half4(0.0h);
 
     float4x4 ivp = horde_mat4_from_arr(gf.inv_view_proj);
     float2 ndc = float2(in.uv.x * 2.0f - 1.0f, 1.0f - in.uv.y * 2.0f);
     float4 wp4 = ivp * float4(ndc, z_ndc, 1.0f);
-    if (abs(wp4.w) < 1e-6f) discard_fragment();
+    if (abs(wp4.w) < 1e-6f) return half4(0.0h);
     float3 wp = wp4.xyz / wp4.w;
 
     float2 tuv = horde_world_to_uv(wp.xz);
-    if (tuv.x < 0.0f || tuv.x > 1.0f || tuv.y < 0.0f || tuv.y > 1.0f) discard_fragment();
+    if (tuv.x < 0.0f || tuv.x > 1.0f || tuv.y < 0.0f || tuv.y > 1.0f) return half4(0.0h);
 
     float4 ts = terrain_sdf.sample(lin_clamp, tuv, level(0.0f));
-    if (abs(wp.y - ts.x) > 0.65f) discard_fragment();
+    if (abs(wp.y - ts.x) > 0.65f) return half4(0.0h);
 
     float sdf  = ts.y;
     float iso  = max(p.sdf_iso_step_m, 0.5f);
@@ -821,6 +821,6 @@ fragment half4 ed_dbg_sdf_overlay_fs(
     float  a   = (sdf < 0.0f ? 0.16f : 0.0f) + iso_line * 0.28f + zero_line * 0.75f;
     float  dist_fade = 1.0f - smoothstep(p.focus_pos_r.w * 0.7f, p.focus_pos_r.w, length(wp.xz - p.focus_pos_r.xz));
     a = clamp(a * dist_fade, 0.0f, 0.85f);
-    if (a < 0.004f) discard_fragment();
+    if (a < 0.004f) return half4(0.0h);
     return half4(half3(col * a), half(a));
 }

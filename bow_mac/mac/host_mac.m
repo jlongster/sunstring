@@ -3106,7 +3106,8 @@ static MeshBuf build_viewmodel_mesh(void) {
 
     /* 3. Allied Dawn-army golden arcing arrow volleys. */
     uint32_t allyAlive = MAX(hud->ally_count, _slotAudioFrame[slot].ally_alive);
-    if (_pAllyVolley && (allyAlive > 20u || _cfg.demo_clash != 0u || _clashActive)) {
+    uint32_t hordeAlive = MAX(fr->horde_alive, _slotAudioFrame[slot].horde_alive);
+    if (_pAllyVolley && allyAlive > 20u && hordeAlive > 0u) {
         float sy = bow_terrain_height(0.0f, 16.0f) + 1.8f;
         float dy = bow_terrain_height(0.0f, -24.0f) + 1.0f;
         WbVolleyParams vp = {
@@ -3449,7 +3450,7 @@ static MeshBuf build_viewmodel_mesh(void) {
             .sun_color_intensity = { scR, scG, scB, volOn ? volI : 0.0f },
             .proj_params         = { invP0, invP5, VFX_NEAR_Z, VFX_FAR_Z },
             .gtao_params         = { 1.6f, 1.65f, gtaoOn ? gtaoS : 0.0f, 1.0f },
-            .gtao_fade           = { 80.0f, 180.0f, 0.615f, 128.0f },
+            .gtao_fade           = { 70.0f, 150.0f, 0.615f, 80.0f },
             .vol_params          = { volD, volF, volG, 160.0f },
             .frame_flags         = { fr->tick, 0u, 0u, 0u },
         };

@@ -4,7 +4,7 @@
   "epigraph": "THE HELD HOUR",
   "credit": "Built overnight in Blood + Metal 3.2 · Real-time M1 Pro footage",
   "description": "76-second, 17-shot + outro escalating 1080p60 real-footage trailer for SUNSTRING (100% live bow_mac capture).",
-  "total_duration": 76.0,
+  "total_duration": 76,
   "defaults": {
     "width": 1920,
     "height": 1080,
@@ -26,72 +26,110 @@
     {
       "id": "act1",
       "name": "Act I — Serene / Story Hook",
-      "start": 0.0,
-      "end": 14.0,
+      "start": 0,
+      "end": 14,
       "bpm": 72,
-      "intensity": [0.05, 0.18],
-      "mood": [0],
-      "target_rms_db": -24.0
+      "intensity": [
+        0.05,
+        0.18
+      ],
+      "mood": [
+        0
+      ],
+      "target_rms_db": -24
     },
     {
       "id": "act2",
       "name": "Act II — Glowing Particle Showcase",
-      "start": 14.0,
-      "end": 28.0,
+      "start": 14,
+      "end": 28,
       "bpm": 104,
-      "intensity": [0.22, 0.48],
-      "mood": [0, 1],
-      "target_rms_db": -18.0
+      "intensity": [
+        0.22,
+        0.48
+      ],
+      "mood": [
+        0,
+        1
+      ],
+      "target_rms_db": -18
     },
     {
       "id": "act3",
       "name": "Act III — Real Gameplay vs Rigged Creatures",
-      "start": 28.0,
-      "end": 44.0,
+      "start": 28,
+      "end": 44,
       "bpm": 118,
-      "intensity": [0.50, 0.68],
-      "mood": [1, 2],
-      "target_rms_db": -14.0
+      "intensity": [
+        0.5,
+        0.68
+      ],
+      "mood": [
+        1,
+        2
+      ],
+      "target_rms_db": -14
     },
     {
       "id": "act4",
       "name": "Act IV — Huge ECS Army Clash",
-      "start": 44.0,
-      "end": 58.0,
+      "start": 44,
+      "end": 58,
       "bpm": 128,
-      "intensity": [0.70, 0.85],
-      "mood": [2, 3],
-      "target_rms_db": -11.0
+      "intensity": [
+        0.7,
+        0.85
+      ],
+      "mood": [
+        2,
+        3
+      ],
+      "target_rms_db": -11
     },
     {
       "id": "act5",
       "name": "Act V — Completely Unhinged Finale",
-      "start": 58.0,
+      "start": 58,
       "end": 67.2,
       "bpm": 138,
-      "intensity": [0.88, 1.00],
-      "mood": [3],
+      "intensity": [
+        0.88,
+        1
+      ],
+      "mood": [
+        3
+      ],
       "target_rms_db": -8.5
     },
     {
       "id": "breath",
       "name": "Eclipse Breath (Smash-Cut Silence)",
       "start": 67.2,
-      "end": 68.0,
+      "end": 68,
       "bpm": 0,
-      "intensity": [0.0, 0.0],
-      "mood": [3],
-      "target_rms_db": -38.0
+      "intensity": [
+        0,
+        0
+      ],
+      "mood": [
+        3
+      ],
+      "target_rms_db": -38
     },
     {
       "id": "dawn",
       "name": "Radiant Dawn & Outro",
-      "start": 68.0,
-      "end": 76.0,
+      "start": 68,
+      "end": 76,
       "bpm": 60,
-      "intensity": [0.10, 0.02],
-      "mood": [4],
-      "target_rms_db": -21.0
+      "intensity": [
+        0.1,
+        0.02
+      ],
+      "mood": [
+        4
+      ],
+      "target_rms_db": -21
     }
   ],
   "shots": [
@@ -101,12 +139,15 @@
       "act": "act1",
       "name": "Mirror Tarn Glide to Helion Orrery",
       "notes": "Sweeping low glide over Mirror Tarn (Sunken Fourth Ring, Voronoi caustics, reeds, wildflowers) tilting up to Meridian Arch and humming Helion Orrery.",
-      "start": 0.0,
-      "duration": 5.0,
+      "start": 0,
+      "duration": 5,
       "mood": 0,
       "horde": 0,
       "allies": 0,
-      "intensity": [0.05, 0.09],
+      "intensity": [
+        0.05,
+        0.09
+      ],
       "hide_bow": true,
       "hide_hud": true,
       "cli_flags": [],
@@ -119,13 +160,52 @@
         "end": 4.4,
         "fade_in": 0.7,
         "fade_out": 0.7,
-        "size": 44,
+        "size": 50,
         "color": "0xF6ECD9"
       },
       "keys": [
-        { "t": 0.0, "cam": [-16.5, 1.35, 6.5, 24.1, -4.9], "fov": 54.0, "mood": 0, "horde": 0, "allies": 0, "intensity": 0.05, "hide_bow": true, "hide_hud": true, "cut": true },
-        { "t": 2.4, "cam": [-11.5, 1.85, -3.5, 14.7, 12.0], "fov": 56.0, "intensity": 0.07 },
-        { "t": 5.0, "cam": [-7.0, 2.8, -11.5, 10.9, 27.3], "fov": 58.0, "intensity": 0.09 }
+        {
+          "t": 0,
+          "cam": [
+            -16.5,
+            1.35,
+            6.5,
+            24.1,
+            -4.9
+          ],
+          "fov": 54,
+          "mood": 0,
+          "horde": 0,
+          "allies": 0,
+          "intensity": 0.05,
+          "hide_bow": true,
+          "hide_hud": true,
+          "cut": true
+        },
+        {
+          "t": 2.4,
+          "cam": [
+            -11.5,
+            1.85,
+            -3.5,
+            14.7,
+            12
+          ],
+          "fov": 56,
+          "intensity": 0.07
+        },
+        {
+          "t": 5,
+          "cam": [
+            -7,
+            2.8,
+            -11.5,
+            10.9,
+            27.3
+          ],
+          "fov": 58,
+          "intensity": 0.09
+        }
       ]
     },
     {
@@ -134,15 +214,21 @@
       "act": "act1",
       "name": "Sunlit Overlook with Oathwood",
       "notes": "First-person overlook (0, 34) stepping forward along the pebbled path with Oathwood bow, drifting golden pollen, guiding-wind ribbon, Fallen Watcher statue.",
-      "start": 5.0,
+      "start": 5,
       "duration": 4.5,
       "mood": 0,
       "horde": 0,
       "allies": 0,
-      "intensity": [0.09, 0.13],
+      "intensity": [
+        0.09,
+        0.13
+      ],
       "hide_bow": false,
       "hide_hud": false,
-      "cli_flags": ["--arrow", "1"],
+      "cli_flags": [
+        "--arrow",
+        "1"
+      ],
       "transition_in": "cut",
       "card": {
         "text": "Every hour is an arrow.",
@@ -151,12 +237,40 @@
         "end": 3.9,
         "fade_in": 0.6,
         "fade_out": 0.6,
-        "size": 44,
+        "size": 50,
         "color": "0xF6ECD9"
       },
       "keys": [
-        { "t": 0.0, "cam": [0.0, 6.11, 34.0, 0.0, 2.0], "fov": 66.0, "mood": 0, "horde": 0, "allies": 0, "intensity": 0.09, "hide_bow": false, "hide_hud": false, "cut": true },
-        { "t": 4.5, "cam": [1.4, 5.4, 24.5, -0.5, 2.8], "fov": 68.0, "intensity": 0.13 }
+        {
+          "t": 0,
+          "cam": [
+            0,
+            6.11,
+            34,
+            0,
+            2
+          ],
+          "fov": 66,
+          "mood": 0,
+          "horde": 0,
+          "allies": 0,
+          "intensity": 0.09,
+          "hide_bow": false,
+          "hide_hud": false,
+          "cut": true
+        },
+        {
+          "t": 4.5,
+          "cam": [
+            1.4,
+            5.4,
+            24.5,
+            -0.5,
+            2.8
+          ],
+          "fov": 68,
+          "intensity": 0.13
+        }
       ]
     },
     {
@@ -170,10 +284,16 @@
       "mood": 0,
       "horde": 0,
       "allies": 0,
-      "intensity": [0.13, 0.18],
+      "intensity": [
+        0.13,
+        0.18
+      ],
       "hide_bow": false,
       "hide_hud": false,
-      "cli_flags": ["--arrow", "1"],
+      "cli_flags": [
+        "--arrow",
+        "1"
+      ],
       "transition_in": "cut",
       "card": {
         "text": "They were never lanterns.",
@@ -182,15 +302,62 @@
         "end": 4.2,
         "fade_in": 0.5,
         "fade_out": 0.5,
-        "size": 44,
+        "size": 50,
         "color": "0xF8DFB0"
       },
       "keys": [
-        { "t": 0.0, "cam": [24.0, 5.2, 23.0, 57.3, 1.0], "fov": 66.0, "mood": 0, "horde": 0, "allies": 0, "intensity": 0.13, "hide_bow": false, "hide_hud": false, "cut": true },
-        { "t": 0.9, "action": "draw" },
-        { "t": 1.7, "cam": [29.0, 5.1, 19.5, 58.6, 6.0], "fov": 60.0, "action": "shoot_starlight", "intensity": 0.15 },
-        { "t": 2.2, "action": "purify_0", "intensity": 0.18 },
-        { "t": 4.5, "cam": [30.2, 5.3, 18.8, 58.4, 31.9], "fov": 66.0, "intensity": 0.18 }
+        {
+          "t": 0,
+          "cam": [
+            24,
+            5.2,
+            23,
+            57.3,
+            1
+          ],
+          "fov": 66,
+          "mood": 0,
+          "horde": 0,
+          "allies": 0,
+          "intensity": 0.13,
+          "hide_bow": false,
+          "hide_hud": false,
+          "cut": true
+        },
+        {
+          "t": 0.9,
+          "action": "draw"
+        },
+        {
+          "t": 1.7,
+          "cam": [
+            29,
+            5.1,
+            19.5,
+            58.6,
+            6
+          ],
+          "fov": 60,
+          "action": "shoot_starlight",
+          "intensity": 0.15
+        },
+        {
+          "t": 2.2,
+          "action": "purify_0",
+          "intensity": 0.18
+        },
+        {
+          "t": 4.5,
+          "cam": [
+            30.2,
+            5.3,
+            18.8,
+            58.4,
+            31.9
+          ],
+          "fov": 66,
+          "intensity": 0.18
+        }
       ]
     },
     {
@@ -199,20 +366,65 @@
       "act": "act2",
       "name": "Beneath the Helion Orrery (VFX Showcase)",
       "notes": "Dramatic low-angle orbit beneath Helion Orrery around (0, -20) looking up at pitch-black void core, fractured gold rings, 1.5M+ blazing crimson-gold accretion & Hopf-fibration plasma, rising dust, jagged lightning.",
-      "start": 14.0,
+      "start": 14,
       "duration": 4.5,
       "mood": 0,
       "horde": 0,
       "allies": 0,
-      "intensity": [0.22, 0.30],
+      "intensity": [
+        0.22,
+        0.3
+      ],
       "hide_bow": true,
       "hide_hud": true,
-      "cli_flags": ["--vfx-showcase"],
+      "cli_flags": [
+        "--vfx-showcase"
+      ],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [-10.0, 4.2, -20.0, 19.7, 39.3], "fov": 62.0, "mood": 0, "horde": 0, "allies": 0, "intensity": 0.22, "hide_bow": true, "hide_hud": true, "cut": true },
-        { "t": 2.2, "cam": [0.0, 3.8, -20.0, 0.0, 41.4], "fov": 60.0, "mood": 1, "intensity": 0.26 },
-        { "t": 4.5, "cam": [12.0, 4.6, -24.0, -26.6, 41.7], "fov": 58.0, "intensity": 0.30 }
+        {
+          "t": 0,
+          "cam": [
+            -8,
+            4.5,
+            -23,
+            17.7,
+            39.5
+          ],
+          "fov": 62,
+          "mood": 0,
+          "horde": 0,
+          "allies": 0,
+          "intensity": 0.22,
+          "hide_bow": true,
+          "hide_hud": true,
+          "cut": true
+        },
+        {
+          "t": 2.2,
+          "cam": [
+            0,
+            4,
+            -22,
+            0,
+            40.5
+          ],
+          "fov": 60,
+          "mood": 1,
+          "intensity": 0.26
+        },
+        {
+          "t": 4.5,
+          "cam": [
+            9.5,
+            4.8,
+            -24,
+            -21.6,
+            40
+          ],
+          "fov": 58,
+          "intensity": 0.3
+        }
       ]
     },
     {
@@ -222,21 +434,70 @@
       "name": "First-Person Orrery Core Shot & Eruption",
       "notes": "First-person drawing & shooting the Helion Orrery core -> 4-phase inhale, detonation, shockwave, multi-bolt crimson-gold dragon-lightning eruption.",
       "start": 18.5,
-      "duration": 5.0,
+      "duration": 5,
       "mood": 1,
       "horde": 0,
       "allies": 0,
-      "intensity": [0.32, 0.42],
+      "intensity": [
+        0.32,
+        0.42
+      ],
       "hide_bow": false,
       "hide_hud": false,
-      "cli_flags": ["--vfx-showcase", "--arrow", "2"],
+      "cli_flags": [
+        "--vfx-showcase",
+        "--arrow",
+        "2"
+      ],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [0.0, 5.2, -10.0, 0.0, 31.5], "fov": 66.0, "mood": 1, "horde": 0, "allies": 0, "intensity": 0.32, "hide_bow": false, "hide_hud": false, "cut": true, "action": "draw" },
-        { "t": 0.85, "fov": 58.0, "action": "shoot_solar", "intensity": 0.36 },
-        { "t": 1.2, "action": "orrery_hit", "intensity": 0.42 },
-        { "t": 2.4, "fov": 72.0, "intensity": 0.42 },
-        { "t": 5.0, "cam": [0.8, 5.4, -14.0, -1.3, 34.2], "fov": 68.0, "intensity": 0.40 }
+        {
+          "t": 0,
+          "cam": [
+            0,
+            5.2,
+            -10,
+            0,
+            31.5
+          ],
+          "fov": 66,
+          "mood": 1,
+          "horde": 0,
+          "allies": 0,
+          "intensity": 0.32,
+          "hide_bow": false,
+          "hide_hud": false,
+          "cut": true,
+          "action": "draw"
+        },
+        {
+          "t": 0.85,
+          "fov": 58,
+          "action": "shoot_solar",
+          "intensity": 0.36
+        },
+        {
+          "t": 1.2,
+          "action": "orrery_hit",
+          "intensity": 0.42
+        },
+        {
+          "t": 2.4,
+          "fov": 72,
+          "intensity": 0.42
+        },
+        {
+          "t": 5,
+          "cam": [
+            0.8,
+            5.4,
+            -14,
+            -1.3,
+            34.2
+          ],
+          "fov": 68,
+          "intensity": 0.4
+        }
       ]
     },
     {
@@ -250,15 +511,61 @@
       "mood": 1,
       "horde": 0,
       "allies": 0,
-      "intensity": [0.40, 0.48],
+      "intensity": [
+        0.4,
+        0.48
+      ],
       "hide_bow": true,
       "hide_hud": true,
-      "cli_flags": ["--vfx-showcase"],
+      "cli_flags": [
+        "--vfx-showcase"
+      ],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [-18.0, 3.2, -18.0, 36.9, 19.8], "fov": 64.0, "mood": 1, "horde": 0, "allies": 0, "intensity": 0.40, "hide_bow": true, "hide_hud": true, "cut": true, "action": "orrery_hit" },
-        { "t": 1.5, "cam": [-6.0, 4.0, -6.0, 11.9, 19.8], "fov": 68.0, "action": "orrery_hit", "intensity": 0.46 },
-        { "t": 4.5, "cam": [10.0, 6.5, -10.0, -14.7, 24.0], "fov": 66.0, "intensity": 0.48 }
+        {
+          "t": 0,
+          "cam": [
+            -18,
+            3.6,
+            -18,
+            31,
+            22
+          ],
+          "fov": 64,
+          "mood": 1,
+          "horde": 0,
+          "allies": 0,
+          "intensity": 0.4,
+          "hide_bow": true,
+          "hide_hud": true,
+          "cut": true,
+          "action": "orrery_hit"
+        },
+        {
+          "t": 1.5,
+          "cam": [
+            -9,
+            4.6,
+            -10,
+            13.3,
+            21
+          ],
+          "fov": 68,
+          "action": "orrery_hit",
+          "intensity": 0.46
+        },
+        {
+          "t": 4.5,
+          "cam": [
+            -1.5,
+            6.2,
+            -5,
+            2,
+            22
+          ],
+          "fov": 66,
+          "intensity": 0.48
+        }
       ]
     },
     {
@@ -267,20 +574,55 @@
       "act": "act3",
       "name": "The Unspent Charge",
       "notes": "Low close-up of Ash-Wolves, antlered Hollow Wendigos, cracked-magma Blight Beetles, Rift Archon & towering volcanic Elder Behemoth charging down the path.",
-      "start": 28.0,
-      "duration": 4.0,
+      "start": 28,
+      "duration": 4,
       "mood": 1,
-      "horde": 600,
+      "horde": 5000,
       "allies": 0,
-      "intensity": [0.50, 0.55],
+      "intensity": [
+        0.5,
+        0.55
+      ],
       "hide_bow": true,
       "hide_hud": true,
       "cli_flags": [],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [2.5, 2.2, 8.0, -5.2, 1.6], "fov": 56.0, "mood": 1, "horde": 600, "allies": 0, "intensity": 0.50, "hide_bow": true, "hide_hud": true, "cut": true },
-        { "t": 2.0, "mood": 2, "intensity": 0.53 },
-        { "t": 4.0, "cam": [-1.8, 1.9, 1.0, 5.4, 5.7], "fov": 60.0, "intensity": 0.55 }
+        {
+          "t": 0,
+          "cam": [
+            1.5,
+            2.5,
+            -24,
+            -3.5,
+            1.5
+          ],
+          "fov": 52,
+          "mood": 1,
+          "horde": 5000,
+          "allies": 0,
+          "intensity": 0.5,
+          "hide_bow": true,
+          "hide_hud": true,
+          "cut": true
+        },
+        {
+          "t": 2,
+          "mood": 2,
+          "intensity": 0.53
+        },
+        {
+          "t": 4,
+          "cam": [
+            -1.2,
+            2.3,
+            -32,
+            3.5,
+            4
+          ],
+          "fov": 56,
+          "intensity": 0.55
+        }
       ]
     },
     {
@@ -289,21 +631,72 @@
       "act": "act3",
       "name": "Spawn-East Watchtower Defense",
       "notes": "First-person combat from Spawn-East Watchtower (11.1, 9.66, 25.3) — creatures swarming the base unable to climb up, loosing Piercing & Gale Volley.",
-      "start": 32.0,
-      "duration": 4.0,
+      "start": 32,
+      "duration": 4,
       "mood": 2,
-      "horde": 1200,
+      "horde": 4000,
       "allies": 0,
-      "intensity": [0.55, 0.60],
+      "intensity": [
+        0.55,
+        0.6
+      ],
       "hide_bow": false,
       "hide_hud": false,
-      "cli_flags": ["--arrow", "4"],
+      "cli_flags": [
+        "--arrow",
+        "4"
+      ],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [11.1, 9.66, 25.3, -29.3, -20.2], "fov": 68.0, "mood": 2, "horde": 1200, "allies": 0, "intensity": 0.55, "hide_bow": false, "hide_hud": false, "cut": true, "action": "shoot_starlight" },
-        { "t": 1.3, "cam": [11.1, 9.66, 25.3, -22.2, -28.6], "fov": 64.0, "action": "shoot_volley", "intensity": 0.58 },
-        { "t": 2.6, "action": "shoot_volley", "intensity": 0.59 },
-        { "t": 4.0, "cam": [11.1, 9.66, 25.3, -32.1, -16.3], "fov": 68.0, "intensity": 0.60 }
+        {
+          "t": 0,
+          "cam": [
+            9.8,
+            10.6,
+            19.8,
+            -26,
+            -16
+          ],
+          "fov": 68,
+          "mood": 2,
+          "horde": 4000,
+          "allies": 0,
+          "intensity": 0.55,
+          "hide_bow": false,
+          "hide_hud": false,
+          "cut": true,
+          "action": "shoot_starlight"
+        },
+        {
+          "t": 1.3,
+          "cam": [
+            9.8,
+            10.6,
+            19.8,
+            -16,
+            -21
+          ],
+          "fov": 64,
+          "action": "shoot_volley",
+          "intensity": 0.58
+        },
+        {
+          "t": 2.6,
+          "action": "shoot_volley",
+          "intensity": 0.59
+        },
+        {
+          "t": 4,
+          "cam": [
+            9.8,
+            10.6,
+            19.8,
+            -8,
+            -14
+          ],
+          "fov": 68,
+          "intensity": 0.6
+        }
       ]
     },
     {
@@ -312,20 +705,67 @@
       "act": "act3",
       "name": "Central Monolith: Storm-Arc & Solar Flare",
       "notes": "Storm-Arc chain-lightning and Solar Flare slamming into a pack of wolves and beetles from the Central Monolith T5 (6.5, -13).",
-      "start": 36.0,
-      "duration": 4.0,
+      "start": 36,
+      "duration": 4,
       "mood": 2,
-      "horde": 2000,
+      "horde": 4500,
       "allies": 0,
-      "intensity": [0.60, 0.64],
+      "intensity": [
+        0.6,
+        0.64
+      ],
       "hide_bow": false,
       "hide_hud": false,
-      "cli_flags": ["--arrow", "5"],
+      "cli_flags": [
+        "--arrow",
+        "5"
+      ],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [6.5, 9.2, -13.0, -62.0, -24.0], "fov": 68.0, "mood": 2, "horde": 2000, "allies": 0, "intensity": 0.60, "hide_bow": false, "hide_hud": false, "cut": true, "action": "shoot_storm" },
-        { "t": 1.8, "cam": [6.5, 9.2, -13.0, -34.0, -25.5], "fov": 65.0, "action": "shoot_solar", "intensity": 0.63 },
-        { "t": 4.0, "cam": [6.5, 9.2, -13.0, -18.0, -22.0], "fov": 70.0, "intensity": 0.64 }
+        {
+          "t": 0,
+          "cam": [
+            3.2,
+            10.8,
+            -16.4,
+            -28,
+            -21
+          ],
+          "fov": 68,
+          "mood": 2,
+          "horde": 4500,
+          "allies": 0,
+          "intensity": 0.6,
+          "hide_bow": false,
+          "hide_hud": false,
+          "cut": true,
+          "action": "shoot_storm"
+        },
+        {
+          "t": 1.8,
+          "cam": [
+            3.2,
+            10.8,
+            -16.4,
+            -10,
+            -23
+          ],
+          "fov": 65,
+          "action": "shoot_solar",
+          "intensity": 0.63
+        },
+        {
+          "t": 4,
+          "cam": [
+            3.2,
+            10.8,
+            -16.4,
+            6,
+            -19
+          ],
+          "fov": 70,
+          "intensity": 0.64
+        }
       ]
     },
     {
@@ -334,20 +774,66 @@
       "act": "act3",
       "name": "Storm-Twilight Wyverns & Rift Vortex",
       "notes": "Soaring Gale Wyverns & Rift Archons against moody Storm-Twilight sky + Vortex arrow pulling hundreds of creatures swirling into the air.",
-      "start": 40.0,
-      "duration": 4.0,
+      "start": 40,
+      "duration": 4,
       "mood": 2,
-      "horde": 2500,
+      "horde": 4500,
       "allies": 0,
-      "intensity": [0.64, 0.68],
+      "intensity": [
+        0.64,
+        0.68
+      ],
       "hide_bow": false,
       "hide_hud": false,
-      "cli_flags": ["--arrow", "3"],
+      "cli_flags": [
+        "--arrow",
+        "3"
+      ],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [-4.0, 6.5, 2.0, 6.7, 24.4], "fov": 66.0, "mood": 2, "horde": 2500, "allies": 0, "intensity": 0.64, "hide_bow": false, "hide_hud": false, "cut": true },
-        { "t": 1.2, "cam": [-2.8, 6.9, -1.0, 8.5, 6.0], "fov": 64.0, "action": "shoot_vortex", "intensity": 0.66 },
-        { "t": 4.0, "cam": [-2.0, 7.2, -4.0, 9.9, 2.3], "fov": 70.0, "intensity": 0.68 }
+        {
+          "t": 0,
+          "cam": [
+            -3,
+            7.2,
+            -4,
+            5,
+            20
+          ],
+          "fov": 66,
+          "mood": 2,
+          "horde": 4500,
+          "allies": 0,
+          "intensity": 0.64,
+          "hide_bow": false,
+          "hide_hud": false,
+          "cut": true
+        },
+        {
+          "t": 0.9,
+          "cam": [
+            -2.2,
+            7.8,
+            -10,
+            4,
+            -12
+          ],
+          "fov": 64,
+          "action": "shoot_vortex",
+          "intensity": 0.66
+        },
+        {
+          "t": 4,
+          "cam": [
+            -1.5,
+            8.2,
+            -14,
+            2.5,
+            -4
+          ],
+          "fov": 70,
+          "intensity": 0.68
+        }
       ]
     },
     {
@@ -356,15 +842,21 @@
       "act": "act4",
       "name": "25,000-Unit ECS Army Clash (God-Mode)",
       "notes": "War-horn! Sweeping high-altitude overview of 25,000 units (20k Unspent vs 5k Dawn Sentinels & Dawn Stags) clashing head-on with golden arrows arcing overhead.",
-      "start": 44.0,
+      "start": 44,
       "duration": 4.5,
       "mood": 2,
       "horde": 20000,
       "allies": 5000,
-      "intensity": [0.70, 0.76],
+      "intensity": [
+        0.7,
+        0.76
+      ],
       "hide_bow": true,
       "hide_hud": true,
-      "cli_flags": ["--god", "--demo-clash"],
+      "cli_flags": [
+        "--god",
+        "--demo-clash"
+      ],
       "transition_in": "cut",
       "card": {
         "text": "So the Watchers woke.",
@@ -373,13 +865,46 @@
         "end": 3.8,
         "fade_in": 0.45,
         "fade_out": 0.5,
-        "size": 48,
+        "size": 54,
         "color": "0xFFE6A8"
       },
       "keys": [
-        { "t": 0.0, "cam": [-28.0, 46.0, 34.0, 32.5, -39.5], "fov": 62.0, "mood": 2, "horde": 20000, "allies": 5000, "intensity": 0.70, "hide_bow": true, "hide_hud": true, "cut": true, "action": "war_horn" },
-        { "t": 2.2, "mood": 3, "intensity": 0.73 },
-        { "t": 4.5, "cam": [22.0, 52.0, 28.0, -29.7, -44.8], "fov": 64.0, "intensity": 0.76 }
+        {
+          "t": 0,
+          "cam": [
+            -28,
+            46,
+            34,
+            32.5,
+            -39.5
+          ],
+          "fov": 62,
+          "mood": 2,
+          "horde": 20000,
+          "allies": 5000,
+          "intensity": 0.7,
+          "hide_bow": true,
+          "hide_hud": true,
+          "cut": true,
+          "action": "war_horn"
+        },
+        {
+          "t": 2.2,
+          "mood": 3,
+          "intensity": 0.73
+        },
+        {
+          "t": 4.5,
+          "cam": [
+            22,
+            52,
+            28,
+            -29.7,
+            -44.8
+          ],
+          "fov": 64,
+          "intensity": 0.76
+        }
       ]
     },
     {
@@ -393,14 +918,47 @@
       "mood": 3,
       "horde": 20000,
       "allies": 5000,
-      "intensity": [0.76, 0.81],
+      "intensity": [
+        0.76,
+        0.81
+      ],
       "hide_bow": true,
       "hide_hud": true,
-      "cli_flags": ["--god"],
+      "cli_flags": [
+        "--god"
+      ],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [-10.0, 2.8, 10.0, 24.4, 0.5], "fov": 64.0, "mood": 3, "horde": 20000, "allies": 5000, "intensity": 0.76, "hide_bow": true, "hide_hud": true, "cut": true },
-        { "t": 4.5, "cam": [10.0, 2.8, 2.0, -35.5, 0.7], "fov": 68.0, "intensity": 0.81 }
+        {
+          "t": 0,
+          "cam": [
+            -2.5,
+            3.8,
+            10,
+            10,
+            -2
+          ],
+          "fov": 64,
+          "mood": 3,
+          "horde": 20000,
+          "allies": 5000,
+          "intensity": 0.76,
+          "hide_bow": true,
+          "hide_hud": true,
+          "cut": true
+        },
+        {
+          "t": 4.5,
+          "cam": [
+            4,
+            3.6,
+            0,
+            -18,
+            -1
+          ],
+          "fov": 68,
+          "intensity": 0.81
+        }
       ]
     },
     {
@@ -409,23 +967,71 @@
       "act": "act4",
       "name": "50,000-Unit Aerial Crane Pullback",
       "notes": "50,000-unit (40k Rift + 10k Dawn) colossal sweeping aerial crane shot pulling back past the erupting Orrery and all 4 blazing shrine beams.",
-      "start": 53.0,
-      "duration": 5.0,
+      "start": 53,
+      "duration": 5,
       "mood": 3,
       "horde": 40000,
       "allies": 10000,
-      "intensity": [0.81, 0.85],
+      "intensity": [
+        0.81,
+        0.85
+      ],
       "hide_bow": true,
       "hide_hud": true,
-      "cli_flags": ["--god", "--vfx-showcase"],
+      "cli_flags": [
+        "--god",
+        "--vfx-showcase"
+      ],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [10.0, 20.0, -10.0, -29.1, -18.0], "fov": 64.0, "mood": 3, "horde": 40000, "allies": 10000, "intensity": 0.81, "hide_bow": true, "hide_hud": true, "cut": true, "action": "purify_0" },
-        { "t": 0.05, "action": "purify_1" },
-        { "t": 0.10, "action": "purify_2" },
-        { "t": 0.15, "action": "purify_3" },
-        { "t": 0.8, "action": "orrery_hit", "intensity": 0.83 },
-        { "t": 5.0, "cam": [36.0, 58.0, 46.0, -25.9, -29.2], "fov": 70.0, "intensity": 0.85 }
+        {
+          "t": 0,
+          "cam": [
+            10,
+            20,
+            -10,
+            -29.1,
+            -18
+          ],
+          "fov": 64,
+          "mood": 3,
+          "horde": 40000,
+          "allies": 10000,
+          "intensity": 0.81,
+          "hide_bow": true,
+          "hide_hud": true,
+          "cut": true,
+          "action": "purify_0"
+        },
+        {
+          "t": 0.05,
+          "action": "purify_1"
+        },
+        {
+          "t": 0.1,
+          "action": "purify_2"
+        },
+        {
+          "t": 0.15,
+          "action": "purify_3"
+        },
+        {
+          "t": 0.8,
+          "action": "orrery_hit",
+          "intensity": 0.83
+        },
+        {
+          "t": 5,
+          "cam": [
+            36,
+            58,
+            46,
+            -25.9,
+            -29.2
+          ],
+          "fov": 70,
+          "intensity": 0.85
+        }
       ]
     },
     {
@@ -434,20 +1040,58 @@
       "act": "act5",
       "name": "Vortex + Solar Collapse Chain-Reaction",
       "notes": "Vortex + Solar Collapse detonating a massive horde + rolling Blight Beetle domino chain-reaction into millions of glowing particles & 3D obsidian shards.",
-      "start": 58.0,
+      "start": 58,
       "duration": 3.5,
       "mood": 3,
       "horde": 25000,
       "allies": 4000,
-      "intensity": [0.88, 0.93],
+      "intensity": [
+        0.88,
+        0.93
+      ],
       "hide_bow": false,
       "hide_hud": false,
-      "cli_flags": ["--vfx-showcase"],
+      "cli_flags": [
+        "--vfx-showcase"
+      ],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [6.5, 11.2, -13.0, -23.4, -28.0], "fov": 70.0, "mood": 3, "horde": 25000, "allies": 4000, "intensity": 0.88, "hide_bow": false, "hide_hud": false, "cut": true, "action": "shoot_vortex" },
-        { "t": 1.35, "action": "shoot_solar", "intensity": 0.91 },
-        { "t": 3.5, "cam": [4.5, 10.5, -8.0, -14.0, -19.3], "fov": 74.0, "intensity": 0.93 }
+        {
+          "t": 0,
+          "cam": [
+            2.2,
+            11.8,
+            -16.8,
+            -8,
+            -25
+          ],
+          "fov": 70,
+          "mood": 3,
+          "horde": 25000,
+          "allies": 4000,
+          "intensity": 0.88,
+          "hide_bow": false,
+          "hide_hud": false,
+          "cut": true,
+          "action": "shoot_vortex"
+        },
+        {
+          "t": 1.35,
+          "action": "shoot_solar",
+          "intensity": 0.91
+        },
+        {
+          "t": 3.5,
+          "cam": [
+            0.5,
+            12.6,
+            -14,
+            -2,
+            -21
+          ],
+          "fov": 74,
+          "intensity": 0.93
+        }
       ]
     },
     {
@@ -457,24 +1101,78 @@
       "name": "Boss Finale Phase 2/3 — Three Seals",
       "notes": "Boss Finale Phase 2/3 (boss_2 -> orrery_hit x2, 30k horde + 8k allies) — 3 blazing seals, multi-bolt lightning, rapid-fire Solar/Storm/Volley blasts, shockwaves.",
       "start": 61.5,
-      "duration": 3.0,
+      "duration": 3,
       "mood": 3,
       "horde": 30000,
       "allies": 8000,
-      "intensity": [0.93, 0.97],
+      "intensity": [
+        0.93,
+        0.97
+      ],
       "hide_bow": false,
       "hide_hud": false,
-      "cli_flags": ["--vfx-showcase"],
+      "cli_flags": [
+        "--vfx-showcase"
+      ],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [-12.0, 11.0, -18.0, 21.8, 18.8], "fov": 72.0, "mood": 3, "horde": 30000, "allies": 8000, "intensity": 0.93, "hide_bow": false, "hide_hud": false, "cut": true, "action": "boss_2" },
-        { "t": 0.35, "action": "shoot_storm" },
-        { "t": 0.65, "action": "orrery_hit", "intensity": 0.95 },
-        { "t": 1.15, "action": "shoot_volley" },
-        { "t": 1.65, "action": "boss_3" },
-        { "t": 1.85, "action": "orrery_hit", "intensity": 0.97 },
-        { "t": 2.15, "action": "shoot_solar" },
-        { "t": 3.0, "cam": [10.0, 14.0, -20.0, -19.7, 13.2], "fov": 76.0, "intensity": 0.97 }
+        {
+          "t": 0,
+          "cam": [
+            -12,
+            11,
+            -18,
+            21.8,
+            18.8
+          ],
+          "fov": 72,
+          "mood": 3,
+          "horde": 30000,
+          "allies": 8000,
+          "intensity": 0.93,
+          "hide_bow": false,
+          "hide_hud": false,
+          "cut": true,
+          "action": "boss_2"
+        },
+        {
+          "t": 0.35,
+          "action": "shoot_storm"
+        },
+        {
+          "t": 0.65,
+          "action": "orrery_hit",
+          "intensity": 0.95
+        },
+        {
+          "t": 1.15,
+          "action": "shoot_volley"
+        },
+        {
+          "t": 1.65,
+          "action": "boss_3"
+        },
+        {
+          "t": 1.85,
+          "action": "orrery_hit",
+          "intensity": 0.97
+        },
+        {
+          "t": 2.15,
+          "action": "shoot_solar"
+        },
+        {
+          "t": 3,
+          "cam": [
+            10,
+            14,
+            -20,
+            -19.7,
+            13.2
+          ],
+          "fov": 76,
+          "intensity": 0.97
+        }
       ]
     },
     {
@@ -489,18 +1187,67 @@
       "mood": 3,
       "horde": 80000,
       "allies": 20000,
-      "intensity": [0.97, 1.00],
+      "intensity": [
+        0.97,
+        1
+      ],
       "hide_bow": true,
       "hide_hud": true,
-      "cli_flags": ["--god", "--vfx-showcase"],
+      "cli_flags": [
+        "--god",
+        "--vfx-showcase"
+      ],
       "transition_in": "cut",
       "keys": [
-        { "t": 0.0, "cam": [0.0, 22.0, 18.0, 0.0, -5.9], "fov": 74.0, "mood": 3, "horde": 80000, "allies": 20000, "intensity": 0.97, "hide_bow": true, "hide_hud": true, "cut": true, "action": "orrery_hit" },
-        { "t": 0.45, "action": "shoot_solar" },
-        { "t": 0.95, "action": "orrery_hit", "intensity": 0.99 },
-        { "t": 1.45, "action": "shoot_solar" },
-        { "t": 1.85, "action": "orrery_hit", "intensity": 1.00 },
-        { "t": 2.7, "cam": [-16.0, 38.0, 36.0, 11.3, -13.8], "fov": 80.0, "intensity": 1.00 }
+        {
+          "t": 0,
+          "cam": [
+            0,
+            22,
+            18,
+            0,
+            -5.9
+          ],
+          "fov": 74,
+          "mood": 3,
+          "horde": 80000,
+          "allies": 20000,
+          "intensity": 0.97,
+          "hide_bow": true,
+          "hide_hud": true,
+          "cut": true,
+          "action": "orrery_hit"
+        },
+        {
+          "t": 0.45,
+          "action": "shoot_solar"
+        },
+        {
+          "t": 0.95,
+          "action": "orrery_hit",
+          "intensity": 0.99
+        },
+        {
+          "t": 1.45,
+          "action": "shoot_solar"
+        },
+        {
+          "t": 1.85,
+          "action": "orrery_hit",
+          "intensity": 1
+        },
+        {
+          "t": 2.7,
+          "cam": [
+            -16,
+            38,
+            36,
+            11.3,
+            -13.8
+          ],
+          "fov": 80,
+          "intensity": 1
+        }
       ]
     },
     {
@@ -509,28 +1256,65 @@
       "act": "dawn",
       "name": "Radiant Dawn",
       "notes": "Golden purification wave washing over the peaceful valley, drifting golden petals, calm Mirror Tarn.",
-      "start": 68.0,
-      "duration": 3.0,
+      "start": 68,
+      "duration": 3,
       "mood": 4,
       "horde": 0,
       "allies": 0,
-      "intensity": [0.10, 0.06],
+      "intensity": [
+        0.1,
+        0.06
+      ],
       "hide_bow": true,
       "hide_hud": true,
-      "cli_flags": ["--vfx-showcase"],
+      "cli_flags": [
+        "--vfx-showcase"
+      ],
       "transition_in": "dawn_flash",
       "transition_s": 0.25,
       "keys": [
-        { "t": 0.0, "cam": [-14.0, 5.5, 16.0, 13.0, 4.8], "fov": 58.0, "mood": 4, "horde": 0, "allies": 0, "intensity": 0.10, "hide_bow": true, "hide_hud": true, "cut": true, "action": "boss_4" },
-        { "t": 0.05, "action": "dawn" },
-        { "t": 3.0, "cam": [-8.0, 9.5, 24.0, 6.3, 3.6], "fov": 56.0, "intensity": 0.06 }
+        {
+          "t": 0,
+          "cam": [
+            -11,
+            4.2,
+            8.5,
+            11,
+            6
+          ],
+          "fov": 58,
+          "mood": 4,
+          "horde": 0,
+          "allies": 0,
+          "intensity": 0.1,
+          "hide_bow": true,
+          "hide_hud": true,
+          "cut": true,
+          "action": "boss_4"
+        },
+        {
+          "t": 0.05,
+          "action": "dawn"
+        },
+        {
+          "t": 3,
+          "cam": [
+            -3.5,
+            7.8,
+            12,
+            3.5,
+            5.5
+          ],
+          "fov": 56,
+          "intensity": 0.06
+        }
       ]
     }
   ],
   "outro": {
     "id": "outro_title",
-    "start": 71.0,
-    "duration": 5.0,
+    "start": 71,
+    "duration": 5,
     "crossfade_s": 0.25,
     "bg_color": "0x0B0908",
     "title": "S U N S T R I N G",

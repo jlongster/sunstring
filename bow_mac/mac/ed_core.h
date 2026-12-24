@@ -23,11 +23,14 @@
 
 #include "ed_anim_abi.h"
 #include "ed_ui.h"
+#include "ed_console.h"
+#include "ed_profiler.h"
 #include "ed_gizmo.h"
 #include "ed_rig.h"
 #include "host_mac.h"
 #include "horde_abi.h"
 #include "vfx_abi.h"
+#include "pbr_textures.h"
 #include "shader_pipeline.h"
 
 #ifdef __cplusplus
@@ -218,11 +221,11 @@ typedef struct BowEdEntityInfo { /* 32 B */
     uint32_t      pad0;
 } BowEdEntityInfo;
 
-typedef struct BowShrine { /* 32 B */
+typedef struct BowEdShrine { /* 32 B */
     float    x, y, z, yaw;
     float    radius, param0;
     uint32_t kind, flags;
-} BowShrine;
+} BowEdShrine;
 
 typedef struct EdEntityRef { /* 16 B; domain: 0=CPU, 1=GPU_HORDE */
     uint32_t index, gen, domain, pad0;
@@ -283,7 +286,7 @@ ED_SA(sizeof(EdUndoEntry)     == 80, "EdUndoEntry");
 ED_SA(sizeof(BowEdCmd)        == 32, "BowEdCmd");
 ED_SA(sizeof(BowEdCtrl)       == 16, "BowEdCtrl");
 ED_SA(sizeof(BowEdEntityInfo) == 32, "BowEdEntityInfo");
-ED_SA(sizeof(BowShrine)       == 32, "BowShrine");
+ED_SA(sizeof(BowEdShrine)       == 32, "BowEdShrine");
 ED_SA(sizeof(EdEntityRef)     == 16, "EdEntityRef");
 ED_SA(sizeof(EdSysControl)    == 32, "EdSysControl");
 ED_SA(sizeof(EdEntityStats)   == 48, "EdEntityStats");
@@ -355,7 +358,7 @@ typedef struct EdDocument {
     uint64_t         prop_groups[ED_MAX_PROPS];
     BowPlatform      platforms[BOW_MAX_PLATFORMS];
     uint64_t         platform_uids[BOW_MAX_PLATFORMS];
-    BowShrine        shrines[ED_MAX_SHRINES];
+    BowEdShrine        shrines[ED_MAX_SHRINES];
     uint64_t         shrine_uids[ED_MAX_SHRINES];
     EdSpawner        spawners[ED_MAX_SPAWNERS];
     EdGroup          groups[ED_MAX_GROUPS];
@@ -367,7 +370,7 @@ typedef struct EdDocument {
     uint32_t         arch_present_mask;
     uint32_t         pad0;
     VfxEffectDesc    vfx_catalog[VFX_MAX_EFFECTS];
-    BowMood          moods[ED_MAX_MOODS];
+    BowEdMood          moods[ED_MAX_MOODS];
     char             mood_names[ED_MAX_MOODS][24];
     EdCamSeq         camseq;
     uint64_t         next_uid;
@@ -429,7 +432,7 @@ typedef struct EdHostBridge {
     void (*set_cursor_locked)(void *user, bool locked);
     void (*set_cursor_hint)(void *user, EdCursorHint hint);
     void (*set_debug_view)(void *user, uint32_t view_idx);
-    void (*apply_mood)(void *user, const BowMood *mood);
+    void (*apply_mood)(void *user, const BowEdMood *mood);
     void (*set_orrery_preview)(void *user, uint32_t tier, float hit_age_s, bool erupt);
     void (*spawn_vfx_hero)(void *user, uint32_t fx_id, const float pos[4],
                            const float dir[4], float scale);
@@ -535,6 +538,18 @@ void                  ed_core_open_shortcuts(bool open);
 const EdShortcutDesc *ed_core_shortcuts_table(uint32_t *out_count);
 bool                  ed_core_validate_shortcuts(void); /* asserts no dup (ctx, mods, key) */
 
+/* Drop-down Developer Console (` toggles in Play & Edit, ED_LAYER_OVERLAY) */
+EdConsole            *ed_core_console(void);
+void                  ed_core_toggle_console(bool toggle_tall);
+void                  ed_core_log(EdConLevel lvl, EdConCategory cat, const char *fmt, ...)
+                      __attribute__((format(printf, 3, 4)));
+
+/* Deep GPU/CPU Profiler, 24 MiB SLC Estimator & .gputrace (singleton, matches ed_core_console) */
+EdProfiler           *ed_core_profiler(void);
+
+struct EdReplay;
+struct EdMatStudio;
+
 /* Undo / Redo (128-step ring + 16 MiB circular arena, persistent uint64_t uid) */
 typedef void (*EdUndoApplyFn)(void *user, const EdUndoEntry *e,
                               const void *payload, uint32_t len, bool is_redo);
@@ -599,6 +614,7 @@ bool ed_ws_world_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync
 bool ed_ws_world_load(EdHostBridge *host, EdDocument *doc);
 void ed_ws_world_get_brush_gpu(EdTerrainBrushGpu *out);
 void ed_ws_world_set_brush_active(bool active);
+void ed_ws_world_set_left_tab(int tab); /* 0=Outliner, 1=Prefabs, 2=Assets */
 
 /* Cmd+2: ECS Inspector, 131k GPU Horde Pick, Systems & Profiler */
 void ed_ws_ecs_init(EdHostBridge *host);
@@ -612,6 +628,10 @@ void ed_ws_ecs_push_inspect_out(const EdHordeInspectOut *out);
 void ed_ws_ecs_push_event(const EdEventLogItem *ev);
 uint32_t ed_ws_ecs_get_overlay_mask(void);
 void ed_ws_ecs_get_sys_control(EdSysControl *out);
+void ed_ws_ecs_open_profiler(void);
+void ed_ws_ecs_open_ai_fsm(void);
+void ed_ws_ecs_open_replay(void);
+struct EdReplay *ed_ws_ecs_get_replay(void);
 
 /* Cmd+3: Creature Playground (8-arch roster, Studio disc, Jump In & Shoot) */
 void ed_ws_lab_init(EdHostBridge *host);
@@ -641,6 +661,8 @@ void ed_ws_anim_set_lens(EdRigLens lens);
 void ed_ws_anim_set_curves_open(bool open);
 bool ed_ws_anim_get_overlay_desc(EdAnimOverlayDesc *out);
 EdRig *ed_ws_anim_active_rig(void);
+void ed_ws_anim_open_tools(int sub_tab); /* 0=Poses, 1=Reduce, 2=Retarget, 3=Events */
+void ed_ws_anim_open_graph(void);
 
 /* Cmd+5: VFX, Orrery, Moods & ShaderForge */
 void ed_ws_vfx_init(EdHostBridge *host);
@@ -651,8 +673,11 @@ void ed_ws_vfx_draw(EdWsCtx *ctx);
 bool ed_ws_vfx_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods);
 bool ed_ws_vfx_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync);
 bool ed_ws_vfx_load(EdHostBridge *host, EdDocument *doc);
-void ed_ws_vfx_get_mood(const EdDocument *doc, BowMood *out);
+void ed_ws_vfx_get_mood(const EdDocument *doc, BowEdMood *out);
 uint32_t ed_ws_vfx_get_debug_view(void);
+void ed_ws_vfx_open_materials(void);
+bool ed_ws_vfx_is_materials_open(void);
+struct EdMatStudio *ed_ws_vfx_get_mat_studio(void);
 
 /* Cmd+6: Story, Shrines/Relics, Audio Mixer/Soundboard & CamSeq */
 void ed_ws_story_init(EdHostBridge *host);
@@ -663,6 +688,7 @@ void ed_ws_story_draw(EdWsCtx *ctx);
 bool ed_ws_story_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods);
 bool ed_ws_story_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync);
 bool ed_ws_story_load(EdHostBridge *host, EdDocument *doc);
+void ed_ws_story_open_graph(void);
 
 /* -------------------------------------------------------------------------- */
 /* 8. ed_camseq_* — Centripetal Catmull-Rom + SQUAD Camera & HEVC MP4 Export  */
@@ -701,8 +727,8 @@ uint32_t bow_ed_props_replace(uint64_t h, const BowProp *items, uint32_t count);
 uint32_t bow_ed_prop_set(uint64_t h, uint32_t idx, const BowProp *item); /* NULL = swap-remove */
 uint32_t bow_ed_platforms_replace(uint64_t h, const BowPlatform *items, uint32_t count);
 uint32_t bow_ed_platform_set(uint64_t h, uint32_t idx, const BowPlatform *item);
-uint32_t bow_ed_shrines_replace(uint64_t h, const BowShrine *items, uint32_t count);
-uint32_t bow_ed_shrine_set(uint64_t h, uint32_t idx, const BowShrine *item);
+uint32_t bow_ed_shrines_replace(uint64_t h, const BowEdShrine *items, uint32_t count);
+uint32_t bow_ed_shrine_set(uint64_t h, uint32_t idx, const BowEdShrine *item);
 uint32_t bow_ed_terrain_patch(uint64_t h, uint32_t tx, uint32_t tz, const float *delta_256);
 float    bow_ed_terrain_sample(uint64_t h, float x, float z);
 uint32_t bow_ed_vfx_set_desc(uint64_t h, uint32_t fx_id, const VfxEffectDesc *desc, uint32_t count);
@@ -733,6 +759,8 @@ typedef struct EdMetalCtx {
     id<MTLTexture>      depth_tex;         /* resolved 3D _depthTex (render_w x render_h) */
     id<MTLTexture>      scratch_depth_tex; /* memoryless Depth32Float (draw_w x draw_h) */
     const CreaturePack *creature_pack;     /* nullable */
+    id<MTLLibrary>      mat_lib;           /* nullable; falls back to ui_lib */
+    const PbrTexBank   *pbr_bank;          /* nullable; fallback for ed_core_encode_previews */
 } EdMetalCtx;
 
 bool ed_retire_push(EdRetireQueue *q, uint64_t cur_frame,
@@ -743,9 +771,18 @@ void ed_retire_flush_all(EdRetireQueue *q);
 bool ed_core_init_metal(const EdMetalCtx *mctx, float dpr);
 void ed_core_rebuild_atlas(float dpr); /* call only after 3-frame semaphore drain */
 /* Encodes P8 slices 1..G+4 (ghosts, lines/arcs, X-ray bones, gizmos, ed_ui). */
+/* Encodes offscreen editor previews (e.g. 384^2 Material Studio shader-ball)
+ * prior to P8. Safe no-op when the Materials tab is not visible. */
+bool ed_core_encode_previews(const EdMetalCtx *mctx, id<MTLCommandBuffer> cb,
+                             const PbrTexBank *pbr_bank);
 void ed_core_encode_p8(id<MTLRenderCommandEncoder> enc, const EdMetalCtx *mctx,
                        uint32_t ring_slot, uint32_t draw_w, uint32_t draw_h);
 void ed_core_shutdown_metal(void);
+
+/* Material Studio Metal hooks (owned by ed_ws_vfx.m, driven by ed_core.m). */
+bool ed_ws_vfx_init_metal(id<MTLDevice> dev, id<MTLLibrary> lib);
+void ed_ws_vfx_shutdown_metal(void);
+bool ed_ws_vfx_encode_preview(id<MTLCommandBuffer> cb, const PbrTexBank *pbr_bank, float dt);
 #endif
 
 #ifdef __cplusplus

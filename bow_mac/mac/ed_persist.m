@@ -774,7 +774,7 @@ static bool save_level_to(const char *base_dir, const EdDocument *doc,
         uint32_t shc = doc->shrine_count <= ED_MAX_SHRINES ? doc->shrine_count : ED_MAX_SHRINES;
         NSMutableArray *shrines = [NSMutableArray arrayWithCapacity:shc];
         for (uint32_t i = 0u; i < shc; ++i) {
-            const BowShrine *s = &doc->shrines[i];
+            const BowEdShrine *s = &doc->shrines[i];
             [shrines addObject:@{
                 @"uid": uid_str(doc->shrine_uids[i]),
                 @"x": num_f(s->x), @"y": num_f(s->y), @"z": num_f(s->z),
@@ -929,7 +929,7 @@ static bool load_level_from(EdHostBridge *host, const char *base_dir, EdDocument
                 if (cnt >= ED_MAX_SHRINES) break;
                 if (![item isKindOfClass:[NSDictionary class]]) continue;
                 NSDictionary *d = item;
-                BowShrine *s = &doc->shrines[cnt];
+                BowEdShrine *s = &doc->shrines[cnt];
                 s->x = get_f(d, @"x", 0.0f);
                 s->y = get_f(d, @"y", 0.0f);
                 s->z = get_f(d, @"z", 0.0f);
@@ -1193,7 +1193,7 @@ static bool save_vfx_to(const char *base_dir, const EdDocument *doc,
         if (ok && mc > 0u) {
             NSMutableArray *moods = [NSMutableArray arrayWithCapacity:mc];
             for (uint32_t i = 0u; i < mc; ++i) {
-                const BowMood *m = &doc->moods[i];
+                const BowEdMood *m = &doc->moods[i];
                 [moods addObject:@{
                     @"name": cstr_ns(doc->mood_names[i]),
                     @"sun_az_rad": num_f(m->sun_az_rad), @"sun_el_rad": num_f(m->sun_el_rad),
@@ -1310,7 +1310,7 @@ static bool load_vfx_from(EdHostBridge *host, const char *base_dir, EdDocument *
                     if (![item isKindOfClass:[NSDictionary class]]) continue;
                     NSDictionary *d = item;
                     get_cstr(d, @"name", doc->mood_names[cnt], sizeof(doc->mood_names[cnt]));
-                    BowMood *m = &doc->moods[cnt];
+                    BowEdMood *m = &doc->moods[cnt];
                     m->sun_az_rad = get_f(d, @"sun_az_rad", 0.0f);
                     m->sun_el_rad = get_f(d, @"sun_el_rad", 0.4f);
                     m->sun_r = get_f(d, @"sun_r", 1.0f);

@@ -49,7 +49,7 @@ ED_SA(sizeof(EdGizmoPassParams) == 16 && ED_ALIGNOF(EdGizmoPassParams) == 16, "E
 /* 2. Helpers: Matrix Load, Exact sRGB->Linear, Soft Depth Occlusion          */
 /* -------------------------------------------------------------------------- */
 
-inline float4x4 ed_load_m4(constant const float *m) {
+static inline float4x4 ed_load_m4(constant const float *m) {
     return float4x4(
         float4(m[0],  m[1],  m[2],  m[3]),
         float4(m[4],  m[5],  m[6],  m[7]),
@@ -58,12 +58,12 @@ inline float4x4 ed_load_m4(constant const float *m) {
     );
 }
 
-inline float ed_srgb_to_lin(float c) {
+static inline float ed_srgb_to_lin(float c) {
     return (c <= 0.04045f) ? (c * (1.0f / 12.92f))
                            : powr((c + 0.055f) * (1.0f / 1.055f), 2.4f);
 }
 
-inline float4 ed_unpack_argb_lin(uint argb) {
+static inline float4 ed_unpack_argb_lin(uint argb) {
     const float inv255 = 1.0f / 255.0f;
     float a = float((argb >> 24u) & 0xFFu) * inv255;
     float r = float((argb >> 16u) & 0xFFu) * inv255;
@@ -72,13 +72,13 @@ inline float4 ed_unpack_argb_lin(uint argb) {
     return float4(ed_srgb_to_lin(r), ed_srgb_to_lin(g), ed_srgb_to_lin(b), a);
 }
 
-inline float ed_linearize_z(float z_ndc, float near_z, float far_z) {
+static inline float ed_linearize_z(float z_ndc, float near_z, float far_z) {
     float denom = max(far_z - z_ndc * (far_z - near_z), 1e-5f);
     return (near_z * far_z) / denom;
 }
 
 /* Returns occlusion factor in [0, 1]: 0 = visible (in front), 1 = occluded (behind scene). */
-inline float ed_sample_occlusion(
+static inline float ed_sample_occlusion(
     float2                       frag_px,
     float                        frag_z_ndc,
     constant EdGizmoFrame       &frame,
@@ -418,7 +418,7 @@ vertex EdGridVarying ed_gizmo_grid_vs(
     return out;
 }
 
-inline float ed_grid_line_mask(float2 coord, float2 deriv, float width_px) {
+static inline float ed_grid_line_mask(float2 coord, float2 deriv, float width_px) {
     float2 g = abs(fract(coord - 0.5f) - 0.5f) / max(deriv, float2(1e-5f));
     float  d = min(g.x, g.y);
     float  line = 1.0f - clamp(d - (width_px * 0.5f - 0.5f), 0.0f, 1.0f);
@@ -434,6 +434,12 @@ fragment float4 ed_gizmo_grid_fs(
     constant EdGizmoPassParams  &params    [[buffer(2)]],
     depth2d<float, access::read> depth_tex [[texture(0)]]
 ) {
+    /* Compute screen-space derivatives in uniform control flow before early-out. */
+    float  stp     = in.c_step.w;
+    float2 c_minor = in.wp_ext.xz / stp;
+    float2 d_minor = fwidth(c_minor);
+    float2 d_ws    = max(fwidth(in.wp_ext.xz), float2(1e-5f));
+
     float2 rel = in.wp_ext.xz - in.c_step.xz;
     float  ext = in.wp_ext.w;
     float  r   = length(rel);
@@ -441,17 +447,12 @@ fragment float4 ed_gizmo_grid_fs(
         return float4(0.0f);
     }
 
-    float stp = in.c_step.w;
-    float2 c_minor = in.wp_ext.xz / stp;
-    float2 d_minor = fwidth(c_minor);
     float  m_minor = ed_grid_line_mask(c_minor, d_minor, 1.0f);
-
     float2 c_major = c_minor * 0.1f;
     float2 d_major = d_minor * 0.1f;
     float  m_major = ed_grid_line_mask(c_major, d_major, 1.35f);
 
     /* Crisp X (red, along z=0) and Z (blue, along x=0) world origin axes. */
-    float2 d_ws = max(fwidth(in.wp_ext.xz), float2(1e-5f));
     float  ax_x = 1.0f - clamp(abs(in.wp_ext.z) / d_ws.y - 0.35f, 0.0f, 1.0f);
     float  ax_z = 1.0f - clamp(abs(in.wp_ext.x) / d_ws.x - 0.35f, 0.0f, 1.0f);
 

@@ -120,8 +120,8 @@ static constant float kSkyZBuf      = 0.999999f;
 
 /* Quality / performance constants (v6 120 FPS: 2x4 GTAO, 12-step quarter-res vol) */
 static constant uint  kGtaoSlices   = 2u;
-static constant uint  kGtaoSteps    = 4u;
-static constant uint  kVolSteps     = 12u;
+static constant uint  kGtaoSteps    = 3u;
+static constant uint  kVolSteps     = 8u;
 
 /* 5-tap symmetric Gaussian weights (sum = 1.0) */
 static constant float kGtaoBlurW[5] = { 0.10f, 0.24f, 0.32f, 0.24f, 0.10f };

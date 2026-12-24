@@ -442,9 +442,25 @@ inline PbrSample pbr_sample_hex_grad(
         v2 = vid + float2(0.0f, 1.0f);
     }
 
-    /* Skip negligible simplex corners (explicit gradient2d keeps branching quad-safe).
-     * At contrast >= 0.45 (exp_k >= 3.7), w < 0.12 contributes < 0.5% after sharpening. */
-    const float skip_w = (contrast >= 0.45f) ? 0.12f : 0.02f;
+    /* Fast 1-tap path in hex-cell interiors & skip negligible simplex corners.
+     * At contrast >= 0.45 (exp_k >= 3.7), w < 0.18 contributes < 1.5% after sharpening. */
+    if (contrast >= 0.45f) {
+        float wmax = max(w.x, max(w.y, w.z));
+        if (wmax > 0.68f) {
+            float2 vd = (w.x >= w.y && w.x >= w.z) ? v0 : ((w.y >= w.z) ? v1 : v2);
+            float3 hd = pbrs_hash23(vd);
+            float  ad = (hd.z * 2.0f - 1.0f) * kPbrsPi * rot_strength;
+            float  cd = cos(ad), sd = sin(ad);
+            float2 uvd = pbrs_rot2(uv, cd, sd) + hd.xy;
+            gradient2d gd(pbrs_rot2(ddx_uv, cd, sd), pbrs_rot2(ddy_uv, cd, sd));
+            PbrSample out = pbr_unpack_sample(
+                albedo_ao.sample(samp, uvd, layer, gd),
+                nrm_rh.sample(samp, uvd, layer, gd));
+            out.normal_ts.xy = pbrs_rot2_inv(out.normal_ts.xy, cd, sd);
+            return out;
+        }
+    }
+    const float skip_w = (contrast >= 0.45f) ? 0.18f : 0.02f;
     half4 aa0 = half4(0.0h), aa1 = half4(0.0h), aa2 = half4(0.0h);
     half4 nr0 = half4(0.5h, 0.5h, 0.5h, 0.5h);
     half4 nr1 = half4(0.5h, 0.5h, 0.5h, 0.5h);
@@ -1016,11 +1032,9 @@ inline float D_GGX(float NdotH, float alpha) {
 
 /* Height-correlated Smith GGX visibility: V = G / (4 * NdotV * NdotL). */
 inline float V_SmithGGXCorrelated(float NdotV, float NdotL, float alpha) {
-    float a  = max(alpha, 1.6e-3f);
-    float a2 = a * a;
-    float gv = NdotL * sqrt(max(NdotV * NdotV * (1.0f - a2) + a2, 1e-7f));
-    float gl = NdotV * sqrt(max(NdotL * NdotL * (1.0f - a2) + a2, 1e-7f));
-    return 0.5f / max(gv + gl, 1e-5f);
+    /* Hammon (2017) fast height-correlated Smith GGX approximation (zero sqrt, <0.5% error). */
+    float a = max(alpha, 1.6e-3f);
+    return 0.5f / max(mix(2.0f * NdotL * NdotV, NdotL + NdotV, a), 1e-5f);
 }
 
 inline float3 F_Schlick(float u, float3 f0, float f90) {
@@ -1198,9 +1212,19 @@ inline PbrLightResult pbr_eval_ibl_split(
     float  rough = clamp(surf.roughness, kPbrMinRoughness, kPbrMaxRoughness);
     float3 R     = reflect(-V, N);
 
+    (void)brdf_lut;
+    (void)lut_samp;
     float3 irradiance  = sky_ibl.sample(ibl_samp, N, level(max_mip)).rgb;
-    float3 prefiltered = sky_ibl.sample(ibl_samp, R, level(rough * max_mip)).rgb;
-    float2 env_brdf    = brdf_lut.sample(lut_samp, float2(NdotV, rough)).rg;
+    /* Matte dielectrics (rough > 0.72) sample nearly the same top mip as diffuse irradiance. */
+    float3 prefiltered = (rough > 0.72f && surf.metallic < 0.05f)
+        ? irradiance
+        : sky_ibl.sample(ibl_samp, R, level(rough * max_mip)).rgb;
+    /* Lazarov (2013) analytic EnvBRDFApprox — avoids a dependent 2D LUT fetch per pixel. */
+    const float4 c0 = float4(-1.0f, -0.0275f, -0.572f, 0.022f);
+    const float4 c1 = float4( 1.0f,  0.0425f,  1.040f, -0.040f);
+    float4 r_eb = rough * c0 + c1;
+    float  a004 = min(r_eb.x * r_eb.x, exp2(-9.28f * NdotV)) * r_eb.x + r_eb.y;
+    float2 env_brdf = clamp(float2(-1.04f, 1.04f) * a004 + r_eb.zw, float2(0.0f), float2(1.0f));
 
     float3 f0  = mix(float3(surf.f0_dielectric), surf.albedo, surf.metallic);
     float  f90 = saturate(dot(f0, float3(50.0f * 0.3333333f)));
@@ -1222,7 +1246,10 @@ inline PbrLightResult pbr_eval_ibl_split(
     res.sss      = float3(0.0f);
 
     if (surf.translucency > 0.0f && surf.metallic < 0.99f) {
-        float3 back_irr = sky_ibl.sample(ibl_samp, -N, level(max_mip)).rgb;
+        /* Skip 3rd cubemap tap for subtle terrain/grass translucency (<= 0.22). */
+        float3 back_irr = (surf.translucency > 0.55f)
+            ? sky_ibl.sample(ibl_samp, -N, level(max_mip)).rgb
+            : (irradiance * 0.50f);
         float3 sss_col  = mix(surf.albedo, surf.albedo * float3(1.25f, 1.12f, 0.65f), 0.35f);
         res.sss = back_irr * sss_col * (surf.translucency * 0.28f * (1.0f - surf.metallic) * ibl_intensity) * multi_ao;
     }

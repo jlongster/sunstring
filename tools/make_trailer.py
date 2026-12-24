@@ -10,7 +10,7 @@ make_trailer.py — Orchestrator for the SUNSTRING 1080p60 real-footage trailer.
    and a 0.25 s crossfade into the 5 s SUNSTRING outro card.
 4. Mixes REAL synced bow_mac procedural audio (~0.85) with trailer_score.py's
    beat-synced escalating 48 kHz stereo stem (~0.75) using a dynamic-preserving
-   limiter (alimiter=limit=0.89:level=disabled — NO loudnorm squashing!).
+   limiter (alimiter=limit=0.89:level=false — NO loudnorm squashing!).
 5. Encodes Slack-friendly H.264 MP4 (-crf 20 -maxrate 8M -bufsize 16M -pix_fmt yuv420p
    -movflags +faststart), writes a 6x4 (24-frame) contact sheet PNG, prints the
    per-10-second RMS escalation curve + volumedetect + ffprobe summary, and removes
@@ -131,6 +131,194 @@ def build_card_filter(card: dict, font_path: str | None, scale_y: float) -> str:
         f"x=(w-text_w)/2:y={y_expr}:"
         f"shadowcolor=black@0.75:shadowx=0:shadowy={sh_y}"
     )
+
+
+CORETEXT_C = r"""
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <CoreText/CoreText.h>
+#include <ImageIO/ImageIO.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static unsigned int parse_hex(const char *s) {
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
+    else if (s[0] == '#') s += 1;
+    return (unsigned int)strtoul(s, NULL, 16);
+}
+
+static CTFontRef make_font(const char *font_path, CGFloat size) {
+    if (font_path && font_path[0] && strcmp(font_path, "-") != 0) {
+        CGDataProviderRef dp = CGDataProviderCreateWithFilename(font_path);
+        if (dp) {
+            CGFontRef cgf = CGFontCreateWithDataProvider(dp);
+            CGDataProviderRelease(dp);
+            if (cgf) {
+                CTFontRef f = CTFontCreateWithGraphicsFont(cgf, size, NULL, NULL);
+                CGFontRelease(cgf);
+                if (f) return f;
+            }
+        }
+    }
+    return CTFontCreateWithName(CFSTR("Georgia"), size, NULL);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 11 || ((argc - 5) % 6) != 0) {
+        fprintf(stderr, "usage: ct_text out.png w h font_path (text size hex y_frac sh_y sh_a)...\n");
+        return 2;
+    }
+    const char *out_path = argv[1];
+    int w = atoi(argv[2]);
+    int h = atoi(argv[3]);
+    const char *font_path = argv[4];
+    if (w <= 0 || h <= 0) return 2;
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(
+        NULL, (size_t)w, (size_t)h, 8, (size_t)w * 4, cs,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+    );
+    if (!ctx) { CGColorSpaceRelease(cs); return 3; }
+    CGContextClearRect(ctx, CGRectMake(0, 0, w, h));
+    CGContextSetAllowsAntialiasing(ctx, true);
+    CGContextSetShouldAntialias(ctx, true);
+    CGContextSetAllowsFontSmoothing(ctx, true);
+    CGContextSetShouldSmoothFonts(ctx, false);
+
+    for (int i = 5; i + 5 < argc; i += 6) {
+        const char *text = argv[i];
+        CGFloat size = (CGFloat)atof(argv[i + 1]);
+        unsigned int rgb = parse_hex(argv[i + 2]);
+        CGFloat y_frac = (CGFloat)atof(argv[i + 3]);
+        CGFloat sh_y = (CGFloat)atof(argv[i + 4]);
+        CGFloat sh_a = (CGFloat)atof(argv[i + 5]);
+
+        CGFloat r = ((rgb >> 16) & 0xFF) / 255.0;
+        CGFloat g = ((rgb >> 8) & 0xFF) / 255.0;
+        CGFloat b = (rgb & 0xFF) / 255.0;
+        CGFloat comps[4] = { r, g, b, 1.0 };
+        CGColorRef fg = CGColorCreate(cs, comps);
+        CTFontRef font = make_font(font_path, size);
+        CFStringRef str = CFStringCreateWithCString(kCFAllocatorDefault, text, kCFStringEncodingUTF8);
+        if (!str) str = CFSTR("");
+
+        CFStringRef keys[2] = { kCTFontAttributeName, kCTForegroundColorAttributeName };
+        CFTypeRef vals[2] = { font, fg };
+        CFDictionaryRef attrs = CFDictionaryCreate(
+            kCFAllocatorDefault, (const void **)keys, (const void **)vals, 2,
+            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
+        );
+        CFAttributedStringRef astr = CFAttributedStringCreate(kCFAllocatorDefault, str, attrs);
+        CTLineRef line = CTLineCreateWithAttributedString(astr);
+
+        CGFloat ascent = 0, descent = 0, leading = 0;
+        double tw = CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
+        CGFloat x = ((CGFloat)w - (CGFloat)tw) * 0.5;
+        CGFloat cy = (CGFloat)h * (1.0 - y_frac);
+        CGFloat y = cy - (ascent - descent) * 0.5;
+
+        if (sh_a > 0.0 && y_frac >= 0.72) {
+            /* Subtle soft elliptical dark scrim behind lower-third story cards for bright VFX frames. */
+            CGContextSaveGState(ctx);
+            CGFloat rx = (CGFloat)tw * 0.68 + size * 1.8;
+            CGFloat ry = size * 1.45;
+            CGContextTranslateCTM(ctx, (CGFloat)w * 0.5, cy);
+            CGContextScaleCTM(ctx, rx, ry);
+            CGFloat gcols[8] = { 0.0, 0.0, 0.0, 0.48,  0.0, 0.0, 0.0, 0.0 };
+            CGFloat glocs[2] = { 0.0, 1.0 };
+            CGGradientRef grad = CGGradientCreateWithColorComponents(cs, gcols, glocs, 2);
+            if (grad) {
+                CGContextDrawRadialGradient(ctx, grad, CGPointMake(0, 0), 0.0, CGPointMake(0, 0), 1.0, 0);
+                CGGradientRelease(grad);
+            }
+            CGContextRestoreGState(ctx);
+        }
+        CGContextSaveGState(ctx);
+        if (sh_a > 0.0) {
+            /* Pass 1: wide soft ambient halo. */
+            CGFloat hc[4] = { 0.0, 0.0, 0.0, sh_a * 0.85 };
+            CGColorRef hcol = CGColorCreate(cs, hc);
+            CGContextSetShadowWithColor(ctx, CGSizeMake(0.0, 0.0), size * 0.32, hcol);
+            CGColorRelease(hcol);
+            CGContextSetTextPosition(ctx, x, y);
+            CTLineDraw(line, ctx);
+            /* Pass 2: crisp tight downward drop shadow. */
+            CGFloat sc[4] = { 0.0, 0.0, 0.0, sh_a > 0.92 ? 1.0 : sh_a + 0.08 };
+            CGColorRef shc = CGColorCreate(cs, sc);
+            CGFloat blur = sh_y > 0.0 ? sh_y * 2.0 : 4.0;
+            CGContextSetShadowWithColor(ctx, CGSizeMake(0.0, -sh_y), blur, shc);
+            CGColorRelease(shc);
+        }
+        CGContextSetTextPosition(ctx, x, y);
+        CTLineDraw(line, ctx);
+        CGContextRestoreGState(ctx);
+
+        CFRelease(line);
+        CFRelease(astr);
+        CFRelease(attrs);
+        CFRelease(str);
+        CFRelease(font);
+        CGColorRelease(fg);
+    }
+
+    CGImageRef img = CGBitmapContextCreateImage(ctx);
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+        kCFAllocatorDefault, (const UInt8 *)out_path, (CFIndex)strlen(out_path), false
+    );
+    CGImageDestinationRef dst = CGImageDestinationCreateWithURL(url, CFSTR("public.png"), 1, NULL);
+    int rc = 4;
+    if (dst && img) {
+        CGImageDestinationAddImage(dst, img, NULL);
+        if (CGImageDestinationFinalize(dst)) rc = 0;
+    }
+    if (dst) CFRelease(dst);
+    if (url) CFRelease(url);
+    if (img) CGImageRelease(img);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+    return rc;
+}
+"""
+
+
+def can_use_coretext() -> bool:
+    return sys.platform == "darwin" and shutil.which("clang") is not None
+
+
+def ensure_coretext_bin(work_dir: Path, dry_run: bool) -> Path:
+    bin_path = work_dir / "ct_text"
+    if dry_run or bin_path.is_file():
+        return bin_path
+    src_path = work_dir / "ct_text.c"
+    src_path.write_text(CORETEXT_C, encoding="utf-8")
+    run_cmd(
+        [
+            "clang", "-O2", str(src_path), "-o", str(bin_path),
+            "-framework", "CoreFoundation",
+            "-framework", "CoreGraphics",
+            "-framework", "CoreText",
+            "-framework", "ImageIO",
+        ],
+        dry_run=False,
+    )
+    return bin_path
+
+
+def render_coretext_png(
+    ct_bin: Path,
+    out_png: Path,
+    width: int,
+    height: int,
+    font_path: str | None,
+    lines: list[tuple[str, float, str, float, float, float]],
+    dry_run: bool,
+) -> None:
+    cmd = [str(ct_bin), str(out_png), str(width), str(height), font_path or "-"]
+    for text, size, color, y_frac, sh_y, sh_a in lines:
+        cmd.extend([str(text), f"{size:.2f}", str(color), f"{y_frac:.4f}", f"{sh_y:.2f}", f"{sh_a:.2f}"])
+    run_cmd(cmd, dry_run)
 
 
 def parse_only(spec: str | None, max_idx: int) -> set[int] | None:
@@ -260,6 +448,7 @@ def prep_shot_clip(
     font_path: str | None,
     can_drawtext: bool,
     dry_run: bool,
+    ct_bin: Path | None = None,
 ) -> None:
     dur = float(shot["duration"])
     smash_black = float(shot.get("smash_black_s", 0.0))
@@ -279,6 +468,7 @@ def prep_shot_clip(
         vfilters.append(f"fade=t=in:st=0:d={ts:.3f}:color=0xFFF2D6")
 
     card = shot.get("card")
+    use_ct_card = bool(card and (not can_drawtext) and ct_bin is not None)
     if card and can_drawtext:
         vfilters.append(build_card_filter(card, font_path, scale_y))
 
@@ -287,21 +477,48 @@ def prep_shot_clip(
     use_embedded = True if dry_run else has_audio_stream(raw_clip)
 
     inputs = ["-i", str(raw_clip)]
+    next_in = 1
     if use_embedded:
         a_src = "[0:a]"
     elif use_sidecar:
         inputs.extend(["-i", str(sidecar_wav)])
         a_src = "[1:a]"
+        next_in = 2
     else:
         inputs.extend(["-f", "lavfi", "-t", f"{rec_dur:.4f}", "-i", "anullsrc=r=48000:cl=stereo"])
         a_src = "[1:a]"
+        next_in = 2
 
     vf_chain = ",".join(vfilters)
+    v_target = "[v0]" if smash_black > 0.0 else "[vout]"
+    if use_ct_card and card is not None and ct_bin is not None:
+        st = float(card.get("start", 0.5))
+        en = float(card.get("end", 3.5))
+        fi = max(0.05, float(card.get("fade_in", 0.5)))
+        fo = max(0.05, float(card.get("fade_out", 0.5)))
+        size = max(16.0, float(card.get("size", 44)) * scale_y)
+        color = str(card.get("color", "0xF6ECD9"))
+        y_frac = 0.50 if card.get("position", "lower_third") == "center" else 0.80
+        sh_y = max(1.0, 3.0 * scale_y)
+        card_png = prep_clip.with_suffix(".card.png")
+        render_coretext_png(ct_bin, card_png, width, height, font_path, [(str(card["text"]), size, color, y_frac, sh_y, 0.82)], dry_run)
+        inputs.extend(["-loop", "1", "-framerate", str(fps), "-t", f"{rec_dur:.4f}", "-i", str(card_png)])
+        card_idx = next_in
+        fo_st = max(st, en - fo)
+        v_part = (
+            f"[0:v]trim=0:{rec_dur:.4f},setpts=PTS-STARTPTS,{vf_chain}[vbase];"
+            f"[{card_idx}:v]format=rgba,fade=t=in:st={st:.3f}:d={fi:.3f}:alpha=1,"
+            f"fade=t=out:st={fo_st:.3f}:d={fo:.3f}:alpha=1[vcard];"
+            f"[vbase][vcard]overlay=0:0:shortest=1:enable='between(t,{st:.3f},{en:.3f})',format=yuv420p{v_target};"
+        )
+    else:
+        v_part = f"[0:v]trim=0:{rec_dur:.4f},setpts=PTS-STARTPTS,{vf_chain}{v_target};"
+
     if smash_black > 0.0:
         # Hard smash-cut to quiet black/eclipse breath with 20 ms audio micro-fade.
         fade_st = max(0.0, rec_dur - 0.02)
         fc = (
-            f"[0:v]trim=0:{rec_dur:.4f},setpts=PTS-STARTPTS,{vf_chain}[v0];"
+            f"{v_part}"
             f"color=c=0x050406:s={width}x{height}:r={fps}:d={smash_black:.4f},format=yuv420p[vb];"
             f"[v0][vb]concat=n=2:v=1:a=0[vout];"
             f"{a_src}atrim=0:{rec_dur:.4f},asetpts=PTS-STARTPTS,aresample=48000,"
@@ -312,7 +529,7 @@ def prep_shot_clip(
         )
     else:
         fc = (
-            f"[0:v]trim=0:{dur:.4f},setpts=PTS-STARTPTS,{vf_chain}[vout];"
+            f"{v_part}"
             f"{a_src}atrim=0:{dur:.4f},asetpts=PTS-STARTPTS,aresample=48000,"
             f"aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={dur:.4f}[aout]"
         )
@@ -339,6 +556,7 @@ def build_outro_clip(
     font_path: str | None,
     can_drawtext: bool,
     dry_run: bool,
+    ct_bin: Path | None = None,
 ) -> float:
     dur = float(outro.get("duration", 5.0))
     xf = float(outro.get("crossfade_s", 0.25))
@@ -347,16 +565,60 @@ def build_outro_clip(
     fi = float(outro.get("fade_in", 0.7))
     fo = float(outro.get("fade_out", 1.1))
     scale_y = height / 1080.0
+    t_sz = int(round(92 * scale_y))
+    e_sz = int(round(30 * scale_y))
+    c_sz = int(round(24 * scale_y))
+    raw_title = str(outro.get("title", "S U N S T R I N G"))
+    raw_epig = str(outro.get("epigraph", "THE HELD HOUR"))
+    raw_cred = str(outro.get("credit", "Built overnight in Blood + Metal 3.2 · Real-time M1 Pro footage"))
+
+    if (not can_drawtext) and ct_bin is not None:
+        main_png = out_clip.with_suffix(".main.png")
+        sub_png = out_clip.with_suffix(".sub.png")
+        render_coretext_png(
+            ct_bin, main_png, width, height, font_path,
+            [(raw_title, float(t_sz), "0xF7EBD2", 0.43, max(1.5, 4.0 * scale_y), 0.85)],
+            dry_run,
+        )
+        render_coretext_png(
+            ct_bin, sub_png, width, height, font_path,
+            [
+                (raw_epig, float(e_sz), "0xD8AE62", 0.54, max(1.0, 2.0 * scale_y), 0.75),
+                (raw_cred, float(c_sz), "0xB8AFA2", 0.64, max(1.0, 2.0 * scale_y), 0.75),
+            ],
+            dry_run,
+        )
+        fo_st = max(0.8, clip_dur - fo)
+        fc = (
+            f"[0:v]format=yuv420p[bg];"
+            f"[2:v]format=rgba,fade=t=in:st=0.250:d={fi:.3f}:alpha=1,fade=t=out:st={fo_st:.3f}:d={fo:.3f}:alpha=1[tm];"
+            f"[3:v]format=rgba,fade=t=in:st=0.750:d={fi:.3f}:alpha=1,fade=t=out:st={fo_st:.3f}:d={fo:.3f}:alpha=1[ts];"
+            f"[bg][tm]overlay=0:0:shortest=1:enable='gte(t,0.25)'[b1];"
+            f"[b1][ts]overlay=0:0:shortest=1:enable='gte(t,0.75)',"
+            f"fade=t=out:st={clip_dur - 0.6:.3f}:d=0.6:color=black,format=yuv420p[vout]"
+        )
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", f"color=c={bg}:s={width}x{height}:r={fps}:d={clip_dur:.4f}",
+            "-f", "lavfi", "-t", f"{clip_dur:.4f}", "-i", "anullsrc=r=48000:cl=stereo",
+            "-loop", "1", "-framerate", str(fps), "-t", f"{clip_dur:.4f}", "-i", str(main_png),
+            "-loop", "1", "-framerate", str(fps), "-t", f"{clip_dur:.4f}", "-i", str(sub_png),
+            "-filter_complex", fc,
+            "-map", "[vout]", "-map", "1:a",
+            "-t", f"{clip_dur:.4f}",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p",
+            "-c:a", "pcm_s16le", "-ar", "48000",
+            str(out_clip),
+        ]
+        run_cmd(cmd, dry_run)
+        return clip_dur
 
     vfs = ["format=yuv420p"]
     if can_drawtext:
         fs = font_spec(font_path)
-        title = escape_drawtext(outro.get("title", "S U N S T R I N G"))
-        epig = escape_drawtext(outro.get("epigraph", "THE HELD HOUR"))
-        cred = escape_drawtext(outro.get("credit", "Built overnight in Blood + Metal 3.2 · Real-time M1 Pro footage"))
-        t_sz = int(round(92 * scale_y))
-        e_sz = int(round(30 * scale_y))
-        c_sz = int(round(24 * scale_y))
+        title = escape_drawtext(raw_title)
+        epig = escape_drawtext(raw_epig)
+        cred = escape_drawtext(raw_cred)
         a_main = (
             f"if(lt(t,0.25),0,if(lt(t,{0.25+fi:.2f}),(t-0.25)/{fi:.2f},"
             f"if(lt(t,{clip_dur-fo:.2f}),1,if(lt(t,{clip_dur:.2f}),({clip_dur:.2f}-t)/{fo:.2f},0))))"
@@ -500,6 +762,7 @@ def main(argv: list[str] | None = None) -> int:
 
     font_path = find_serif_font()
     can_drawtext = ffmpeg_has_filter("drawtext")
+    use_coretext = (not can_drawtext) and can_use_coretext()
     extra_editor_s = sum(float(e["duration"]) for e in editor_shots)
     total_dur = float(manifest["total_duration"]) + extra_editor_s
 
@@ -511,7 +774,7 @@ def main(argv: list[str] | None = None) -> int:
         + (" [DRY-RUN]" if args.dry_run else "")
     )
     print(
-        f"[make_trailer] drawtext={'yes' if can_drawtext else 'NO (cards skipped)'}  "
+        f"[make_trailer] text={'drawtext' if can_drawtext else ('coretext-png' if use_coretext else 'NO (cards skipped)')}  "
         f"font={font_path or 'fontconfig:serif (fallback)'}  "
         f"gains: game={game_gain:.2f} score={0.0 if args.no_score else score_gain:.2f} limiter={limiter:.2f}"
     )
@@ -577,22 +840,23 @@ def main(argv: list[str] | None = None) -> int:
 
     # 2. Overlay serif story cards, normalize A/V, apply smash-black & Dawn flash
     print("\n[2/5] Preparing shots (cards, smash-black, Dawn flash)...")
+    ct_bin = ensure_coretext_bin(work_dir, args.dry_run) if use_coretext else None
     prep_clips: list[Path] = []
     for s in shots:
         sid = s["id"]
         raw_clip = work_dir / f"{sid}_raw.mp4"
         prep_clip = work_dir / f"{sid}_prep.mov"
-        prep_shot_clip(s, raw_clip, prep_clip, width, height, fps, font_path, can_drawtext, args.dry_run)
+        prep_shot_clip(s, raw_clip, prep_clip, width, height, fps, font_path, can_drawtext, args.dry_run, ct_bin=ct_bin)
         prep_clips.append(prep_clip)
     for es in editor_shots:
         eid = es["id"]
         raw_clip = work_dir / f"{eid}_raw.mp4"
         prep_clip = work_dir / f"{eid}_prep.mov"
-        prep_shot_clip(es, raw_clip, prep_clip, width, height, fps, font_path, can_drawtext, args.dry_run)
+        prep_shot_clip(es, raw_clip, prep_clip, width, height, fps, font_path, can_drawtext, args.dry_run, ct_bin=ct_bin)
         prep_clips.append(prep_clip)
 
     outro_clip = work_dir / "outro_prep.mov"
-    build_outro_clip(outro, outro_clip, width, height, fps, font_path, can_drawtext, args.dry_run)
+    build_outro_clip(outro, outro_clip, width, height, fps, font_path, can_drawtext, args.dry_run, ct_bin=ct_bin)
 
     # 3. Concatenate body shots (hard cuts) + 0.25 s crossfade into outro
     print("\n[3/5] Concatenating body shots + outro crossfade...")
@@ -635,7 +899,7 @@ def main(argv: list[str] | None = None) -> int:
         fc = (
             f"[0:v][1:v]xfade=transition=fade:duration={xf:.3f}:offset={xf_offset:.4f},format=yuv420p[vout];"
             f"[0:a][1:a]acrossfade=d={xf:.3f}:c1=tri:c2=tri,"
-            f"volume={game_gain:.3f},alimiter=limit={limiter:.3f}:attack=5:release=60:level=disabled[aout]"
+            f"volume={game_gain:.3f},alimiter=limit={limiter:.3f}:attack=5:release=60:level=false[aout]"
         )
         mix_inputs = ["-i", str(body_mov), "-i", str(outro_clip)]
     else:
@@ -644,7 +908,7 @@ def main(argv: list[str] | None = None) -> int:
             f"[0:a][1:a]acrossfade=d={xf:.3f}:c1=tri:c2=tri,volume={game_gain:.3f}[agame];"
             f"[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume={score_gain:.3f}[ascore];"
             f"[agame][ascore]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-            f"alimiter=limit={limiter:.3f}:attack=5:release=60:level=disabled[aout]"
+            f"alimiter=limit={limiter:.3f}:attack=5:release=60:level=false[aout]"
         )
         mix_inputs = ["-i", str(body_mov), "-i", str(outro_clip), "-i", str(score_wav)]
 

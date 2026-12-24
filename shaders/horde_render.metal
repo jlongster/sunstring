@@ -1787,6 +1787,19 @@ inline float3 horde_eval_creature_material(
         float3 d_alb = base_lin * mix(0.94f, 1.06f, s_val);
         float  d_rough = clamp(roughness, 0.10f, 0.92f);
         float  d_ao = mix(0.42f, 1.0f, ao_c);
+        const bool is_cape = (mat_id == CREATURE_MAT_MEMBRANE);
+        if (is_cape) {
+            /* Dawn Sentinel's outward (-Z) cape sheet is baked as pale cream lining (the red
+             * sheet faces +Z and is backface-culled). Remap cream cape cloth to deep royal
+             * crimson while preserving sculpted fold shading, gold trim, and front tabard. */
+            if (local_p.z < 0.05f && d_alb.r > 0.16f && d_alb.g > d_alb.r * 0.50f && d_alb.b > d_alb.r * 0.22f) {
+                float fold = clamp(dot(d_alb, float3(0.2126f, 0.7152f, 0.0722f)) * 1.45f, 0.45f, 1.25f);
+                d_alb = float3(0.30f, 0.011f, 0.014f) * fold * mix(0.94f, 1.06f, s_val);
+            } else if (d_alb.r > d_alb.g * 2.4f) {
+                d_alb *= float3(0.90f, 0.62f, 0.68f);
+            }
+            d_rough = clamp(d_rough, 0.66f, 0.92f);
+        }
 
         if (detail_fade > 0.001f && mat_id != CREATURE_MAT_EMBER && mat_id != CREATURE_MAT_CYAN_CORE) {
             float3 dp = (local_p + seed_off) * 10.5f;
@@ -1813,8 +1826,10 @@ inline float3 horde_eval_creature_material(
         /* Detect burnished gold/bronze (warm yellow-amber hue) vs ivory/crimson for metallic F0. */
         float gold_w = saturate((d_alb.r - d_alb.b) * 1.8f) * saturate(d_alb.g / max(d_alb.r, 1e-3f) * 1.15f);
         bool is_plate = (mat_id == CREATURE_MAT_BONE);
-        float rb = is_plate ? clamp(d_rough * 0.72f, 0.14f, 0.62f) : clamp(d_rough, 0.22f, 0.88f);
-        float f0 = is_plate ? mix(0.06f, 0.28f, gold_w) : mix(0.045f, 0.18f, gold_w);
+        float rb = is_plate ? clamp(d_rough * 0.72f, 0.14f, 0.62f)
+                            : (is_cape ? clamp(d_rough, 0.66f, 0.92f) : clamp(d_rough, 0.22f, 0.88f));
+        float f0 = is_plate ? mix(0.06f, 0.28f, gold_w)
+                            : (is_cape ? mix(0.022f, 0.18f, gold_w) : mix(0.045f, 0.18f, gold_w));
         float3 spec_tint = mix(float3(1.0f, 0.96f, 0.88f), float3(1.18f, 0.92f, 0.52f), gold_w);
 
         float a2 = rb * rb;
@@ -1829,24 +1844,25 @@ inline float3 horde_eval_creature_material(
 
         float3 col = d_alb * (d_amb + direct * mix(0.76f, 1.0f, d_ao)) + spec;
 
-        if (mat_id == CREATURE_MAT_MEMBRANE) {
-            /* Crimson-gold cape / banner warm backlit translucency. */
+        if (is_cape) {
+            /* Restrained deep ruby-crimson backlit translucency (no peach/cream washout). */
             float3 sss_dir = horde_safe_normalize(L + N * 0.30f, L);
-            float sss_back = pow(saturate(dot(V, -sss_dir)), 2.2f);
-            float3 sss_col = d_alb * float3(1.45f, 0.85f, 0.42f) + float3(0.12f, 0.06f, 0.015f);
-            col += kHordeSunColor * sss_col * (sss_back * 1.15f * mix(0.35f, 1.0f, sh));
+            float sss_back = pow(saturate(dot(V, -sss_dir)), 2.6f);
+            float3 sss_col = d_alb * float3(1.15f, 0.24f, 0.18f);
+            col += kHordeSunColor * sss_col * (sss_back * 0.30f * mix(0.30f, 1.0f, sh));
         }
 
-        /* Subtle radiant pale-gold Fresnel rim so Dawn lines gleam against dark Rift hordes. */
-        float3 dawn_rim = float3(1.85f, 1.50f, 0.82f) * fres * (0.28f + 0.55f * back_sun) * mix(0.45f, 1.0f, sh);
+        /* Subtle radiant pale-gold Fresnel rim (restrained on crimson capes so velvet stays rich). */
+        float rim_w = is_cape ? 0.18f : 1.0f;
+        float3 dawn_rim = float3(1.85f, 1.50f, 0.82f) * fres * (0.28f + 0.55f * back_sun) * mix(0.45f, 1.0f, sh) * rim_w;
         col += dawn_rim;
 
         if (mat_id == CREATURE_MAT_EMBER || mat_id == CREATURE_MAT_CYAN_CORE) {
-            /* Warm golden-white visor, spear-tip & antler-tip radiance. */
+            /* Crisp warm golden-white visor, spear-tip & antler-tip radiance (~30% less bloom). */
             float pulse = 0.90f + 0.10f * sin(anim_time * 2.8f + s_hue * HORDE_TWO_PI);
             float e_int = max(emiss, 0.45f);
             float3 glow = mix(float3(2.80f, 2.05f, 0.88f), float3(4.60f, 3.95f, 2.35f), saturate(e_int));
-            col += glow * (0.85f + 1.35f * e_int) * pulse;
+            col += glow * (0.58f + 0.92f * e_int) * pulse;
             out_fog_scale = 0.55f;
         }
         return col;

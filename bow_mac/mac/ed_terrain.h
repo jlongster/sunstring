@@ -420,6 +420,9 @@ void     ed_terrain_rect_to_tiles(EdTerrRect r, uint32_t *tx0, uint32_t *tz0,
 void     ed_terrain_notify_host(EdTerrain *t, EdHostBridge *host,
                                 EdTerrRect dirty_rect, bool stroke_ended);
 
+/* Returns the live EdTerrain owned by ed_ws_world.m (NULL before init). */
+EdTerrain *ed_ws_world_get_terrain(void);
+
 /* Fills EdTerrainBrushGpu for shaders/ed_terrain_brush.metal. */
 void ed_terrain_fill_brush_gpu(const EdTerrain *t, bool visible,
                                const float hit_ws[4], bool invert,

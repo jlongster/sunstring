@@ -523,7 +523,7 @@ typedef struct HordeLightEnv { /* 64 B, align 4; FS buf(5) */
     float rim_r, rim_g, rim_b, bg_luma;
 } HordeLightEnv;
 
-typedef struct BowMood { /* 112 B, align 4 */
+typedef struct BowEdMood { /* 112 B, align 4 */
     float sun_az_rad, sun_el_rad, sun_r, sun_g;
     float sun_b, sun_intensity, turbidity, cloud_cover;
     float zenith_r, zenith_g, zenith_b, star_vis;
@@ -531,7 +531,7 @@ typedef struct BowMood { /* 112 B, align 4 */
     float fog_r, fog_g, fog_b, fog_density;
     float fog_height_falloff, vol_scatter, gtao_str, water_tint;
     float exposure_ev, bloom_str, wind_speed, wind_gust;
-} BowMood;
+} BowEdMood;
 
 /* -------------------------------------------------------------------------- */
 /* 7. Compile-Time Layout Locks                                               */
@@ -556,7 +556,7 @@ ED_SA(sizeof(EdHordeInspectReq) == 64  && ED_ALIGNOF(EdHordeInspectReq) == 4,  "
 ED_SA(sizeof(EdHordeInspectOut) == 512 && ED_ALIGNOF(EdHordeInspectOut) == 4,  "EdHordeInspectOut");
 ED_SA(sizeof(HordeArchVisual)   == 48  && ED_ALIGNOF(HordeArchVisual)   == 4,  "HordeArchVisual");
 ED_SA(sizeof(HordeLightEnv)     == 64  && ED_ALIGNOF(HordeLightEnv)     == 4,  "HordeLightEnv");
-ED_SA(sizeof(BowMood)           == 112 && ED_ALIGNOF(BowMood)           == 4,  "BowMood");
+ED_SA(sizeof(BowEdMood)           == 112 && ED_ALIGNOF(BowEdMood)           == 4,  "BowEdMood");
 
 ED_SA(ED_OFFSETOF(EdPrim, clip) == 40 && ED_OFFSETOF(EdPrim, kind) == 56, "EdPrim offsets");
 ED_SA(ED_OFFSETOF(EdOverlayFrame, flags) == 176, "EdOverlayFrame offsets");
