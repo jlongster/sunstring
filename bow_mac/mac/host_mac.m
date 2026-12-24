@@ -1640,12 +1640,14 @@ typedef struct BowMapPreset {
     const char *label;
 } BowMapPreset;
 
-static const BowMapPreset kTitleMaps[4] = {
+static const BowMapPreset kTitleMaps[5] = {
     { "valley.json",           "SOLEN VALE" },
     { "eclipse_caldera.json",  "ECLIPSE CALDERA" },
     { "dawn_citadel.json",     "DAWN CITADEL" },
     { "autumn_sanctuary.json", "AUTUMN SANCTUARY" },
+    { "storm_spires.json",     "STORM SPIRES" },
 };
+static const uint32_t kTitleMapCount = (uint32_t)(sizeof(kTitleMaps) / sizeof(kTitleMaps[0]));
 
 /* Exact 4 original Solen Vale (valley.json) watchtower-mounted dawn_ballista placements. */
 static const float kValleyBallistas[4][6] = {
@@ -3121,7 +3123,7 @@ static void ed_cb_upload_platforms(void *u, const BowPlatform *plats, uint32_t c
     if (!file || !file[0]) return;
     const char *base = strrchr(file, '/');
     base = base ? (base + 1) : file;
-    for (uint32_t i = 0u; i < 4u; i++) {
+    for (uint32_t i = 0u; i < kTitleMapCount; i++) {
         if (strcmp(base, kTitleMaps[i].file) == 0) {
             _activeMapIdx = i;
             return;
@@ -3203,7 +3205,7 @@ static void ed_cb_upload_platforms(void *u, const BowPlatform *plats, uint32_t c
 }
 
 - (void)cycleTitleMap:(int)delta {
-    int n = 4;
+    int n = (int)kTitleMapCount;
     int next = ((int)_activeMapIdx + delta) % n;
     if (next < 0) next += n;
     _activeMapIdx = (uint32_t)next;
@@ -6907,7 +6909,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
             .hit_timer     = fr->hit_timer,
             .hit_kind      = fr->hit_kind,
             .muted         = (_muted ? true : false),
-            .map_label     = kTitleMaps[_activeMapIdx % 4u].label,
+            .map_label     = kTitleMaps[_activeMapIdx % kTitleMapCount].label,
         };
         if (bow_hud_build(&_hud, &hi, (uint32_t)slot) > 0u) {
             bow_hud_encode(&_hud, enc, (uint32_t)slot);

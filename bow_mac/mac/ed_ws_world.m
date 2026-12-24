@@ -2563,8 +2563,9 @@ static void ws_draw_world_gen_tab(EdWsCtx *ctx) {
 
     ws_ensure_world_gen(ctx->doc);
     if (ed_ui_section("Level Presets", true)) {
+        static const float kW3[3] = { 1.0f, 1.0f, 1.0f };
         static const float kW2[2] = { 1.0f, 1.0f };
-        ed_ui_row_begin(2, kW2);
+        ed_ui_row_begin(3, kW3);
         if (ed_ui_button("Valley", ED_BTN_DEFAULT)) {
             (void)ed_ws_world_load_file(ctx->host, ctx->doc, "valley.json");
         }
@@ -2573,16 +2574,20 @@ static void ws_draw_world_gen_tab(EdWsCtx *ctx) {
             (void)ed_ws_world_load_file(ctx->host, ctx->doc, "eclipse_caldera.json");
         }
         if (ed_ui_is_item_hovered()) ed_ui_tooltip("Load assets/levels/eclipse_caldera.json");
-        ed_ui_row_end();
-        ed_ui_row_begin(2, kW2);
         if (ed_ui_button("Citadel", ED_BTN_DEFAULT)) {
             (void)ed_ws_world_load_file(ctx->host, ctx->doc, "dawn_citadel.json");
         }
         if (ed_ui_is_item_hovered()) ed_ui_tooltip("Load assets/levels/dawn_citadel.json");
+        ed_ui_row_end();
+        ed_ui_row_begin(2, kW2);
         if (ed_ui_button("Sanctuary", ED_BTN_DEFAULT)) {
             (void)ed_ws_world_load_file(ctx->host, ctx->doc, "autumn_sanctuary.json");
         }
         if (ed_ui_is_item_hovered()) ed_ui_tooltip("Load assets/levels/autumn_sanctuary.json");
+        if (ed_ui_button("Storm", ED_BTN_DEFAULT)) {
+            (void)ed_ws_world_load_file(ctx->host, ctx->doc, "storm_spires.json");
+        }
+        if (ed_ui_is_item_hovered()) ed_ui_tooltip("Load assets/levels/storm_spires.json (Storm Spires)");
         ed_ui_row_end();
         if (g_ws.status_msg[0]) {
             ed_ui_label(g_ws.status_msg, ED_FONT_UI_SM, ED_COL_TEXT_SECONDARY);

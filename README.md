@@ -1,6 +1,13 @@
-# SUNSTRING (`bow` v14)
+# SUNSTRING (`bow` v15)
 
 A native 120 FPS first-person alpine-valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
+
+## What's in v15 (5th Playable Map *Storm Spires*, `test_maps_physics.py` 5/5, `verify_all.sh` 12/12, 100/100 Tests)
+
+- **5th Playable Map — *Storm Spires* (`assets/levels/storm_spires.json`, `mood: 2` Storm-Twilight):** 35/48 platforms (tall lightning-spire towers, ring/diagonal sky-bridges, 7 jump-pads, `min_margin = +2.54 m`), 4 shrines, 10 relics, 11 lore monoliths, elevated spawn bastion (`y = 11 m`, `eye_y = 12.72 m`, `pitch_deg = -3`) with an unobstructed sightline to the Helion Orrery and zero floating ballistas/monoliths. Registered in `validate_all_assets.py` (`REQUIRED_LEVELS`), the Title-screen 5-map cycle (`SOLEN VALE → ECLIPSE CALDERA → DAWN CITADEL → AUTUMN SANCTUARY → STORM SPIRES` in `host_mac.m`), the Editor `World → Gen → Level Presets` 3+2 button grid (`Valley | Caldera | Citadel` / `Sanctuary | Storm` in `ed_ws_world.m`, `clipped_labels=0` at 720p & 1080p), and `Cmd+K` → *Load Storm Spires* (`ed_core.m`).
+- **Map Physics & Sightline Gate (`tools/test_maps_physics.py` — 5/5 PASS, 0 errors, 0 warnings):** Checks platform budgets, jump-pad ballistic apex margins (`g = 16.5`, `min_apex_margin = 1.00 m`), overhead occlusion, rim overlap, and spawn-to-Orrery LOS across all 5 maps. Shifted `eclipse_caldera.json` pads `1017–1020` (`cx = ±20.5`, `cz = 25 / -23`; `0.3 m` clear of towers `1003–1006`, `0.8 m` clear of bridges `1007`/`1008`) and `dawn_citadel.json` pads `2021`/`2022` (`cz = 25.8`; `0.4 m` clear of tower `2001` rim).
+- **1-Command Master QA Runner (`tools/verify_all.sh` — 12/12 PASS in 53 s):** Runs `shader_abi_check.py` (23 TUs, 215 entries, 0 errors), `blood test --release` (**100/100**: `vfx_core` 12, `ecs_core` 21, `bow_core` 67), `blood check bow_mac` (`ok: check`), `validate_all_assets.py` (**124/124 PASS**, 5/5 levels, 0 blue verts), `test_maps_physics.py` (**5/5 PASS**), `test_glb_roundtrip.py` (**35/35 PASS**), `e2e_playtest.py --with-editor` (**26/26 PASS**, 25.4 s), `verify_editor.sh --require-shots` (**PASS**, 11/11 shots, 8/8 BCR1 `max|dM|=0`), `codesign --verify --deep --strict Sunstring.app`, and `Sunstring.app` `cwd="/"` headless smoke (`1,555,215` B). Supports `--quick` and `--fail-fast`.
+- **v15 Metal Validation:** `MTL_DEBUG_LAYER=1` on `--level assets/levels/storm_spires.json --no-title --frames 6` (`1280×720`) and `--editor-shot world_gen` at both `1280x720@1` and `1920x1080@1`: **0 Metal validation errors**, `ui_overlaps=0 clipped_labels=0 scissor_oob=0 missing_glyphs=0 nan_verts=0`.
 
 ## What's in v14 ("FINAL SHINE" — Title 4-Map Picker, Zero Floating Bonus-Map Props, Caldera Sightline, 100/100 Tests)
 
@@ -199,7 +206,7 @@ Target rings score **10** (gold bullseye), **8** (crimson), **6** (slate), and *
 | `--cam3 <x> <y> <z> <yaw> <pitch>` | Initial 3D camera pose (degrees; auto-enables God Mode if `--god` or `y > terrain + 3`) |
 | `--god` | Start in God Mode free-fly |
 | `--creatures <path>` | Override path to packed `creatures.bcr` (auto-discovers `assets/creatures.bcr`) |
-| `--level <path>` | Load a level JSON (e.g. `assets/levels/eclipse_caldera.json`, `dawn_citadel.json`, `autumn_sanctuary.json`, `valley.json`), applying platforms, mood, and elevated `spawn` |
+| `--level <path>` | Load a level JSON (`valley.json`, `eclipse_caldera.json`, `dawn_citadel.json`, `autumn_sanctuary.json`, `storm_spires.json` under `assets/levels/`), applying platforms, mood, and elevated `spawn` |
 | `--draw <0..1>` | Headless bow-draw pose capture |
 | `--demo-shoot` | Headless archery target bullseye demo |
 | `--demo-orrery` | Headless Helion Orrery core-hit detonation capture |

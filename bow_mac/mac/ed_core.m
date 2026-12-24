@@ -1002,6 +1002,11 @@ static void cmd_open_tool(void *user, uint32_t arg) {
             }
             ed_ws_story_open_lore_editor();
             break;
+        case 26u: /* Load Storm Spires */
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            if (g_ed.doc) (void)ed_ws_world_load_file(g_ed.host, g_ed.doc, "storm_spires.json");
+            break;
         default:
             break;
     }
@@ -1162,6 +1167,7 @@ static void register_builtin_cmds(void) {
     reg_cmd("Load Eclipse Caldera",      "Level",   "",     '>', cmd_open_tool,        12u);
     reg_cmd("Load Dawn Citadel",          "Level",   "",     '>', cmd_open_tool,        13u);
     reg_cmd("Load Autumn Sanctuary",      "Level",   "",     '>', cmd_open_tool,        20u);
+    reg_cmd("Load Storm Spires",          "Level",   "",     '>', cmd_open_tool,        26u);
     reg_cmd("Level Doctor (Map Check)",   "Tools",   "",     '>', cmd_open_tool,        14u);
     reg_cmd("Spline Scatter Tool",        "Tools",   "",     '>', cmd_open_tool,        18u);
     reg_cmd("Dynamic Light Rig",          "Tools",   "",     '>', cmd_open_tool,        24u);

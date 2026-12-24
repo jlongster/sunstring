@@ -1,0 +1,1893 @@
+{
+  "schema": 1,
+  "id": "storm_spires",
+  "name": "Storm Spires",
+  "seed": 88217,
+  "mood": 2,
+  "bounds": {
+    "walk_radius": 115,
+    "ridge_onset_r": 68,
+    "flow_world_half": 128,
+    "shadow_half": 74,
+    "protected_corridor": {
+      "x_min": -9,
+      "x_max": 9,
+      "z_min": -52,
+      "z_max": 38
+    },
+    "tree_free_corridor": {
+      "x_min": -13,
+      "x_max": 13,
+      "z_min": -60,
+      "z_max": 38
+    }
+  },
+  "spawn": {
+    "x": 0,
+    "y": 11,
+    "z": 34,
+    "eye_y": 12.72,
+    "yaw_deg": 0,
+    "pitch_deg": -3
+  },
+  "anchors": {
+    "orrery": {
+      "x": 0,
+      "y": 28.5,
+      "z": -48,
+      "r_core": 2.7,
+      "r_eh": 1.6,
+      "rings": [
+        6.6,
+        5,
+        3.4
+      ],
+      "tilts_deg": [
+        31,
+        -55,
+        76
+      ]
+    },
+    "meridian_arch": {
+      "x": 0,
+      "y": 5.2,
+      "z": -48,
+      "crown_y": 14,
+      "pillar_half_x": 3.15
+    },
+    "mirror_tarn": {
+      "x": -11,
+      "y": 0,
+      "z": -6,
+      "radius": 15
+    },
+    "fourth_ring": {
+      "x": -11,
+      "y": -1.45,
+      "z": -6,
+      "radius": 8.2,
+      "tilt_deg": 16,
+      "prism_y_low": -1.6,
+      "prism_y_high": 2.9
+    },
+    "eclipse_plinth": {
+      "x": -34,
+      "y": 3.38,
+      "z": 26,
+      "eye_y": 7.78
+    }
+  },
+  "palette": {
+    "corrupted": [
+      "charred_obsidian",
+      "stained_bone",
+      "blood_crimson",
+      "molten_magma_ember",
+      "eclipse_void"
+    ],
+    "purified_dawn": [
+      "alabaster_ivory",
+      "burnished_bronze",
+      "radiant_sunlight_gold"
+    ]
+  },
+  "zones": [
+    {
+      "id": "Z1",
+      "name": "Tempest Gate",
+      "x_min": -44,
+      "x_max": 44,
+      "z_min": 14,
+      "z_max": 80,
+      "palette": "rain-slick obsidian spire decks, burnished bronze storm-rods, amber sheet-lightning"
+    },
+    {
+      "id": "Z2",
+      "name": "Squall-Glass Tarn",
+      "x_min": -65,
+      "x_max": -2,
+      "z_min": -26,
+      "z_max": 20,
+      "palette": "wind-lashed dark mirror water, bruised violet twilight mist, wet basalt ledges"
+    },
+    {
+      "id": "Z3",
+      "name": "Fulminant Ridge",
+      "x_min": 16,
+      "x_max": 66,
+      "z_min": -12,
+      "z_max": 38,
+      "palette": "charred basalt crags, wind-bent dark pines, molten ember braziers and bronze chains"
+    },
+    {
+      "id": "Z4",
+      "name": "Crown-Rod Terrace",
+      "x_min": 16,
+      "x_max": 66,
+      "z_min": -58,
+      "z_max": -12,
+      "palette": "soaring lightning-scarred spires, crimson-gold storm flares, stained bone buttresses"
+    },
+    {
+      "id": "Z5",
+      "name": "Thunderhead Sanctum",
+      "x_min": -62,
+      "x_max": 22,
+      "z_min": -88,
+      "z_max": -26,
+      "palette": "deep obsidian-violet stormcloud vault, blazing crimson-gold corona, open Orrery court"
+    }
+  ],
+  "dawn_army_tiers": [
+    {
+      "shrines_lit": 0,
+      "sentinels": 0,
+      "stags": 0,
+      "total": 0,
+      "lore_id": 0
+    },
+    {
+      "shrines_lit": 1,
+      "sentinels": 32,
+      "stags": 8,
+      "total": 40,
+      "lore_id": 70
+    },
+    {
+      "shrines_lit": 2,
+      "sentinels": 92,
+      "stags": 28,
+      "total": 120,
+      "lore_id": 71
+    },
+    {
+      "shrines_lit": 3,
+      "sentinels": 260,
+      "stags": 90,
+      "total": 350,
+      "lore_id": 72
+    },
+    {
+      "shrines_lit": 4,
+      "sentinels": 1200,
+      "stags": 400,
+      "total": 1600,
+      "lore_id": 73
+    }
+  ],
+  "shrines": [
+    {
+      "id": 0,
+      "code": "S1",
+      "name": "Anvil-Cleat",
+      "zone": "Z3",
+      "x": 46,
+      "y": 5.46,
+      "z": 16,
+      "yaw": -0.78,
+      "y_mode": "terrain_plaza",
+      "radius": 3.2,
+      "plaza_r": 14,
+      "exclusion_r": 16,
+      "sanctuary_r": 10,
+      "puzzle_safe_r": 20,
+      "unlock_arrow": 1,
+      "unlock_name": "SOLAR",
+      "lore_id": 10,
+      "cracks": "RING0",
+      "puzzle": "sun_mirror_relay",
+      "ritual": "hearth_keeper",
+      "ritual_duration_s": 35,
+      "corrupted_hdr": [
+        3.1,
+        0.3,
+        0.14
+      ],
+      "beam_hdr": [
+        4.4,
+        1.7,
+        0.28
+      ]
+    },
+    {
+      "id": 1,
+      "code": "S2",
+      "name": "Gale-Cleat",
+      "zone": "Z4",
+      "x": 46,
+      "y": 6.23,
+      "z": -24,
+      "yaw": -1.18,
+      "y_mode": "terrain_plaza",
+      "radius": 3.2,
+      "plaza_r": 14,
+      "exclusion_r": 16,
+      "sanctuary_r": 10,
+      "puzzle_safe_r": 20,
+      "unlock_arrow": 3,
+      "unlock_name": "GALE",
+      "lore_id": 11,
+      "cracks": "RING1",
+      "puzzle": "sky_chime_trial",
+      "ritual": "wyvern_squall",
+      "ritual_duration_s": 0,
+      "corrupted_hdr": [
+        2.8,
+        0.28,
+        0.16
+      ],
+      "beam_hdr": [
+        4,
+        2.6,
+        1.15
+      ]
+    },
+    {
+      "id": 2,
+      "code": "S3",
+      "name": "Squall-Cleat",
+      "zone": "Z2",
+      "x": -11,
+      "y": 0.79,
+      "z": -20,
+      "yaw": 0.35,
+      "y_mode": "terrain_plaza",
+      "radius": 3.2,
+      "plaza_r": 14,
+      "exclusion_r": 16,
+      "sanctuary_r": 10,
+      "puzzle_safe_r": 20,
+      "unlock_arrow": 4,
+      "unlock_name": "STORM",
+      "lore_id": 12,
+      "cracks": "RING2",
+      "puzzle": "submerged_circuit",
+      "ritual": "wendigo_siphon",
+      "ritual_duration_s": 30,
+      "corrupted_hdr": [
+        3.2,
+        0.24,
+        0.18
+      ],
+      "beam_hdr": [
+        4.2,
+        2.35,
+        0.7
+      ]
+    },
+    {
+      "id": 3,
+      "code": "S4",
+      "name": "Thunder-Cleat",
+      "zone": "Z5",
+      "x": -46,
+      "y": 6.13,
+      "z": -30,
+      "yaw": 1.25,
+      "y_mode": "terrain_plaza",
+      "radius": 3.2,
+      "plaza_r": 14,
+      "exclusion_r": 16,
+      "sanctuary_r": 10,
+      "puzzle_safe_r": 20,
+      "unlock_arrow": 2,
+      "unlock_name": "VORTEX",
+      "lore_id": 13,
+      "cracks": "SPIRES",
+      "puzzle": "tether_collapse",
+      "ritual": "vaelor_miniboss",
+      "ritual_duration_s": 0,
+      "corrupted_hdr": [
+        3.5,
+        0.22,
+        0.14
+      ],
+      "beam_hdr": [
+        4.2,
+        1.1,
+        0.3
+      ]
+    }
+  ],
+  "shrine_nodes": [
+    {
+      "id": 0,
+      "shrine_id": 0,
+      "kind": 0,
+      "kind_name": "MIRROR",
+      "order": 0,
+      "x": 55.5,
+      "y": 7.46,
+      "z": 16,
+      "r_hit": 1.2,
+      "yaw": 3.14,
+      "omega": 0.9,
+      "charge_s": 10,
+      "hp": 4
+    },
+    {
+      "id": 1,
+      "shrine_id": 0,
+      "kind": 0,
+      "kind_name": "MIRROR",
+      "order": 1,
+      "x": 41.2,
+      "y": 7.46,
+      "z": 24.2,
+      "r_hit": 1.2,
+      "yaw": -0.52,
+      "omega": -1.05,
+      "charge_s": 10,
+      "hp": 4
+    },
+    {
+      "id": 2,
+      "shrine_id": 0,
+      "kind": 0,
+      "kind_name": "MIRROR",
+      "order": 2,
+      "x": 41.2,
+      "y": 7.46,
+      "z": 7.8,
+      "r_hit": 1.2,
+      "yaw": 0.52,
+      "omega": 1.2,
+      "charge_s": 10,
+      "hp": 4
+    },
+    {
+      "id": 3,
+      "shrine_id": 1,
+      "kind": 1,
+      "kind_name": "CHIME",
+      "order": 0,
+      "x": 40,
+      "y": 17,
+      "z": -19,
+      "r_hit": 1.25,
+      "yaw": 0,
+      "omega": 0,
+      "charge_s": 0,
+      "hp": 1
+    },
+    {
+      "id": 4,
+      "shrine_id": 1,
+      "kind": 1,
+      "kind_name": "CHIME",
+      "order": 1,
+      "x": 51.5,
+      "y": 18.5,
+      "z": -18.5,
+      "r_hit": 1.25,
+      "yaw": 1.25,
+      "omega": 0,
+      "charge_s": 0,
+      "hp": 1
+    },
+    {
+      "id": 5,
+      "shrine_id": 1,
+      "kind": 1,
+      "kind_name": "CHIME",
+      "order": 2,
+      "x": 53,
+      "y": 20,
+      "z": -28,
+      "r_hit": 1.25,
+      "yaw": 2.51,
+      "omega": 0,
+      "charge_s": 0,
+      "hp": 1
+    },
+    {
+      "id": 6,
+      "shrine_id": 1,
+      "kind": 1,
+      "kind_name": "CHIME",
+      "order": 3,
+      "x": 45.5,
+      "y": 21.5,
+      "z": -32.5,
+      "r_hit": 1.25,
+      "yaw": 3.77,
+      "omega": 0,
+      "charge_s": 0,
+      "hp": 1
+    },
+    {
+      "id": 7,
+      "shrine_id": 1,
+      "kind": 1,
+      "kind_name": "CHIME",
+      "order": 4,
+      "x": 39,
+      "y": 23,
+      "z": -27,
+      "r_hit": 1.25,
+      "yaw": 5.03,
+      "omega": 0,
+      "charge_s": 0,
+      "hp": 1
+    },
+    {
+      "id": 8,
+      "shrine_id": 2,
+      "kind": 2,
+      "kind_name": "PYLON",
+      "order": 0,
+      "x": -9,
+      "y": 0.35,
+      "z": 3,
+      "r_hit": 1.15,
+      "yaw": 0,
+      "omega": 0,
+      "charge_s": 10,
+      "hp": 1
+    },
+    {
+      "id": 9,
+      "shrine_id": 2,
+      "kind": 2,
+      "kind_name": "PYLON",
+      "order": 1,
+      "x": -2,
+      "y": 0.35,
+      "z": -5,
+      "r_hit": 1.15,
+      "yaw": 1.57,
+      "omega": 0,
+      "charge_s": 10,
+      "hp": 1
+    },
+    {
+      "id": 10,
+      "shrine_id": 2,
+      "kind": 2,
+      "kind_name": "PYLON",
+      "order": 2,
+      "x": -18,
+      "y": 0.35,
+      "z": -6,
+      "r_hit": 1.15,
+      "yaw": 3.14,
+      "omega": 0,
+      "charge_s": 10,
+      "hp": 1
+    },
+    {
+      "id": 11,
+      "shrine_id": 2,
+      "kind": 2,
+      "kind_name": "PYLON",
+      "order": 3,
+      "x": -12,
+      "y": 0.35,
+      "z": -13,
+      "r_hit": 1.15,
+      "yaw": 4.71,
+      "omega": 0,
+      "charge_s": 10,
+      "hp": 1
+    },
+    {
+      "id": 12,
+      "shrine_id": 3,
+      "kind": 4,
+      "kind_name": "NAIL",
+      "order": 0,
+      "x": -35.5,
+      "y": 8.13,
+      "z": -30,
+      "r_hit": 1.25,
+      "yaw": 0,
+      "omega": 0.48,
+      "charge_s": 3,
+      "hp": 2
+    },
+    {
+      "id": 13,
+      "shrine_id": 3,
+      "kind": 4,
+      "kind_name": "NAIL",
+      "order": 1,
+      "x": -51.25,
+      "y": 8.13,
+      "z": -20.91,
+      "r_hit": 1.25,
+      "yaw": 2.09,
+      "omega": 0.48,
+      "charge_s": 3,
+      "hp": 2
+    },
+    {
+      "id": 14,
+      "shrine_id": 3,
+      "kind": 4,
+      "kind_name": "NAIL",
+      "order": 2,
+      "x": -51.25,
+      "y": 8.13,
+      "z": -39.09,
+      "r_hit": 1.25,
+      "yaw": 4.19,
+      "omega": 0.48,
+      "charge_s": 3,
+      "hp": 2
+    }
+  ],
+  "onboarding_lanterns": [
+    {
+      "id": "L1",
+      "kind": 5,
+      "x": 11,
+      "y": 12.6,
+      "z": 34,
+      "r_hit": 1,
+      "soft_mag": 1.5,
+      "pulse_target": [
+        24,
+        26
+      ]
+    },
+    {
+      "id": "L2",
+      "kind": 5,
+      "x": 7.5,
+      "y": 6.2,
+      "z": 25.5,
+      "r_hit": 1.15,
+      "soft_mag": 1,
+      "lights_pad": [
+        15.5,
+        21.5
+      ]
+    }
+  ],
+  "relics": [
+    {
+      "id": 0,
+      "code": "R1",
+      "name": "Twin-String",
+      "zone": "Z1",
+      "lore_id": 21,
+      "x": 24,
+      "y": 12.8,
+      "z": 26,
+      "y_mode": "tower_top",
+      "tower": "T1",
+      "y_offset": 1.3,
+      "pickup_r": 3,
+      "hit_r": 1.15,
+      "blessing": "perfect_draw_twin_arrow"
+    },
+    {
+      "id": 1,
+      "code": "R2",
+      "name": "Gale Stride",
+      "zone": "Z1",
+      "lore_id": 22,
+      "x": -24,
+      "y": 12.8,
+      "z": 26,
+      "y_mode": "tower_top",
+      "tower": "T2",
+      "y_offset": 1.3,
+      "pickup_r": 3,
+      "hit_r": 1.15,
+      "blessing": "double_jump_dash_sprint"
+    },
+    {
+      "id": 2,
+      "code": "R3",
+      "name": "Starlight Siphon",
+      "zone": "Z2",
+      "lore_id": 23,
+      "x": -30,
+      "y": 14.5,
+      "z": 0,
+      "y_mode": "tower_top",
+      "tower": "T4",
+      "y_offset": 1.3,
+      "pickup_r": 3,
+      "hit_r": 1.15,
+      "blessing": "heal_on_freed"
+    },
+    {
+      "id": 3,
+      "code": "R4",
+      "name": "Zephyr Quiver",
+      "zone": "Z3",
+      "lore_id": 24,
+      "x": 30,
+      "y": 14.5,
+      "z": 0,
+      "y_mode": "tower_top",
+      "tower": "T3",
+      "y_offset": 1.3,
+      "pickup_r": 3,
+      "hit_r": 1.15,
+      "blessing": "faster_draw_less_focus"
+    },
+    {
+      "id": 4,
+      "code": "R5",
+      "name": "Sunfire Heart",
+      "zone": "Z4",
+      "lore_id": 25,
+      "x": 22,
+      "y": 16.3,
+      "z": -28,
+      "y_mode": "tower_top",
+      "tower": "T5",
+      "y_offset": 1.3,
+      "pickup_r": 3,
+      "hit_r": 1.15,
+      "blessing": "max_hp_blast_solar_charge"
+    },
+    {
+      "id": 5,
+      "code": "R6",
+      "name": "Tempest Echo",
+      "zone": "Z3",
+      "lore_id": 26,
+      "x": 12,
+      "y": 3.3,
+      "z": 8,
+      "y_mode": "terrain",
+      "y_offset": 1.4,
+      "pickup_r": 3,
+      "hit_r": 1.15,
+      "blessing": "crit_chain_arc"
+    },
+    {
+      "id": 6,
+      "code": "R7",
+      "name": "Vortex Lens",
+      "zone": "Z5",
+      "lore_id": 27,
+      "x": -22,
+      "y": 16.3,
+      "z": -28,
+      "y_mode": "tower_top",
+      "tower": "T6",
+      "y_offset": 1.3,
+      "pickup_r": 3,
+      "hit_r": 1.15,
+      "blessing": "vortex_pull_and_combo_r"
+    },
+    {
+      "id": 7,
+      "code": "R8",
+      "name": "Ironwood Spine",
+      "zone": "Z1",
+      "lore_id": 28,
+      "x": 10,
+      "y": 3.44,
+      "z": 56,
+      "y_mode": "terrain",
+      "y_offset": 1.4,
+      "pickup_r": 3,
+      "hit_r": 1.15,
+      "blessing": "perfect_window_speed_pierce"
+    },
+    {
+      "id": 8,
+      "code": "R9",
+      "name": "Helion Pendulum",
+      "zone": "Z5",
+      "lore_id": 29,
+      "x": -14,
+      "y": 3.86,
+      "z": -70,
+      "y_mode": "terrain",
+      "y_offset": 1.6,
+      "pickup_r": 3,
+      "hit_r": 1.15,
+      "blessing": "orrery_cd_refund_shock_r"
+    },
+    {
+      "id": 9,
+      "code": "R10",
+      "name": "Solstice Prism",
+      "zone": "Z5",
+      "lore_id": 30,
+      "x": 0,
+      "y": 14.9,
+      "z": -48,
+      "y_mode": "absolute",
+      "y_offset": 0,
+      "pickup_r": 3,
+      "hit_r": 1.15,
+      "blessing": "volley_plus2_combo_decay"
+    }
+  ],
+  "lore_monoliths": [
+    {
+      "id": "M0",
+      "name": "Tempest Gate Stele",
+      "lore_id": 20,
+      "x": 3.6,
+      "y": 11,
+      "z": 31.2,
+      "yaw": -0.35,
+      "read_r": 4,
+      "stele_only": true
+    },
+    {
+      "id": "M1",
+      "name": "Gale Spire · Orin",
+      "lore_id": 21,
+      "x": 24,
+      "y": 11.5,
+      "z": 26,
+      "yaw": -1.57,
+      "read_r": 3.5,
+      "stele_only": false,
+      "relic_id": 0
+    },
+    {
+      "id": "M2",
+      "name": "Squall Spire · Maren",
+      "lore_id": 22,
+      "x": -24,
+      "y": 11.5,
+      "z": 26,
+      "yaw": 1.57,
+      "read_r": 3.5,
+      "stele_only": false,
+      "relic_id": 1
+    },
+    {
+      "id": "M3",
+      "name": "Thunderhead Stele",
+      "lore_id": 23,
+      "x": -30,
+      "y": 13.2,
+      "z": 0,
+      "yaw": 1.2,
+      "read_r": 3.5,
+      "stele_only": false,
+      "relic_id": 2
+    },
+    {
+      "id": "M4",
+      "name": "Fulminant · Tove",
+      "lore_id": 24,
+      "x": 30,
+      "y": 13.2,
+      "z": 0,
+      "yaw": -1.2,
+      "read_r": 3.5,
+      "stele_only": false,
+      "relic_id": 3
+    },
+    {
+      "id": "M5",
+      "name": "Crown-Rod · Bram",
+      "lore_id": 25,
+      "x": 22,
+      "y": 15,
+      "z": -28,
+      "yaw": -1.4,
+      "read_r": 3.5,
+      "stele_only": false,
+      "relic_id": 4
+    },
+    {
+      "id": "M6",
+      "name": "Storm-Hollow Stele",
+      "lore_id": 26,
+      "x": 12,
+      "y": 1.9,
+      "z": 8,
+      "yaw": -0.4,
+      "read_r": 3.5,
+      "stele_only": false,
+      "relic_id": 5
+    },
+    {
+      "id": "M7",
+      "name": "Storm-Needle · Sela",
+      "lore_id": 27,
+      "x": -22,
+      "y": 15,
+      "z": -28,
+      "yaw": 1.4,
+      "read_r": 3.5,
+      "stele_only": false,
+      "relic_id": 6
+    },
+    {
+      "id": "M8",
+      "name": "South Crag Stele",
+      "lore_id": 28,
+      "x": 10,
+      "y": 2.04,
+      "z": 56,
+      "yaw": -0.1,
+      "read_r": 3.5,
+      "stele_only": false,
+      "relic_id": 7
+    },
+    {
+      "id": "M9",
+      "name": "North Vault · Vael",
+      "lore_id": 29,
+      "x": -14,
+      "y": 2.26,
+      "z": -70,
+      "yaw": 2.9,
+      "read_r": 3.5,
+      "stele_only": false,
+      "relic_id": 8
+    },
+    {
+      "id": "M10",
+      "name": "Arch Crown Stele",
+      "lore_id": 30,
+      "x": 0,
+      "y": 14,
+      "z": -48,
+      "yaw": 0,
+      "read_r": 3.5,
+      "stele_only": false,
+      "relic_id": 9
+    }
+  ],
+  "tower_braziers": [
+    {
+      "tower": "T1",
+      "x": 24,
+      "z": 26,
+      "lit": true
+    },
+    {
+      "tower": "T2",
+      "x": -24,
+      "z": 26,
+      "lit": true
+    },
+    {
+      "tower": "T3",
+      "x": 30,
+      "z": 0,
+      "lit": true
+    },
+    {
+      "tower": "T4",
+      "x": -30,
+      "z": 0,
+      "lit": true
+    },
+    {
+      "tower": "T5",
+      "x": 22,
+      "z": -28,
+      "lit": false
+    },
+    {
+      "tower": "T6",
+      "x": -22,
+      "z": -28,
+      "lit": false
+    },
+    {
+      "tower": "T7",
+      "x": 0,
+      "z": 34,
+      "lit": true
+    }
+  ],
+  "updrafts": [
+    {
+      "id": "U1",
+      "group": "s2_gale",
+      "x": 39,
+      "z": -20,
+      "launch_vy": 22.5,
+      "nudge_x": 0,
+      "nudge_z": 0
+    },
+    {
+      "id": "U2",
+      "group": "s2_gale",
+      "x": 52,
+      "z": -18,
+      "launch_vy": 23,
+      "nudge_x": 0,
+      "nudge_z": 0
+    },
+    {
+      "id": "U3",
+      "group": "s2_gale",
+      "x": 47,
+      "z": -32,
+      "launch_vy": 23.5,
+      "nudge_x": 0,
+      "nudge_z": 0
+    },
+    {
+      "id": "V1",
+      "group": "relay",
+      "x": 0,
+      "z": -6,
+      "launch_vy": 23,
+      "nudge_x": 0,
+      "nudge_z": -4
+    },
+    {
+      "id": "V2",
+      "group": "relay",
+      "x": 12,
+      "z": -14,
+      "launch_vy": 22.5,
+      "nudge_x": 3.5,
+      "nudge_z": -3
+    },
+    {
+      "id": "V3",
+      "group": "relay",
+      "x": -36,
+      "z": 10,
+      "launch_vy": 21.5,
+      "nudge_x": 3,
+      "nudge_z": -2.5
+    },
+    {
+      "id": "F1",
+      "group": "finale",
+      "x": 11,
+      "z": -36,
+      "launch_vy": 24,
+      "nudge_x": -5.5,
+      "nudge_z": 0
+    },
+    {
+      "id": "F2",
+      "group": "finale",
+      "x": -11,
+      "z": -36,
+      "launch_vy": 24,
+      "nudge_x": 5.5,
+      "nudge_z": 0
+    },
+    {
+      "id": "F3",
+      "group": "finale",
+      "x": 14,
+      "z": -18,
+      "launch_vy": 22,
+      "nudge_x": 0,
+      "nudge_z": -3.5
+    },
+    {
+      "id": "F4",
+      "group": "finale",
+      "x": -14,
+      "z": -18,
+      "launch_vy": 22,
+      "nudge_x": 0,
+      "nudge_z": -3.5
+    }
+  ],
+  "meadow_targets": [
+    {
+      "id": 0,
+      "x": 10,
+      "z": 16
+    },
+    {
+      "id": 1,
+      "x": -10,
+      "z": 16
+    },
+    {
+      "id": 2,
+      "x": 12,
+      "z": -10
+    },
+    {
+      "id": 3,
+      "x": 0,
+      "z": -34
+    }
+  ],
+  "platforms": [
+    {
+      "uid": "4001",
+      "cx": 0,
+      "top_y": 11,
+      "cz": 34,
+      "base_y": -2,
+      "hx": 6,
+      "hz": 4.5,
+      "deck_thick": 0,
+      "kind": 0,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 3
+    },
+    {
+      "uid": "4002",
+      "cx": 24,
+      "top_y": 11.5,
+      "cz": 26,
+      "base_y": -2,
+      "hx": 4,
+      "hz": 4,
+      "deck_thick": 0,
+      "kind": 0,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 3
+    },
+    {
+      "uid": "4003",
+      "cx": -24,
+      "top_y": 11.5,
+      "cz": 26,
+      "base_y": -2,
+      "hx": 4,
+      "hz": 4,
+      "deck_thick": 0,
+      "kind": 0,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 3
+    },
+    {
+      "uid": "4004",
+      "cx": 30,
+      "top_y": 13.2,
+      "cz": 0,
+      "base_y": -2,
+      "hx": 4.2,
+      "hz": 4.2,
+      "deck_thick": 0,
+      "kind": 0,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 3
+    },
+    {
+      "uid": "4005",
+      "cx": -30,
+      "top_y": 13.2,
+      "cz": 0,
+      "base_y": -2,
+      "hx": 4.2,
+      "hz": 4.2,
+      "deck_thick": 0,
+      "kind": 0,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 3
+    },
+    {
+      "uid": "4006",
+      "cx": 22,
+      "top_y": 15,
+      "cz": -28,
+      "base_y": -2,
+      "hx": 4.4,
+      "hz": 4.4,
+      "deck_thick": 0,
+      "kind": 0,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 3
+    },
+    {
+      "uid": "4007",
+      "cx": -22,
+      "top_y": 15,
+      "cz": -28,
+      "base_y": -2,
+      "hx": 4.4,
+      "hz": 4.4,
+      "deck_thick": 0,
+      "kind": 0,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 3
+    },
+    {
+      "uid": "4008",
+      "cx": 0,
+      "top_y": 9.2,
+      "cz": 27.3,
+      "base_y": -2,
+      "hx": 3.8,
+      "hz": 2.2,
+      "deck_thick": 0,
+      "kind": 1,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 1
+    },
+    {
+      "uid": "4009",
+      "cx": 0,
+      "top_y": 7.4,
+      "cz": 23.4,
+      "base_y": -2,
+      "hx": 3.4,
+      "hz": 1.8,
+      "deck_thick": 0,
+      "kind": 1,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 1
+    },
+    {
+      "uid": "4010",
+      "cx": 0,
+      "top_y": 5.6,
+      "cz": 20,
+      "base_y": -2,
+      "hx": 3,
+      "hz": 1.6,
+      "deck_thick": 0,
+      "kind": 1,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 1
+    },
+    {
+      "uid": "4011",
+      "cx": 11,
+      "top_y": 11,
+      "cz": 34,
+      "base_y": 10.2,
+      "hx": 5.2,
+      "hz": 1.8,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4012",
+      "cx": 16.5,
+      "top_y": 11.2,
+      "cz": 30.5,
+      "base_y": 10.4,
+      "hx": 2.6,
+      "hz": 2.2,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4013",
+      "cx": 19.2,
+      "top_y": 11.4,
+      "cz": 27.4,
+      "base_y": 10.6,
+      "hx": 1.9,
+      "hz": 1.8,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4014",
+      "cx": -11,
+      "top_y": 11,
+      "cz": 34,
+      "base_y": 10.2,
+      "hx": 5.2,
+      "hz": 1.8,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4015",
+      "cx": -16.5,
+      "top_y": 11.2,
+      "cz": 30.5,
+      "base_y": 10.4,
+      "hx": 2.6,
+      "hz": 2.2,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4016",
+      "cx": -19.2,
+      "top_y": 11.4,
+      "cz": 27.4,
+      "base_y": 10.6,
+      "hx": 1.9,
+      "hz": 1.8,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4017",
+      "cx": 25.5,
+      "top_y": 11.95,
+      "cz": 18.8,
+      "base_y": 11.15,
+      "hx": 2,
+      "hz": 3.5,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4018",
+      "cx": 27.2,
+      "top_y": 12.4,
+      "cz": 13,
+      "base_y": 11.6,
+      "hx": 2,
+      "hz": 3.1,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4019",
+      "cx": 28.8,
+      "top_y": 12.85,
+      "cz": 7.2,
+      "base_y": 12.05,
+      "hx": 2,
+      "hz": 3.3,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4020",
+      "cx": -25.5,
+      "top_y": 11.95,
+      "cz": 18.8,
+      "base_y": 11.15,
+      "hx": 2,
+      "hz": 3.5,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4021",
+      "cx": -27.2,
+      "top_y": 12.4,
+      "cz": 13,
+      "base_y": 11.6,
+      "hx": 2,
+      "hz": 3.1,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4022",
+      "cx": -28.8,
+      "top_y": 12.85,
+      "cz": 7.2,
+      "base_y": 12.05,
+      "hx": 2,
+      "hz": 3.3,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4023",
+      "cx": 28.5,
+      "top_y": 13.65,
+      "cz": -7.5,
+      "base_y": 12.85,
+      "hx": 2,
+      "hz": 3.6,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4024",
+      "cx": 26.2,
+      "top_y": 14.1,
+      "cz": -13.9,
+      "base_y": 13.3,
+      "hx": 2.1,
+      "hz": 3.5,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4025",
+      "cx": 23.8,
+      "top_y": 14.55,
+      "cz": -20.3,
+      "base_y": 13.75,
+      "hx": 2,
+      "hz": 3.6,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4026",
+      "cx": -28.5,
+      "top_y": 13.65,
+      "cz": -7.5,
+      "base_y": 12.85,
+      "hx": 2,
+      "hz": 3.6,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4027",
+      "cx": -26.2,
+      "top_y": 14.1,
+      "cz": -13.9,
+      "base_y": 13.3,
+      "hx": 2.1,
+      "hz": 3.5,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4028",
+      "cx": -23.8,
+      "top_y": 14.55,
+      "cz": -20.3,
+      "base_y": 13.75,
+      "hx": 2,
+      "hz": 3.6,
+      "deck_thick": 0.75,
+      "kind": 2,
+      "launch_vy": 0,
+      "nudge_x": 0,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4029",
+      "cx": 7.5,
+      "top_y": 3.59,
+      "cz": 25.5,
+      "base_y": 1.47,
+      "hx": 1.4,
+      "hz": 1.4,
+      "deck_thick": 0.25,
+      "kind": 3,
+      "launch_vy": 18.5,
+      "nudge_x": -2.6,
+      "nudge_z": 3.2,
+      "flags": 0
+    },
+    {
+      "uid": "4030",
+      "cx": 15.5,
+      "top_y": 2.52,
+      "cz": 21.5,
+      "base_y": 0.4,
+      "hx": 1.4,
+      "hz": 1.4,
+      "deck_thick": 0.25,
+      "kind": 3,
+      "launch_vy": 19.5,
+      "nudge_x": 3.4,
+      "nudge_z": 1.8,
+      "flags": 0
+    },
+    {
+      "uid": "4031",
+      "cx": -15.5,
+      "top_y": 3,
+      "cz": 21.5,
+      "base_y": 0.88,
+      "hx": 1.4,
+      "hz": 1.4,
+      "deck_thick": 0.25,
+      "kind": 3,
+      "launch_vy": 19.5,
+      "nudge_x": -3.4,
+      "nudge_z": 1.8,
+      "flags": 0
+    },
+    {
+      "uid": "4032",
+      "cx": 21.5,
+      "top_y": 1.75,
+      "cz": 0,
+      "base_y": -0.37,
+      "hx": 1.4,
+      "hz": 1.4,
+      "deck_thick": 0.25,
+      "kind": 3,
+      "launch_vy": 22,
+      "nudge_x": 3.6,
+      "nudge_z": 0,
+      "flags": 0
+    },
+    {
+      "uid": "4033",
+      "cx": -22,
+      "top_y": 1.43,
+      "cz": 5,
+      "base_y": -0.69,
+      "hx": 1.4,
+      "hz": 1.4,
+      "deck_thick": 0.25,
+      "kind": 3,
+      "launch_vy": 22,
+      "nudge_x": -3.4,
+      "nudge_z": -2,
+      "flags": 0
+    },
+    {
+      "uid": "4034",
+      "cx": 13.5,
+      "top_y": 3.03,
+      "cz": -31,
+      "base_y": 0.91,
+      "hx": 1.4,
+      "hz": 1.4,
+      "deck_thick": 0.25,
+      "kind": 3,
+      "launch_vy": 22.5,
+      "nudge_x": 3.6,
+      "nudge_z": 1.2,
+      "flags": 0
+    },
+    {
+      "uid": "4035",
+      "cx": -13.5,
+      "top_y": 2.93,
+      "cz": -31,
+      "base_y": 0.81,
+      "hx": 1.4,
+      "hz": 1.4,
+      "deck_thick": 0.25,
+      "kind": 3,
+      "launch_vy": 22.5,
+      "nudge_x": -3.6,
+      "nudge_z": 1.2,
+      "flags": 0
+    }
+  ],
+  "spawn_zones": [
+    {
+      "id": "title_wyverns",
+      "faction": 0,
+      "role": "ambient_title",
+      "x": 0,
+      "z": -48,
+      "radius": 56,
+      "y_min": 30,
+      "y_max": 46,
+      "archetypes": [
+        2
+      ],
+      "count": 8,
+      "aggro": false
+    },
+    {
+      "id": "intro_skirmish",
+      "faction": 0,
+      "role": "onboarding",
+      "x": 4,
+      "z": -4,
+      "radius": 10,
+      "archetypes": [
+        0,
+        3
+      ],
+      "counts": {
+        "0": 10,
+        "3": 3
+      },
+      "count": 13,
+      "aggro": true
+    },
+    {
+      "id": "s1_ritual",
+      "faction": 0,
+      "role": "shrine_ritual",
+      "shrine_id": 0,
+      "x": 46,
+      "z": 16,
+      "inner_r": 20,
+      "radius": 30,
+      "archetypes": [
+        0,
+        3
+      ],
+      "counts": {
+        "0": 130,
+        "3": 16
+      },
+      "count": 146,
+      "aggro": true
+    },
+    {
+      "id": "s1_overdrive",
+      "faction": 0,
+      "role": "overdrive",
+      "shrine_id": 0,
+      "x": 52,
+      "z": -2,
+      "inner_r": 14,
+      "radius": 24,
+      "archetypes": [
+        0,
+        3
+      ],
+      "count": 220,
+      "aggro": true
+    },
+    {
+      "id": "s2_ritual",
+      "faction": 0,
+      "role": "shrine_ritual",
+      "shrine_id": 1,
+      "x": 46,
+      "z": -24,
+      "inner_r": 20,
+      "radius": 32,
+      "archetypes": [
+        2,
+        0
+      ],
+      "counts": {
+        "0": 44,
+        "2": 22
+      },
+      "count": 66,
+      "aggro": true
+    },
+    {
+      "id": "s2_overdrive",
+      "faction": 0,
+      "role": "overdrive",
+      "shrine_id": 1,
+      "x": 38,
+      "z": -40,
+      "inner_r": 14,
+      "radius": 28,
+      "archetypes": [
+        2
+      ],
+      "count": 36,
+      "aggro": true
+    },
+    {
+      "id": "s3_ritual",
+      "faction": 0,
+      "role": "shrine_ritual",
+      "shrine_id": 2,
+      "x": -11,
+      "z": -20,
+      "inner_r": 20,
+      "radius": 28,
+      "archetypes": [
+        1,
+        0
+      ],
+      "counts": {
+        "0": 32,
+        "1": 24
+      },
+      "count": 56,
+      "aggro": true
+    },
+    {
+      "id": "s3_overdrive",
+      "faction": 0,
+      "role": "overdrive",
+      "shrine_id": 2,
+      "x": -14,
+      "z": -6,
+      "inner_r": 10,
+      "radius": 20,
+      "archetypes": [
+        0,
+        1
+      ],
+      "count": 160,
+      "aggro": true
+    },
+    {
+      "id": "s4_ritual",
+      "faction": 0,
+      "role": "shrine_boss",
+      "shrine_id": 3,
+      "x": -46,
+      "z": -30,
+      "inner_r": 8,
+      "radius": 20,
+      "archetypes": [
+        4
+      ],
+      "count": 1,
+      "boss_lore_id": 50,
+      "boss_hp": 2600,
+      "aggro": true
+    },
+    {
+      "id": "s4_overdrive",
+      "faction": 0,
+      "role": "overdrive",
+      "shrine_id": 3,
+      "x": -34,
+      "z": -48,
+      "inner_r": 14,
+      "radius": 26,
+      "archetypes": [
+        0,
+        3
+      ],
+      "count": 320,
+      "aggro": true
+    },
+    {
+      "id": "ambient_north",
+      "faction": 0,
+      "role": "ambient_rift",
+      "x": 0,
+      "z": -66,
+      "radius": 22,
+      "archetypes": [
+        0,
+        1,
+        2,
+        3,
+        7
+      ],
+      "min_shrines": 0,
+      "aggro": true
+    },
+    {
+      "id": "ambient_east",
+      "faction": 0,
+      "role": "ambient_rift",
+      "x": 58,
+      "z": -6,
+      "radius": 18,
+      "archetypes": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "min_shrines": 0,
+      "aggro": true
+    },
+    {
+      "id": "ambient_west",
+      "faction": 0,
+      "role": "ambient_rift",
+      "x": -54,
+      "z": -6,
+      "radius": 18,
+      "archetypes": [
+        0,
+        1,
+        2,
+        3
+      ],
+      "min_shrines": 1,
+      "aggro": true
+    },
+    {
+      "id": "ambient_rift_nw",
+      "faction": 0,
+      "role": "ambient_rift",
+      "x": -34,
+      "z": -58,
+      "radius": 20,
+      "archetypes": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        7
+      ],
+      "min_shrines": 3,
+      "aggro": true
+    },
+    {
+      "id": "ambient_sky",
+      "faction": 0,
+      "role": "ambient_rift",
+      "x": 0,
+      "z": -16,
+      "radius": 34,
+      "y_min": 20,
+      "y_max": 34,
+      "archetypes": [
+        2
+      ],
+      "min_shrines": 0,
+      "count": 6,
+      "aggro": true
+    },
+    {
+      "id": "finale_vael",
+      "faction": 0,
+      "role": "finale_boss",
+      "x": 0,
+      "z": -32,
+      "radius": 18,
+      "archetypes": [
+        4,
+        0,
+        3
+      ],
+      "boss_lore_id": 51,
+      "boss_hp": 4800,
+      "max_adds": 14,
+      "aggro": true
+    },
+    {
+      "id": "dawn_s1",
+      "faction": 1,
+      "role": "dawn_ally",
+      "shrine_id": 0,
+      "x": 46,
+      "z": 16,
+      "inner_r": 5,
+      "radius": 12,
+      "archetypes": [
+        5,
+        6
+      ],
+      "aggro": true
+    },
+    {
+      "id": "dawn_s2",
+      "faction": 1,
+      "role": "dawn_ally",
+      "shrine_id": 1,
+      "x": 46,
+      "z": -24,
+      "inner_r": 5,
+      "radius": 12,
+      "archetypes": [
+        5,
+        6
+      ],
+      "aggro": true
+    },
+    {
+      "id": "dawn_s3",
+      "faction": 1,
+      "role": "dawn_ally",
+      "shrine_id": 2,
+      "x": -11,
+      "z": -20,
+      "inner_r": 5,
+      "radius": 12,
+      "archetypes": [
+        5,
+        6
+      ],
+      "aggro": true
+    },
+    {
+      "id": "dawn_s4",
+      "faction": 1,
+      "role": "dawn_ally",
+      "shrine_id": 3,
+      "x": -46,
+      "z": -30,
+      "inner_r": 5,
+      "radius": 12,
+      "archetypes": [
+        5,
+        6
+      ],
+      "aggro": true
+    },
+    {
+      "id": "dawn_vanguard",
+      "faction": 1,
+      "role": "dawn_finale",
+      "x": 0,
+      "z": 12,
+      "inner_r": 8,
+      "radius": 32,
+      "archetypes": [
+        5,
+        6
+      ],
+      "count": 1600,
+      "aggro": true
+    }
+  ]
+}
