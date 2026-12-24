@@ -697,8 +697,9 @@ static void emit_menu_list(HudEmit *e, BowHudAnimState *st,
         q.kind_flags = HUD_Q_MENU_ROW;
         emit_q(e, q);
 
-        uint32_t trgb = active ? RGB_SUNFIRE : RGB_IVORY;
-        float ta = alpha * h_lerpf(0.76f, 1.0f, hv);
+        bool is_map_row = (actions[i] == HUD_ACT_CYCLE_MAP);
+        uint32_t trgb = active ? RGB_SUNFIRE : (is_map_row ? RGB_GOLD : RGB_IVORY);
+        float ta = alpha * h_lerpf(is_map_row ? 0.86f : 0.76f, 1.0f, hv);
         float tx = centered ? x : (rx + 26.0f + hv * 6.0f);
         float ty = ry + (row_h - 6.0f) * 0.5f + 6.5f;
         emit_text(e, HUD_FONT_SANS, labels[i], tx, ty, 19.0f, 0.20f,
@@ -711,7 +712,8 @@ static void emit_menu_list(HudEmit *e, BowHudAnimState *st,
  * ============================================================================ */
 
 static void build_title_screen(HudEmit *e, BowHudAnimState *st,
-                               const BowHudState *hud, const BowLoreTable *lore, float dt) {
+                               const BowHudState *hud, const BowLoreTable *lore,
+                               const char *map_label, float dt) {
     float swoop_fade = 1.0f - h_smooth(0.0f, 0.55f, hud->title_swoop);
     float a = st->menu_fade * swoop_fade;
     if (a <= 0.002f) { st->menu_count = 0u; return; }
@@ -723,29 +725,35 @@ static void build_title_screen(HudEmit *e, BowHudAnimState *st,
 
     const float lx = 132.0f;
     /* Epigraph above / below title */
-    emit_text(e, HUD_FONT_SERIF, lore->title_name, lx, 388.0f, 74.0f, 0.22f,
+    emit_text(e, HUD_FONT_SERIF, lore->title_name, lx, 384.0f, 74.0f, 0.22f,
               ALIGN_LEFT, false, RGB_IVORY, a, 0.92f, 2.8f);
-    emit_text(e, HUD_FONT_SANS, lore->title_epigraph, lx + 4.0f, 426.0f, 16.0f, 0.32f,
+    emit_text(e, HUD_FONT_SANS, lore->title_epigraph, lx + 4.0f, 422.0f, 16.0f, 0.32f,
               ALIGN_LEFT, false, RGB_GOLD, a * 0.95f, 0.90f, 1.8f);
 
     /* Hairline gold rule with center diamond */
-    emit_rule(e, lx + 190.0f, 456.0f, 380.0f, 1.2f, 0.22f, 4.5f, RGB_GOLD, a * 0.90f);
+    emit_rule(e, lx + 190.0f, 452.0f, 380.0f, 1.2f, 0.22f, 4.5f, RGB_GOLD, a * 0.90f);
 
-    const char *labels[4] = {
+    char map_buf[64];
+    snprintf(map_buf, sizeof(map_buf), "MAP: %s",
+             (map_label && map_label[0]) ? map_label : "SOLEN VALE");
+
+    const char *labels[5] = {
         lore->title_cta,
         lore->title_sandbox,
+        map_buf,
         lore->title_editor,
         lore->title_quit,
     };
-    const BowHudAction actions[4] = {
+    const BowHudAction actions[5] = {
         HUD_ACT_PLAY_STORY,
         HUD_ACT_PLAY_SANDBOX,
+        HUD_ACT_CYCLE_MAP,
         HUD_ACT_OPEN_EDITOR,
         HUD_ACT_QUIT,
     };
-    emit_menu_list(e, st, labels, actions, 4u, lx - 6.0f, 502.0f, 50.0f, 340.0f, false, a, dt);
+    emit_menu_list(e, st, labels, actions, 5u, lx - 6.0f, 494.0f, 48.0f, 400.0f, false, a, dt);
 
-    emit_text(e, HUD_FONT_SANS, "W / S  \xC2\xB7  ENTER  \xC2\xB7  CLICK",
+    emit_text(e, HUD_FONT_SANS, "W / S  \xC2\xB7  A / D MAP  \xC2\xB7  ENTER  \xC2\xB7  CLICK",
               lx + 4.0f, 988.0f, 12.0f, 0.22f, ALIGN_LEFT, false, RGB_PARCHMENT, a * 0.62f, 0.85f, 1.5f);
 }
 
@@ -1616,7 +1624,7 @@ uint32_t bow_hud_build(BowHudRenderer *r, const BowHudFrameInput *in, uint32_t s
     };
 
     if (hud->mode == BOW_MODE_TITLE) {
-        build_title_screen(&e, st, hud, lore, dt);
+        build_title_screen(&e, st, hud, lore, in->map_label, dt);
     } else if (hud->mode == BOW_MODE_PAUSED) {
         build_pause_menu(&e, st, in, dt);
     } else if (hud->mode == BOW_MODE_VICTORY || hud->mode == BOW_MODE_DEFEAT) {

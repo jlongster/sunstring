@@ -114,6 +114,7 @@ typedef enum BowHudAction {
     HUD_ACT_RETURN_TITLE = 7,
     HUD_ACT_QUIT         = 8,
     HUD_ACT_SETTINGS     = 9,
+    HUD_ACT_CYCLE_MAP    = 10,
 } BowHudAction;
 
 typedef struct BowHudMenuItem {
@@ -169,6 +170,7 @@ typedef struct BowHudFrameInput {
     float                hit_timer;    /* >0 shows crisp hitmarker */
     uint32_t             hit_kind;     /* 0=normal, 1=crit/gold, 2=freed, 3=synergy */
     bool                 muted;        /* overrides HUD_FLAG_MUTED if true */
+    const char          *map_label;    /* optional active map name for Title screen (e.g. "SOLEN VALE") */
 } BowHudFrameInput;
 
 /* Internal POD animation & menu state (safe to memset). */

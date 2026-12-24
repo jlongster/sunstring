@@ -1,6 +1,13 @@
-# SUNSTRING (`bow` v13)
+# SUNSTRING (`bow` v14)
 
 A native 120 FPS first-person alpine-valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
+
+## What's in v14 ("FINAL SHINE" — Title 4-Map Picker, Zero Floating Bonus-Map Props, Caldera Sightline, 100/100 Tests)
+
+- **Title-Screen 4-Map Selector (`hud_atlas.{h,m}`, `host_mac.m`):** Sleek antique-gold **`MAP: SOLEN VALE`** row (`HUD_ACT_CYCLE_MAP`) cycling `SOLEN VALE → ECLIPSE CALDERA → DAWN CITADEL → AUTUMN SANCTUARY → SOLEN VALE` via click, `Enter`/`Space`, or `A`/`D` / `←`/`→`, immediately loading the map and its live `BowMood` behind the Title screen (returning to `valley.json` snaps to mood 0 and clears the override for dynamic Story progression).
+- **Zero Floating Props on All 4 Maps (`host_mac.m`, `ed_ws_world.m`, `ed_core.h`):** `[self reseatDeckRuins]` runs whenever platforms are replaced (`ed_cb_upload_platforms`, `--level`, Title-screen or Editor map switch), keeping each of the 4 `dawn_ballista`s only when a `PLAT_TOWER` contains `(x, z)` with `>= 1.2 m` margin (snapped to `top_y`, restoring all 4 exact `valley.json` placements when returning, and preserving user-spawned `seed >= 10000` instances). `seatedMonolithYForRelic:` seats every `lore_monolith` (and its discovery beam) flush on the current `PLAT_TOWER`/`PLAT_STEP` deck, Meridian Arch crown (`13.96 m` for R10), or `bow_terrain_height(x, z)`. Editor map presets (`Valley | Caldera | Citadel | Sanctuary`) now also sync and move the player spawn to `root["spawn"]` via `EdHostBridge.set_level_spawn`.
+- **`eclipse_caldera.json` Spawn Sightline:** Raised spawn bastion `1001` (`top_y` `10.5 → 14.5 m`), `spawn` (`y: 14.5`, `eye_y: 16.22`, `pitch_deg: -3`), `M0` stele (`y: 14.5`), and front jump-pad `1016` (`top_y: 14.6`, `base_y: 14.3`) so the player looks cleanly over near sky-bridge `1007` (`13.8 m`) at the entire unobstructed Helion Orrery and eclipsed sun (all 6 jump-pads keep `>= 4.5 m` apex margin).
+- **v14 QA & 1080p Horde Bench:** `shader_abi_check.py`: **PASS** (23 TUs, 215 entries, 0 errors); `blood test --release`: **100/100** (`vfx_core` 12, `ecs_core` 21, `bow_core` 67); `blood check bow_mac`: `ok: check`; `build-mac.sh`: **0 warnings, 0 errors**; `Sunstring.app` `codesign --verify --deep --strict` **PASS** before & after `cwd="/"` Finder-launch smoke (`--level assets/levels/autumn_sanctuary.json --no-title --frames 6`); `validate_all_assets.py`: **123/123 PASS** (0 blue verts); `e2e_playtest.py --with-editor`: **26/26 PASS** (25.2 s); `verify_editor.sh --require-shots`: **PASS** (11/11 shots, 8/8 BCR1 `max|dM|=0`); `MTL_DEBUG_LAYER=1` (`1280×720`, 6f) on Title + all 4 maps: **0 Metal validation errors**. 1080p `--bench-horde` (30f, load `15.93 21.06 23.29`): `0` **132.9 fps** (7.522 ms), `5k` **116.4 fps** (8.593 ms), `20k` **102.7 fps** (9.735 ms), `50k` **86.7 fps** (11.538 ms), `100k` **68.0 fps** (14.710 ms, 352.2 MB VRAM).
 
 ## What's in v13 (Every Button & Slider Live, 100% `.app` Write-Safe, `--level` 4 Maps, 24 Spawnable Ruins, 100/100 Blood Tests)
 
@@ -211,7 +218,7 @@ Target rings score **10** (gold bullseye), **8** (crimson), **6** (slate), and *
 
 ```bash
 blood test --release vfx_core && blood test --release ecs_core && blood test --release bow_core  # 12 + 21 + 67 = 100
-python3 tools/e2e_playtest.py --with-editor --json /tmp/qa_v13.json
+python3 tools/e2e_playtest.py --with-editor --json /tmp/qa_v14.json
 bash tools/verify_editor.sh --require-shots
 bash tools/package_app.sh
 ./build/bow_mac --shot out.ppm --width 1920 --height 1080 --cam 0 34 0 -4
@@ -221,6 +228,18 @@ bash tools/package_app.sh
 ```
 
 ## Benchmarks (Apple M1 Pro, 16-core GPU, 1920×1080)
+
+### v14 (99 Sculpted Ruins, 35 Blender Assets, 50 Editor Modules, 100/100 Tests, Full PBR/GTAO/Volumetrics/VFX)
+
+Measured headless on **v14** with `./build/bow_mac --bench-horde 0,5k,20k,50k,100k --frames 30 --width 1920 --height 1080 --no-audio` (8/8 `creatures.bcr` at 1,561.9 KiB, VFX on, Metal 3.2; load averages `15.93 21.06 23.29`):
+
+| Config | Alive | VFX | p50 (ms) | p95 (ms) | p99 (ms) | Implied FPS | `budget_q` | `lod_bias` | VRAM (MB) |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `0` | 0 | on | 7.522 | 7.742 | 7.771 | 132.9 | 0.150 | 0.650 | 352.2 |
+| `5k` | 5,000 | on | 8.593 | 8.725 | 8.784 | 116.4 | 0.150 | 0.650 | 352.2 |
+| `20k` | 20,000 | on | 9.735 | 9.935 | 9.940 | 102.7 | 0.150 | 0.650 | 352.2 |
+| `50k` | 50,000 | on | 11.538 | 11.790 | 11.823 | 86.7 | 0.150 | 0.650 | 352.2 |
+| `100k` | 100,000 | on | 14.710 | 14.899 | 14.911 | 68.0 | 0.150 | 0.650 | 352.2 |
 
 ### v13 (99 Sculpted Ruins, 35 Blender Assets, 50 Editor Modules, 100/100 Tests, Full PBR/GTAO/Volumetrics/VFX)
 

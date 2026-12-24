@@ -972,7 +972,7 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
     float _dx, _dy, _scrollDy;
     float _mouseX, _mouseY;
     uint32_t _held, _edges;
-    int _navDelta;
+    int _navDelta, _navHoriz;
     uint32_t _menuQuickKey; /* 1 or 2 when pressed in menu mode */
     BOOL _cursorLocked, _menuMode, _ctrlDown, _cDown, _cycleDebugView;
     BOOL _mouseMoved, _mouseClicked, _navConfirm, _escPressed, _toggleMute, _windPulse;
@@ -992,7 +992,7 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
 - (BOOL)consumeToggleMute;
 - (BOOL)consumeWindPulse;
 - (BOOL)consumeMenuMouseX:(float *)outX y:(float *)outY clicked:(BOOL *)outClicked;
-- (void)consumeMenuNavDelta:(int *)outDelta confirm:(BOOL *)outConfirm esc:(BOOL *)outEsc quickKey:(uint32_t *)outQuick;
+- (void)consumeMenuNavDelta:(int *)outDelta horiz:(int *)outHoriz confirm:(BOOL *)outConfirm esc:(BOOL *)outEsc quickKey:(uint32_t *)outQuick;
 @end
 
 @implementation BowView
@@ -1298,6 +1298,10 @@ static bool bow_kb_match_held(const EdKeybindsState *kb, EdKbAction act,
                 ed_keybinds_matches(kb, ED_KB_PLAY_MOVE_FWD, kc, mods)) _navDelta -= 1;
             else if (kc == 125 || [s isEqualToString:@"s"] ||
                      ed_keybinds_matches(kb, ED_KB_PLAY_MOVE_BACK, kc, mods)) _navDelta += 1;
+            else if (kc == 123 || [s isEqualToString:@"a"] ||
+                     ed_keybinds_matches(kb, ED_KB_PLAY_MOVE_LEFT, kc, mods)) _navHoriz -= 1;
+            else if (kc == 124 || [s isEqualToString:@"d"] ||
+                     ed_keybinds_matches(kb, ED_KB_PLAY_MOVE_RIGHT, kc, mods)) _navHoriz += 1;
             else if (kc == 36 || kc == 76 || kc == 49) _navConfirm = YES;
             else if ([s isEqualToString:@"1"]) _menuQuickKey = 1u;
             else if ([s isEqualToString:@"2"]) _menuQuickKey = 2u;
@@ -1380,9 +1384,9 @@ static bool bow_kb_match_held(const EdKeybindsState *kb, EdKbAction act,
     _mouseMoved = NO; _mouseClicked = NO;
     return YES;
 }
-- (void)consumeMenuNavDelta:(int *)outDelta confirm:(BOOL *)outConfirm esc:(BOOL *)outEsc quickKey:(uint32_t *)outQuick {
-    *outDelta = _navDelta; *outConfirm = _navConfirm; *outEsc = _escPressed; *outQuick = _menuQuickKey;
-    _navDelta = 0; _navConfirm = NO; _escPressed = NO; _menuQuickKey = 0u;
+- (void)consumeMenuNavDelta:(int *)outDelta horiz:(int *)outHoriz confirm:(BOOL *)outConfirm esc:(BOOL *)outEsc quickKey:(uint32_t *)outQuick {
+    *outDelta = _navDelta; *outHoriz = _navHoriz; *outConfirm = _navConfirm; *outEsc = _escPressed; *outQuick = _menuQuickKey;
+    _navDelta = 0; _navHoriz = 0; _navConfirm = NO; _escPressed = NO; _menuQuickKey = 0u;
 }
 - (void)fillInput:(BowInput *)in width:(uint32_t)w height:(uint32_t)h dt:(float)dt {
     in->dt_raw = dt;
@@ -1510,7 +1514,7 @@ static bool bow_kb_match_held(const EdKeybindsState *kb, EdKbAction act,
     float _windPulseAge;
     uint32_t _windPulseSeed;
     double _titleOrbitT;
-    uint32_t _curMode, _prevShrinesLitMask, _prevSavedMode;
+    uint32_t _curMode, _prevShrinesLitMask, _prevSavedMode, _activeMapIdx;
 
     BowHudState _slotHud[3];
     BowMood _slotMood[3];
@@ -1630,6 +1634,29 @@ static uint32_t bow_filter_monument_props(BowProp *props, uint32_t count) {
     }
     return out;
 }
+
+typedef struct BowMapPreset {
+    const char *file;
+    const char *label;
+} BowMapPreset;
+
+static const BowMapPreset kTitleMaps[4] = {
+    { "valley.json",           "SOLEN VALE" },
+    { "eclipse_caldera.json",  "ECLIPSE CALDERA" },
+    { "dawn_citadel.json",     "DAWN CITADEL" },
+    { "autumn_sanctuary.json", "AUTUMN SANCTUARY" },
+};
+
+/* Exact 4 original Solen Vale (valley.json) watchtower-mounted dawn_ballista placements. */
+static const float kValleyBallistas[4][6] = {
+    /* x,      z,      tower_cx, tower_cz, fallback_h, scale */
+    {  11.4f,  21.3f,  13.0f,    23.0f,    5.2f,       0.85f }, /* T1 Spawn-East NW corner */
+    {  22.8f,  -1.0f,  21.0f,     1.0f,    6.4f,       0.85f }, /* T3 East Meadow NE corner */
+    { -25.5f,  -8.6f, -28.0f,    -7.0f,    6.0f,       0.85f }, /* T4 Pond-West NE corner */
+    { -23.4f, -32.6f, -22.0f,   -31.0f,    7.8f,       0.85f }, /* T7 Arch-West NW corner */
+};
+
+static void ed_cb_upload_platforms(void *u, const BowPlatform *plats, uint32_t count);
 
 @implementation BowRunner
 
@@ -2660,17 +2687,10 @@ static uint32_t bow_filter_monument_props(BowProp *props, uint32_t count) {
     /* 13. Dawn Ballistas (4): mounted on forward-facing corners of 4 watchtower decks
      *     at exact platform.top_y, facing north toward the Meridian Arch / Orrery (0, -48),
      *     clear of jump-pad landing zones, steps, relics, and sky-bridge entrances. */
-    const float ballistas[4][6] = {
-        /* x,      z,      tower_cx, tower_cz, fallback_h, scale */
-        {  11.4f,  21.3f,  13.0f,    23.0f,    5.2f,       0.85f }, /* T1 Spawn-East NW corner */
-        {  22.8f,  -1.0f,  21.0f,     1.0f,    6.4f,       0.85f }, /* T3 East Meadow NE corner */
-        { -25.5f,  -8.6f, -28.0f,    -7.0f,    6.0f,       0.85f }, /* T4 Pond-West NE corner */
-        { -23.4f, -32.6f, -22.0f,   -31.0f,    7.8f,       0.85f }, /* T7 Arch-West NW corner */
-    };
     for (uint32_t i = 0u; i < 4u; i++) {
-        float x = ballistas[i][0], z = ballistas[i][1];
-        float tcx = ballistas[i][2], tcz = ballistas[i][3];
-        float deck_y = bow_terrain_height(tcx, tcz) + ballistas[i][4];
+        float x = kValleyBallistas[i][0], z = kValleyBallistas[i][1];
+        float tcx = kValleyBallistas[i][2], tcz = kValleyBallistas[i][3];
+        float deck_y = bow_terrain_height(tcx, tcz) + kValleyBallistas[i][4];
         for (uint32_t p = 0u; p < _platCount; p++) {
             if (_plats[p].kind == PLAT_TOWER &&
                 fabsf(_plats[p].cx - tcx) < 0.5f &&
@@ -2682,7 +2702,7 @@ static uint32_t bow_filter_monument_props(BowProp *props, uint32_t count) {
         /* Local +Z is the ballista's forward bow-arm nose; wb_rot_y maps +Z -> (sin, 0, cos). */
         float yaw = atan2f(0.0f - x, -48.0f - z);
         _ruinInst[RUIN_DAWN_BALLISTA][i] = (WbHeroPropInst){
-            .px = x, .py = deck_y, .pz = z, .scale = ballistas[i][5],
+            .px = x, .py = deck_y, .pz = z, .scale = kValleyBallistas[i][5],
             .yaw = yaw, .purity = 0.92f, .pulse = 0.08f, .pivot_y = 0.0f,
             .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 1300u + i, .pad0 = 0u,
         };
@@ -3013,6 +3033,184 @@ static uint32_t bow_filter_monument_props(BowProp *props, uint32_t count) {
     _hasPrevCam = NO;
 }
 
+/* Re-seat (or omit) deck-mounted dawn_ballistas whenever platforms change so zero
+ * ballistas float on bonus maps, while restoring all 4 exact valley.json placements
+ * when their supporting PLAT_TOWER decks are present (and keeping user-spawned ones). */
+- (void)reseatDeckRuins {
+    WbHeroPropInst userInst[BOW_RUIN_MAX_INST];
+    uint32_t userCnt = 0u;
+    uint32_t prevCnt = _ruinInstCount[RUIN_DAWN_BALLISTA];
+    for (uint32_t i = 0u; i < prevCnt && i < BOW_RUIN_MAX_INST; i++) {
+        if (_ruinInst[RUIN_DAWN_BALLISTA][i].seed >= 10000u) {
+            userInst[userCnt++] = _ruinInst[RUIN_DAWN_BALLISTA][i];
+        }
+    }
+
+    uint32_t outCnt = 0u;
+    const float kMargin = 1.2f;
+    for (uint32_t i = 0u; i < 4u; i++) {
+        float x = kValleyBallistas[i][0], z = kValleyBallistas[i][1];
+        BOOL found = NO;
+        float bestY = -1e9f;
+        for (uint32_t p = 0u; p < _platCount; p++) {
+            const BowPlatform *pl = &_plats[p];
+            if (pl->kind != PLAT_TOWER) continue;
+            if (pl->hx < kMargin || pl->hz < kMargin) continue;
+            if (fabsf(x - pl->cx) <= pl->hx - kMargin &&
+                fabsf(z - pl->cz) <= pl->hz - kMargin) {
+                if (!found || pl->top_y > bestY) {
+                    bestY = pl->top_y;
+                    found = YES;
+                }
+            }
+        }
+        if (found && outCnt < BOW_RUIN_MAX_INST) {
+            float yaw = atan2f(0.0f - x, -48.0f - z);
+            _ruinInst[RUIN_DAWN_BALLISTA][outCnt++] = (WbHeroPropInst){
+                .px = x, .py = bestY, .pz = z, .scale = kValleyBallistas[i][5],
+                .yaw = yaw, .purity = 0.92f, .pulse = 0.08f, .pivot_y = 0.0f,
+                .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 1300u + i, .pad0 = 0u,
+            };
+        }
+    }
+    for (uint32_t i = 0u; i < userCnt && outCnt < BOW_RUIN_MAX_INST; i++) {
+        _ruinInst[RUIN_DAWN_BALLISTA][outCnt++] = userInst[i];
+    }
+    _ruinInstCount[RUIN_DAWN_BALLISTA] = outCnt;
+
+    if (_ruinInstBuf[RUIN_DAWN_BALLISTA]) {
+        id<MTLResource> oldRes[1] = { _ruinInstBuf[RUIN_DAWN_BALLISTA] };
+        if (_edReady) (void)ed_retire_push(&_edRetire, _edFrameCounter, oldRes, 1u);
+        _ruinInstBuf[RUIN_DAWN_BALLISTA] = nil;
+    }
+    if (outCnt > 0u && _dev) {
+        _ruinInstBuf[RUIN_DAWN_BALLISTA] = [_dev newBufferWithBytes:_ruinInst[RUIN_DAWN_BALLISTA]
+                                                             length:sizeof(WbHeroPropInst) * (size_t)outCnt
+                                                            options:MTLResourceStorageModeShared];
+    }
+}
+
+/* lore_monolith.pjson spans y=[0, 3.6], whereas BowRelic.py is the sim hit-sphere
+ * center (+1.2..1.6 m above valley's tower/terrain). Seat each rendered monolith
+ * (and its discovery beam) flush on the current map's deck, arch crown, or terrain. */
+- (float)seatedMonolithYForRelic:(const BowRelic *)r {
+    if (!r) return 0.0f;
+    if (r->id == 9u && fabsf(r->px) < 1.5f && fabsf(r->pz + 48.0f) < 1.5f) {
+        return 13.96f; /* Meridian Arch crown (14.0 m) */
+    }
+    const float kMargin = 0.55f;
+    BOOL found = NO;
+    float bestY = -1e9f;
+    for (uint32_t p = 0u; p < _platCount; p++) {
+        const BowPlatform *pl = &_plats[p];
+        if (pl->kind != PLAT_TOWER && pl->kind != PLAT_STEP) continue;
+        if (pl->hx < kMargin || pl->hz < kMargin) continue;
+        if (fabsf(r->px - pl->cx) <= pl->hx - kMargin &&
+            fabsf(r->pz - pl->cz) <= pl->hz - kMargin) {
+            if (!found || pl->top_y > bestY) {
+                bestY = pl->top_y;
+                found = YES;
+            }
+        }
+    }
+    if (found) return bestY - 0.02f;
+    return bow_terrain_height(r->px, r->pz) - 0.08f;
+}
+
+- (void)syncActiveMapIndexForFile:(const char *)file {
+    if (!file || !file[0]) return;
+    const char *base = strrchr(file, '/');
+    base = base ? (base + 1) : file;
+    for (uint32_t i = 0u; i < 4u; i++) {
+        if (strcmp(base, kTitleMaps[i].file) == 0) {
+            _activeMapIdx = i;
+            return;
+        }
+    }
+}
+
+- (BOOL)loadLevelFromPath:(NSString *)path applyMood:(BOOL)applyMood movePlayer:(BOOL)movePlayer {
+    if (path.length == 0u) return NO;
+    NSString *lp = [path stringByExpandingTildeInPath];
+    EdDocument *doc = _edReady ? ed_core_get_doc() : NULL;
+    void *u = (__bridge void *)self;
+    BOOL loaded = (doc && ed_ws_world_load_file(&_edBridge, doc, lp.UTF8String)) ? YES : NO;
+    NSString *jsonPath = [[NSFileManager defaultManager] fileExistsAtPath:lp]
+        ? lp
+        : find_asset_file([@"assets/levels" stringByAppendingPathComponent:lp.lastPathComponent]);
+    if (jsonPath.length > 0u) {
+        NSData *jdata = [NSData dataWithContentsOfFile:jsonPath];
+        id jobj = jdata ? [NSJSONSerialization JSONObjectWithData:jdata options:0 error:nil] : nil;
+        if ([jobj isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *jroot = (NSDictionary *)jobj;
+            if (!loaded && [jroot[@"platforms"] isKindOfClass:[NSArray class]]) {
+                NSArray *pa = (NSArray *)jroot[@"platforms"];
+                BowPlatform tmp[BOW_MAX_PLATFORMS];
+                uint32_t pn = 0u;
+                for (id it in pa) {
+                    if (![it isKindOfClass:[NSDictionary class]] || pn >= BOW_MAX_PLATFORMS) continue;
+                    NSDictionary *pd = (NSDictionary *)it;
+                    tmp[pn++] = (BowPlatform){
+                        .cx = [pd[@"cx"] floatValue], .top_y = [pd[@"top_y"] floatValue],
+                        .cz = [pd[@"cz"] floatValue], .base_y = [pd[@"base_y"] floatValue],
+                        .hx = [pd[@"hx"] floatValue], .hz = [pd[@"hz"] floatValue],
+                        .deck_thick = [pd[@"deck_thick"] floatValue],
+                        .kind = [pd[@"kind"] unsignedIntValue],
+                        .launch_vy = [pd[@"launch_vy"] floatValue],
+                        .nudge_x = [pd[@"nudge_x"] floatValue],
+                        .nudge_z = [pd[@"nudge_z"] floatValue],
+                        .flags = [pd[@"flags"] unsignedIntValue],
+                    };
+                }
+                ed_cb_upload_platforms(u, tmp, pn);
+                if (doc) {
+                    doc->platform_count = pn;
+                    if (pn > 0u) memcpy(doc->platforms, tmp, sizeof(BowPlatform) * (size_t)pn);
+                }
+                loaded = YES;
+            }
+            if (_world && applyMood) {
+                if ([jroot[@"mood"] isKindOfClass:[NSNumber class]]) {
+                    int32_t mi = [(NSNumber *)jroot[@"mood"] intValue];
+                    if (mi >= 0 && mi <= 4) (void)bow_v6_set_mood_override(_world, mi);
+                } else if (![jroot[@"mood"] isKindOfClass:[NSDictionary class]]) {
+                    /* valley.json omits "mood": snap back to mood 0 and clear override for Story. */
+                    (void)bow_v6_set_mood_override(_world, 0);
+                    (void)bow_v6_set_mood_override(_world, -1);
+                }
+            }
+            if ([jroot[@"spawn"] isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *sp = (NSDictionary *)jroot[@"spawn"];
+                if ([sp[@"x"] isKindOfClass:[NSNumber class]]) _valley.spawn_x = [sp[@"x"] floatValue];
+                if ([sp[@"y"] isKindOfClass:[NSNumber class]]) _valley.spawn_y = [sp[@"y"] floatValue];
+                if ([sp[@"z"] isKindOfClass:[NSNumber class]]) _valley.spawn_z = [sp[@"z"] floatValue];
+                if ([sp[@"yaw_deg"] isKindOfClass:[NSNumber class]])
+                    _valley.spawn_yaw = [sp[@"yaw_deg"] floatValue] * (BOW_PI / 180.0f);
+                if ([sp[@"pitch_deg"] isKindOfClass:[NSNumber class]])
+                    _valley.spawn_pitch = [sp[@"pitch_deg"] floatValue] * (BOW_PI / 180.0f);
+                if (_world && movePlayer) {
+                    [self resetPoseToSpawn];
+                }
+            }
+        }
+    }
+    if (loaded) {
+        [self syncActiveMapIndexForFile:lp.lastPathComponent.UTF8String];
+        [self reseatDeckRuins];
+    }
+    _edBridge.tmap_platform_count = _platCount;
+    return loaded;
+}
+
+- (void)cycleTitleMap:(int)delta {
+    int n = 4;
+    int next = ((int)_activeMapIdx + delta) % n;
+    if (next < 0) next += n;
+    _activeMapIdx = (uint32_t)next;
+    NSString *fname = [NSString stringWithUTF8String:kTitleMaps[_activeMapIdx].file];
+    (void)[self loadLevelFromPath:fname applyMood:YES movePlayer:NO];
+}
+
 - (void)handleHudAction:(BowHudAction)act {
     if (act == HUD_ACT_NONE) return;
     [self queueSfx:SFX_UI_CLICK gain:0.75f bus:AUDIO_BUS_FEEDBACK prio:AUDIO_PRIO_HIGH flags:BOW_AE_FLAG_DRY];
@@ -3073,6 +3271,9 @@ static uint32_t bow_filter_monument_props(BowProp *props, uint32_t count) {
             (void)bow_v6_set_mode(_world, BOW_MODE_TITLE);
             _curMode = BOW_MODE_TITLE;
             [_view setMenuMode:YES];
+            break;
+        case HUD_ACT_CYCLE_MAP:
+            [self cycleTitleMap:+1];
             break;
         case HUD_ACT_QUIT:
             [self saveProgress];
@@ -4321,6 +4522,24 @@ static void ed_cb_upload_platforms(void *u, const BowPlatform *plats, uint32_t c
     if (r->_world) {
         (void)bow_ed_platforms_replace(r->_world, r->_plats, n);
     }
+    r->_edBridge.tmap_platform_count = n;
+    [r reseatDeckRuins];
+}
+static void ed_cb_set_level_spawn(void *u, const char *level_file,
+                                  float x, float y, float z, float yaw_rad, float pitch_rad) {
+    BowRunner *r = ed_runner(u);
+    if (!r) return;
+    if (isfinite(x)) r->_valley.spawn_x = x;
+    if (isfinite(y)) r->_valley.spawn_y = y;
+    if (isfinite(z)) r->_valley.spawn_z = z;
+    if (isfinite(yaw_rad)) r->_valley.spawn_yaw = yaw_rad;
+    if (isfinite(pitch_rad)) r->_valley.spawn_pitch = pitch_rad;
+    [r syncActiveMapIndexForFile:level_file];
+    if (r->_world && r->_curMode != BOW_MODE_TITLE &&
+        !r->_cfg.has_cam && !r->_cfg.has_cam3 &&
+        r->_cfg.demo_shrine < 0 && r->_cfg.demo_clash == 0u && r->_cfg.demo_finale == 0u) {
+        [r resetPoseToSpawn];
+    }
 }
 static bool ed_cb_sample_depth_cpu(void *u, float uv_u, float uv_v, float *out_d) {
     BowRunner *r = ed_runner(u);
@@ -4819,6 +5038,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     _edBridge.upload_scatter = ed_cb_upload_scatter;
     _edBridge.upload_props = ed_cb_upload_props;
     _edBridge.upload_platforms = ed_cb_upload_platforms;
+    _edBridge.set_level_spawn = ed_cb_set_level_spawn;
     _edBridge.spawn_ruin = ed_cb_spawn_ruin;
     _edBridge.sample_depth_cpu = ed_cb_sample_depth_cpu;
     _edBridge.push_horde_delta = ed_cb_push_horde_delta;
@@ -4951,66 +5171,12 @@ static bool ed_con_stats(void *u, EdConsole *con) {
 
     /* Optional CLI --level <path> */
     if (_levelPath.length > 0u) {
-        NSString *lp = [_levelPath stringByExpandingTildeInPath];
-        BOOL loaded = (doc && ed_ws_world_load_file(&_edBridge, doc, lp.UTF8String)) ? YES : NO;
-        NSString *jsonPath = [[NSFileManager defaultManager] fileExistsAtPath:lp]
-            ? lp
-            : find_asset_file([@"assets/levels" stringByAppendingPathComponent:lp.lastPathComponent]);
-        if (jsonPath.length > 0u) {
-            NSData *jdata = [NSData dataWithContentsOfFile:jsonPath];
-            id jobj = jdata ? [NSJSONSerialization JSONObjectWithData:jdata options:0 error:nil] : nil;
-            if ([jobj isKindOfClass:[NSDictionary class]]) {
-                NSDictionary *jroot = (NSDictionary *)jobj;
-                if (!loaded && [jroot[@"platforms"] isKindOfClass:[NSArray class]]) {
-                    NSArray *pa = (NSArray *)jroot[@"platforms"];
-                    BowPlatform tmp[BOW_MAX_PLATFORMS];
-                    uint32_t pn = 0u;
-                    for (id it in pa) {
-                        if (![it isKindOfClass:[NSDictionary class]] || pn >= BOW_MAX_PLATFORMS) continue;
-                        NSDictionary *pd = (NSDictionary *)it;
-                        tmp[pn++] = (BowPlatform){
-                            .cx = [pd[@"cx"] floatValue], .top_y = [pd[@"top_y"] floatValue],
-                            .cz = [pd[@"cz"] floatValue], .base_y = [pd[@"base_y"] floatValue],
-                            .hx = [pd[@"hx"] floatValue], .hz = [pd[@"hz"] floatValue],
-                            .deck_thick = [pd[@"deck_thick"] floatValue],
-                            .kind = [pd[@"kind"] unsignedIntValue],
-                            .launch_vy = [pd[@"launch_vy"] floatValue],
-                            .nudge_x = [pd[@"nudge_x"] floatValue],
-                            .nudge_z = [pd[@"nudge_z"] floatValue],
-                            .flags = [pd[@"flags"] unsignedIntValue],
-                        };
-                    }
-                    ed_cb_upload_platforms(u, tmp, pn);
-                    if (doc) {
-                        doc->platform_count = pn;
-                        if (pn > 0u) memcpy(doc->platforms, tmp, sizeof(BowPlatform) * (size_t)pn);
-                    }
-                    loaded = YES;
-                }
-                if (_world && _cfg.mood_override < 0 && [jroot[@"mood"] isKindOfClass:[NSNumber class]]) {
-                    int32_t mi = [(NSNumber *)jroot[@"mood"] intValue];
-                    if (mi >= 0 && mi <= 4) (void)bow_v6_set_mood_override(_world, mi);
-                }
-                if ([jroot[@"spawn"] isKindOfClass:[NSDictionary class]]) {
-                    NSDictionary *sp = (NSDictionary *)jroot[@"spawn"];
-                    if ([sp[@"x"] isKindOfClass:[NSNumber class]]) _valley.spawn_x = [sp[@"x"] floatValue];
-                    if ([sp[@"y"] isKindOfClass:[NSNumber class]]) _valley.spawn_y = [sp[@"y"] floatValue];
-                    if ([sp[@"z"] isKindOfClass:[NSNumber class]]) _valley.spawn_z = [sp[@"z"] floatValue];
-                    if ([sp[@"yaw_deg"] isKindOfClass:[NSNumber class]])
-                        _valley.spawn_yaw = [sp[@"yaw_deg"] floatValue] * (BOW_PI / 180.0f);
-                    if ([sp[@"pitch_deg"] isKindOfClass:[NSNumber class]])
-                        _valley.spawn_pitch = [sp[@"pitch_deg"] floatValue] * (BOW_PI / 180.0f);
-                    if (_world && !_cfg.has_cam && !_cfg.has_cam3 &&
-                        _cfg.demo_shrine < 0 && _cfg.demo_clash == 0u && _cfg.demo_finale == 0u) {
-                        [self resetPoseToSpawn];
-                    }
-                }
-            }
-        }
+        BOOL moveP = (!_cfg.has_cam && !_cfg.has_cam3 &&
+                      _cfg.demo_shrine < 0 && _cfg.demo_clash == 0u && _cfg.demo_finale == 0u);
+        BOOL loaded = [self loadLevelFromPath:_levelPath applyMood:(_cfg.mood_override < 0) movePlayer:moveP];
         if (_world && _cfg.mood_override >= 0) {
             (void)bow_v6_set_mood_override(_world, _cfg.mood_override);
         }
-        _edBridge.tmap_platform_count = _platCount;
         if (!loaded) {
             fprintf(stderr, "bow: --level failed to load %s\n", _levelPath.UTF8String);
         }
@@ -5538,6 +5704,9 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     _slotShrineCount[slot] = MIN(bow_v6_fill_shrines(_world, _slotShrines[slot], BOW_MAX_SHRINES), BOW_MAX_SHRINES);
     _slotNodeCount[slot]   = MIN(bow_v6_fill_nodes(_world, _slotNodes[slot], BOW_MAX_SHRINE_NODES), BOW_MAX_SHRINE_NODES);
     _slotRelicCount[slot]  = MIN(bow_v6_fill_relics(_world, _slotRelics[slot], BOW_MAX_RELICS), BOW_MAX_RELICS);
+    for (uint32_t ri = 0u; ri < _slotRelicCount[slot]; ri++) {
+        _slotRelics[slot][ri].py = [self seatedMonolithYForRelic:&_slotRelics[slot][ri]];
+    }
     _slotOrbCount[slot]    = MIN(bow_v6_fill_orbs(_world, orbDst, BOW_MAX_ORBS), BOW_MAX_ORBS);
     _slotPopupCount[slot]  = MIN(bow_v6_fill_popups(_world, _slotPopups[slot], BOW_MAX_POPUPS), BOW_MAX_POPUPS);
     if (_hasLiveSet) {
@@ -6738,6 +6907,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
             .hit_timer     = fr->hit_timer,
             .hit_kind      = fr->hit_kind,
             .muted         = (_muted ? true : false),
+            .map_label     = kTitleMaps[_activeMapIdx % 4u].label,
         };
         if (bow_hud_build(&_hud, &hi, (uint32_t)slot) > 0u) {
             bow_hud_encode(&_hud, enc, (uint32_t)slot);
@@ -6935,12 +7105,12 @@ static bool ed_con_stats(void *u, EdConsole *con) {
 
     /* Menu hover/click, keyboard nav, and Esc pause/resume. */
     {
-        int navDelta = 0;
+        int navDelta = 0, navHoriz = 0;
         BOOL navConfirm = NO, escPressed = NO;
         uint32_t quickKey = 0u;
-        [_view consumeMenuNavDelta:&navDelta confirm:&navConfirm esc:&escPressed quickKey:&quickKey];
+        [_view consumeMenuNavDelta:&navDelta horiz:&navHoriz confirm:&navConfirm esc:&escPressed quickKey:&quickKey];
         if (edActive || edCap.want_kbd || edCap.want_text) {
-            navDelta = 0; navConfirm = NO; escPressed = NO; quickKey = 0u;
+            navDelta = 0; navHoriz = 0; navConfirm = NO; escPressed = NO; quickKey = 0u;
         }
         if (escPressed) {
             if (_curMode == BOW_MODE_STORY || _curMode == BOW_MODE_SANDBOX) {
@@ -6968,6 +7138,9 @@ static bool ed_con_stats(void *u, EdConsole *con) {
                 [self handleHudAction:HUD_ACT_PLAY_STORY];
             } else if (_curMode == BOW_MODE_TITLE && quickKey == 2u) {
                 [self handleHudAction:HUD_ACT_PLAY_SANDBOX];
+            } else if (_curMode == BOW_MODE_TITLE && navHoriz != 0) {
+                [self queueSfx:SFX_UI_CLICK gain:0.75f bus:AUDIO_BUS_FEEDBACK prio:AUDIO_PRIO_HIGH flags:BOW_AE_FLAG_DRY];
+                [self cycleTitleMap:(navHoriz > 0 ? 1 : -1)];
             } else if ((navDelta != 0 || navConfirm) && _hudReady) {
                 BowHudAction act = bow_hud_handle_nav(&_hud, navDelta, navConfirm ? true : false, false);
                 if (act == HUD_ACT_NONE && navConfirm && _curMode == BOW_MODE_TITLE) {

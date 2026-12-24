@@ -4099,6 +4099,20 @@ static bool ws_load_level_impl(EdHostBridge *host, EdDocument *doc,
             }
             EdTerrRect full = { 0u, 0u, (uint16_t)(ED_TERR_DIM - 1u), (uint16_t)(ED_TERR_DIM - 1u) };
             ed_terrain_notify_host(&g_ws.terrain, host, full, true);
+            if ([root[@"spawn"] isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *sp = (NSDictionary *)root[@"spawn"];
+                float sx = ws_jf(sp, @"x", 0.0f);
+                float sy = ws_jf(sp, @"y", 0.0f);
+                float sz = ws_jf(sp, @"z", 34.0f);
+                float syaw = ws_jf(sp, @"yaw_deg", 0.0f) * (3.14159265358979323846f / 180.0f);
+                float spitch = ws_jf(sp, @"pitch_deg", -4.0f) * (3.14159265358979323846f / 180.0f);
+                if (host->set_level_spawn) {
+                    host->set_level_spawn(host->user, fname.UTF8String, sx, sy, sz, syaw, spitch);
+                } else if (host->story.teleport_player) {
+                    const float pos[4] = { sx, sy, sz, 1.0f };
+                    host->story.teleport_player(host->story.user, pos, syaw);
+                }
+            }
         }
 
         ed_undo_mark_saved(ED_DOM_LEVEL);

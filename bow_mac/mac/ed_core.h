@@ -472,6 +472,8 @@ typedef struct EdHostBridge {
     void (*upload_scatter)(void *user, const EdScatterInstGpu *insts, uint32_t count);
     void (*upload_props)(void *user, const BowProp *props, uint32_t count);
     void (*upload_platforms)(void *user, const BowPlatform *plats, uint32_t count);
+    void (*set_level_spawn)(void *user, const char *level_file,
+                            float x, float y, float z, float yaw_rad, float pitch_rad);
     void (*spawn_ruin)(void *user, const char *name, float x, float y, float z, float yaw, float scale);
     bool (*sample_depth_cpu)(void *user, float u, float v, float *out_d_buf);
 
