@@ -3686,7 +3686,7 @@ void ed_ui_list_end(void) {
 bool ed_ui_tree_node(uint64_t id, int depth, const char *label, const char *badge,
                      bool leaf, bool *selected) {
     uint64_t uid = make_id_u64(id);
-    uint8_t *open = bool_slot(uid, depth == 0);
+    uint8_t *open = bool_slot(uid, depth <= 1);
     EdRect r = ed_ui_next_rect(20.0f);
     float indent = (float)clampi(depth, 0, 12) * 14.0f;
 

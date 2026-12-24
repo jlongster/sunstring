@@ -79,7 +79,7 @@ Full creature rigging, skinning, keyframing, procedural motion, and live GPU hor
 2. **IK, FABRIK & foot-pinning (`P` / `⇧P`):** grab a limb for instant IK/FABRIK solving, pin a foot in place with `P`, watch the live foot-skate meter and dope-sheet contact bars, and bake the pinned span with `⇧P`.
 3. **Draggable 3D motion arcs (`T`):** keyframe dots float right on the bone's 3D trajectory. Drag a dot directly in the viewport to re-solve IK/FK on that frame, with optional proportional falloff (`O`) across neighboring frames.
 4. **Onion-skinning (`H` / `C`):** crisp in-viewport ghost frames before and after the playhead, plus **Cycle-Check Ghosts** (`C`) so stride seams jump out immediately.
-5. **Exp-Map & Swing-Twist F-curves (`⌥`` `):** inline Bezier graph editor synced to the dope sheet with Exponential-Map, Swing-Twist, and unwrapped Euler views (complete with an 81.4° gimbal-warning band, 7 ease-preset chips, handle menu `V`, and a `>35°/frame` matrix-lerp shrink warning).
+5. **Exp-Map & Swing-Twist F-curves (``⌥` ``):** inline Bezier graph editor synced to the dope sheet with Exponential-Map, Swing-Twist, and unwrapped Euler views (complete with an 81.4° gimbal-warning band, 7 ease-preset chips, handle menu `V`, and a `>35°/frame` matrix-lerp shrink warning).
 6. **Persistent Tween Machine (`⇧E`):** always-ready `-150%` to `+150%` breakdown/overshoot slider right in the bottom toolbar — non-compounding, with a 1-click **WS** (World-Space) toggle.
 7. **1-click Seamless Loop:** closes start/end pose and velocity discontinuities cleanly, backed by a loop ghost in the dope sheet.
 8. **1-click Opposite-Phase Cycle:** animate one half of a walk or run and mirror it half a cycle later (`M` toggles X-Mirror; `⇧M` swaps the mirrored pose).
@@ -232,7 +232,7 @@ Press `?` in-editor at any time for the live cheat sheet (validated conflict-fre
 | `⌘1`–`⌘6` | Switch Workspace | `⌘B` | Bake `creatures.bcr` |
 | `⌘K` | Command Palette | `⇧⌘R` | Recompile Shaders |
 | `?` | Shortcut Cheat Sheet | `⌘\` | Collapse / Restore Docks |
-| `` ` `` | Developer Console (`⇧`` ` tall) | `F3` | Cycle Perf Overlay |
+| `` ` `` | Developer Console (``⇧` `` tall) | `F3` | Cycle Perf Overlay |
 | `⌘Z` / `⇧⌘Z` | Undo / Redo | `Esc` | Cancel / Close / Deselect |
 | `Q` / `W` / `E` / `R` | Select / Move / Rotate / Scale | `F` / `G` | Focus Selection / Game View |
 
@@ -254,4 +254,4 @@ Press `?` in-editor at any time for the live cheat sheet (validated conflict-fre
 | `⇧,` / `⇧.` | Previous / Next Keyframe | `O` | Proportional Falloff |
 | `K` | Insert Keyframe | `M` / `⇧M` | Toggle X-Mirror / Swap Mirror Pose |
 | `I` | Toggle Interval Edit | `H` / `C` | Onion Ghosts / Cycle-Check Ghosts |
-| `⌥`` ` | Toggle Curve Drawer | `V` | Handle Mode Menu |
+| ``⌥` `` | Toggle Curve Drawer | `V` | Handle Mode Menu |

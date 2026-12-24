@@ -68,6 +68,12 @@ bool      vfx_read_stats(const VfxSystem *vfx, uint32_t slot, VfxStats *out);
  * Thread-safe with respect to main-thread reads. Returns updated budget_q in [0.15, 1.0]. */
 float     vfx_update_governor(VfxSystem *vfx, float gpu_ms);
 
+/* Live editor hooks (4-frame-safe, zero waitUntilCompleted). */
+bool      vfx_update_effect_desc(VfxSystem *vfx, uint32_t idx, const VfxEffectDesc *desc);
+bool      vfx_update_catalog(VfxSystem *vfx, const VfxEffectDesc *descs, uint32_t count);
+/* Stages a 512x512 row-major R32Float heightfield upload into height_tex before next P0. */
+void      vfx_update_heightfield(VfxSystem *vfx, const float *h512);
+
 /* ---- Objective-C / Metal API ---- */
 #ifdef __OBJC__
 

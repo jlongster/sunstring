@@ -714,15 +714,38 @@ bool ed_camseq_is_recording(void);
 uint32_t bow_ed_set_ctrl(uint64_t h, uint32_t sys_mask, float time_scale, uint32_t step_once);
 uint32_t bow_ed_get_ctrl(uint64_t h, BowEdCtrl *out);
 uint32_t bow_ed_entity_list(uint64_t h, uint32_t start_slot, BowEdEntityInfo *out, uint32_t max_n);
-uint32_t bow_ed_entity_spawn(uint64_t h, uint32_t arch, uint32_t tier, HordeEntityId parent,
-                             const HordeTrs32 *trs, HordeEntityId *out_id);
-uint32_t bow_ed_entity_despawn(uint64_t h, HordeEntityId id);
-uint32_t bow_ed_entity_get_trs(uint64_t h, HordeEntityId id,
-                               HordeTrs32 *out_local, HordeTrs32 *out_world);
-uint32_t bow_ed_entity_set_trs(uint64_t h, HordeEntityId id,
-                               const HordeTrs32 *local, HordeEntityId parent);
-uint32_t bow_ed_entity_tags(uint64_t h, HordeEntityId id,
-                            uint32_t set_mask, uint32_t clr_mask, uint32_t *out_mask);
+/* Blood @export passes structs by pointer; pack 8 B HordeEntityId into uint64_t. */
+uint32_t bow_ed_entity_spawn_u64(uint64_t h, uint32_t arch, uint32_t tier, uint64_t parent_bits,
+                                 const HordeTrs32 *trs, HordeEntityId *out_id);
+uint32_t bow_ed_entity_despawn_u64(uint64_t h, uint64_t id_bits);
+uint32_t bow_ed_entity_get_trs_u64(uint64_t h, uint64_t id_bits,
+                                   HordeTrs32 *out_local, HordeTrs32 *out_world);
+uint32_t bow_ed_entity_set_trs_u64(uint64_t h, uint64_t id_bits,
+                                   const HordeTrs32 *local, uint64_t parent_bits);
+uint32_t bow_ed_entity_tags_u64(uint64_t h, uint64_t id_bits,
+                                uint32_t set_mask, uint32_t clr_mask, uint32_t *out_mask);
+static inline uint64_t bow_ed_pack_eid(HordeEntityId id) {
+    return (uint64_t)id.index | ((uint64_t)id.gen << 32);
+}
+static inline uint32_t bow_ed_entity_spawn(uint64_t h, uint32_t arch, uint32_t tier, HordeEntityId parent,
+                                           const HordeTrs32 *trs, HordeEntityId *out_id) {
+    return bow_ed_entity_spawn_u64(h, arch, tier, bow_ed_pack_eid(parent), trs, out_id);
+}
+static inline uint32_t bow_ed_entity_despawn(uint64_t h, HordeEntityId id) {
+    return bow_ed_entity_despawn_u64(h, bow_ed_pack_eid(id));
+}
+static inline uint32_t bow_ed_entity_get_trs(uint64_t h, HordeEntityId id,
+                                             HordeTrs32 *out_local, HordeTrs32 *out_world) {
+    return bow_ed_entity_get_trs_u64(h, bow_ed_pack_eid(id), out_local, out_world);
+}
+static inline uint32_t bow_ed_entity_set_trs(uint64_t h, HordeEntityId id,
+                                             const HordeTrs32 *local, HordeEntityId parent) {
+    return bow_ed_entity_set_trs_u64(h, bow_ed_pack_eid(id), local, bow_ed_pack_eid(parent));
+}
+static inline uint32_t bow_ed_entity_tags(uint64_t h, HordeEntityId id,
+                                          uint32_t set_mask, uint32_t clr_mask, uint32_t *out_mask) {
+    return bow_ed_entity_tags_u64(h, bow_ed_pack_eid(id), set_mask, clr_mask, out_mask);
+}
 uint32_t bow_ed_props_replace(uint64_t h, const BowProp *items, uint32_t count);
 uint32_t bow_ed_prop_set(uint64_t h, uint32_t idx, const BowProp *item); /* NULL = swap-remove */
 uint32_t bow_ed_platforms_replace(uint64_t h, const BowPlatform *items, uint32_t count);

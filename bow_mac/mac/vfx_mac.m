@@ -223,6 +223,8 @@ static inline NSUInteger vfx_mip_count(uint32_t w, uint32_t h) {
  * 2. Internal ARC-Managed State Object
  * ============================================================================ */
 
+#define VFX_RETIRE_FRAMES 4u
+
 @interface VfxStateObj : NSObject {
 @public
     id<MTLDevice>       dev;
@@ -257,6 +259,12 @@ static inline NSUInteger vfx_mip_count(uint32_t w, uint32_t h) {
     id<MTLBuffer> effectsBuf;    /* 128 * 128 B */
     id<MTLBuffer> a4SlicesBuf;   /* VfxMeshSlice[8] (128 B) */
     uint8_t       effectPoolId[VFX_MAX_EFFECTS];
+
+    /* 4-frame deferred buffer retirement ring + staged heightfield upload */
+    NSMutableArray<id<MTLBuffer>> *retiredBufs[VFX_RETIRE_FRAMES];
+    uint32_t      retireCursor;
+    id<MTLBuffer> heightStagingBuf;
+    bool          heightDirty;
 
     /* Persistent GPU pools (Private + Untracked) */
     id<MTLBuffer> ctrlsBuf;      /* PoolCtrl[8] */
@@ -327,6 +335,7 @@ static inline NSUInteger vfx_mip_count(uint32_t w, uint32_t h) {
     id<MTLFence> fResolve;
     id<MTLFence> fBloom;
     id<MTLFence> fPost;
+    id<MTLFence> fUpload;
 
     /* Compute PSOs (P0 + P3) */
     id<MTLComputePipelineState> cInitPools;
@@ -1252,8 +1261,14 @@ VfxSystem *vfx_create(const VfxInitDesc *desc) {
         s->fResolve = [s->dev newFence];
         s->fBloom   = [s->dev newFence];
         s->fPost    = [s->dev newFence];
+        s->fUpload  = [s->dev newFence];
+        for (uint32_t r = 0u; r < VFX_RETIRE_FRAMES; ++r) {
+            s->retiredBufs[r] = [[NSMutableArray alloc] init];
+        }
+        s->retireCursor = 0u;
+        s->heightDirty  = false;
         if (!s->fPre || !s->fSplat || !s->fHalf || !s->fDistort ||
-            !s->fResolve || !s->fBloom || !s->fPost) {
+            !s->fResolve || !s->fBloom || !s->fPost || !s->fUpload) {
             NSLog(@"[vfx_mac] ERROR: failed to create MTLFences");
             return NULL;
         }
@@ -1484,6 +1499,73 @@ float vfx_update_governor(VfxSystem *vfx, float gpu_ms) {
     return q;
 }
 
+static void vfx_retire_buf(VfxStateObj *s, id<MTLBuffer> buf) {
+    if (!s || !buf) return;
+    NSMutableArray<id<MTLBuffer>> *bin = s->retiredBufs[s->retireCursor % VFX_RETIRE_FRAMES];
+    if (bin) [bin addObject:buf];
+}
+
+bool vfx_update_effect_desc(VfxSystem *vfx, uint32_t idx, const VfxEffectDesc *desc) {
+    VfxStateObj *s = vfx_impl(vfx);
+    if (!s || !desc || idx >= VFX_MAX_EFFECTS || !s->effectsBuf) return false;
+    @autoreleasepool {
+        const NSUInteger totalBytes = (NSUInteger)VFX_MAX_EFFECTS * sizeof(VfxEffectDesc);
+        id<MTLBuffer> nextBuf = [s->dev newBufferWithLength:totalBytes
+                                                    options:MTLResourceStorageModeShared];
+        if (!nextBuf || !nextBuf.contents) return false;
+        nextBuf.label = @"vfx.effects";
+        memcpy(nextBuf.contents, s->effectsBuf.contents, totalBytes);
+        memcpy((uint8_t *)nextBuf.contents + (size_t)idx * sizeof(VfxEffectDesc),
+               desc, sizeof(VfxEffectDesc));
+        vfx_retire_buf(s, s->effectsBuf);
+        s->effectsBuf = nextBuf;
+        s->effectPoolId[idx] = (uint8_t)(desc->pool_id & 0xFFu);
+        return true;
+    }
+}
+
+bool vfx_update_catalog(VfxSystem *vfx, const VfxEffectDesc *descs, uint32_t count) {
+    VfxStateObj *s = vfx_impl(vfx);
+    if (!s || !descs || count == 0u || !s->effectsBuf) return false;
+    @autoreleasepool {
+        const uint32_t n = vfx_u32_min(count, VFX_MAX_EFFECTS);
+        const NSUInteger totalBytes = (NSUInteger)VFX_MAX_EFFECTS * sizeof(VfxEffectDesc);
+        const size_t copyBytes = (size_t)n * sizeof(VfxEffectDesc);
+        id<MTLBuffer> nextBuf = [s->dev newBufferWithLength:totalBytes
+                                                    options:MTLResourceStorageModeShared];
+        if (!nextBuf || !nextBuf.contents) return false;
+        nextBuf.label = @"vfx.effects";
+        memcpy(nextBuf.contents, descs, copyBytes);
+        if (copyBytes < totalBytes) {
+            memset((uint8_t *)nextBuf.contents + copyBytes, 0, totalBytes - copyBytes);
+        }
+        vfx_retire_buf(s, s->effectsBuf);
+        s->effectsBuf = nextBuf;
+        for (uint32_t i = 0u; i < n; ++i) {
+            s->effectPoolId[i] = (uint8_t)(descs[i].pool_id & 0xFFu);
+        }
+        if (n < VFX_MAX_EFFECTS) {
+            memset(s->effectPoolId + n, 0, (size_t)(VFX_MAX_EFFECTS - n));
+        }
+        return true;
+    }
+}
+
+void vfx_update_heightfield(VfxSystem *vfx, const float *h512) {
+    VfxStateObj *s = vfx_impl(vfx);
+    if (!s || !h512 || !s->heightTex) return;
+    @autoreleasepool {
+        const NSUInteger hBytes = (NSUInteger)VFX_HEIGHT_RES * VFX_HEIGHT_RES * sizeof(float);
+        id<MTLBuffer> stage = [s->dev newBufferWithLength:hBytes
+                                                  options:MTLResourceStorageModeShared];
+        if (!stage || !stage.contents) return;
+        stage.label = @"vfx.height_stage";
+        memcpy(stage.contents, h512, hBytes);
+        s->heightStagingBuf = stage;
+        s->heightDirty = true;
+    }
+}
+
 void vfx_set_death_source(VfxSystem *vfx,
                           id<MTLBuffer> deathEventsBuf,
                           id<MTLBuffer> deathCountBuf) {
@@ -1696,6 +1778,10 @@ void vfx_encode_pre(VfxSystem *vfx,
     VfxStateObj *s = vfx_impl(vfx);
     if (!s || !cb || !frame || slot >= VFX_RING_SLOTS) return;
 
+    /* Advance 4-frame deferred buffer retirement ring (3 in-flight CBs safe). */
+    s->retireCursor = (s->retireCursor + 1u) % VFX_RETIRE_FRAMES;
+    [s->retiredBufs[s->retireCursor] removeAllObjects];
+
     const NSUInteger batchOff = (NSUInteger)slot * VFX_BATCH_STRIDE;
     const NSUInteger frameOff = (NSUInteger)slot * VFX_FRAME_STRIDE;
     const NSUInteger cullOff  = (NSUInteger)slot * VFX_CULL_STRIDE;
@@ -1762,12 +1848,37 @@ void vfx_encode_pre(VfxSystem *vfx,
     s->slotCallerFencedPre[slot] = (updateFence != nil);
     s->slotSubmitted[slot]       = true;
 
+    bool didHeightBlit = false;
+    if (s->heightDirty && s->heightStagingBuf != nil) {
+        const NSUInteger hBytes = (NSUInteger)VFX_HEIGHT_RES * VFX_HEIGHT_RES * sizeof(float);
+        id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+        bl.label = @"vfx.height_upload";
+        if (waitFence)      [bl waitForFence:waitFence];
+        if (s->hasPrevPost) [bl waitForFence:s->fPost];
+        [bl copyFromBuffer:s->heightStagingBuf sourceOffset:0
+         sourceBytesPerRow:(NSUInteger)VFX_HEIGHT_RES * sizeof(float)
+       sourceBytesPerImage:hBytes
+                sourceSize:MTLSizeMake(VFX_HEIGHT_RES, VFX_HEIGHT_RES, 1u)
+                 toTexture:s->heightTex destinationSlice:0 destinationLevel:0
+         destinationOrigin:MTLOriginMake(0, 0, 0)];
+        [bl updateFence:s->fUpload];
+        [bl endEncoding];
+        vfx_retire_buf(s, s->heightStagingBuf);
+        s->heightStagingBuf = nil;
+        s->heightDirty = false;
+        didHeightBlit = true;
+    }
+
     id<MTLComputeCommandEncoder> enc =
         [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
     enc.label = @"vfx.P0.pre_compute";
 
-    if (waitFence)      [enc waitForFence:waitFence];
-    if (s->hasPrevPost) [enc waitForFence:s->fPost];
+    if (didHeightBlit) {
+        [enc waitForFence:s->fUpload];
+    } else {
+        if (waitFence)      [enc waitForFence:waitFence];
+        if (s->hasPrevPost) [enc waitForFence:s->fPost];
+    }
 
     if (doReset) {
         vfx_encode_init_pools(s, enc, &fg);

@@ -78,6 +78,16 @@ bool        horde_has_skinned_creatures(const HordeSystem *h);
  * impostor atlas slices matching `dirtyArchMask` (0 => all present slices).
  */
 bool        horde_hot_swap_pack(HordeSystem *h, const char *bcrPath, uint32_t dirtyArchMask);
+/*
+ * Tier-1 zero-stall live BAT patch (no waitUntilCompleted): allocates a new
+ * Shared batBuf with [firstMat * 24, firstMat * 24 + byteLen) replaced by
+ * batHalf4Bytes, and retires the previous batBuf in the 4-frame ring.
+ */
+bool        horde_hot_swap_bat(HordeSystem *h, uint32_t arch, const void *batHalf4Bytes, size_t byteLen, uint32_t firstMat);
+/* Forces LOD for Playground inspection: -1 = auto, 0..3 = clamped forced LOD. */
+void        horde_set_force_lod(HordeSystem *h, int32_t lod);
+/* Stages a 512x512x4 FP32 {h, sdf, gx, gz} upload to RGBA16Float terrain_sdf (zero-stall). */
+void        horde_update_terrain_sdf(HordeSystem *h, const float *rgba512);
 void        horde_update_arch_specs(HordeSystem *h, const HordeArchSpec *specs, uint32_t count);
 void        horde_get_arch_specs(const HordeSystem *h, HordeArchSpec *out, uint32_t maxCount);
 
@@ -178,6 +188,31 @@ void horde_encode_hiz(
     HordeSystem *h,
     id<MTLCommandBuffer> cb,
     id<MTLTexture> resolvedDepthTex);
+
+/*
+ * Non-owning GPU buffer snapshot for editor picking/inspection (ed_ws_ecs / ed_ws_lab).
+ * Note: planar SoA streams use 256 B-staggered base offsets inside their buffers
+ * (cull=0, vis=256, vel=512, hp=768, gen=1024).
+ */
+typedef struct HordeDebugBuffers {
+    __unsafe_unretained id<MTLBuffer> cullBuf;
+    __unsafe_unretained id<MTLBuffer> visBuf;
+    __unsafe_unretained id<MTLBuffer> velBuf;
+    __unsafe_unretained id<MTLBuffer> hpBuf;
+    __unsafe_unretained id<MTLBuffer> genBuf;
+    __unsafe_unretained id<MTLBuffer> archSpecBuf;
+    __unsafe_unretained id<MTLBuffer> vb;
+    __unsafe_unretained id<MTLBuffer> ib;
+    __unsafe_unretained id<MTLBuffer> batBuf;
+    __unsafe_unretained id<MTLBuffer> archMetaBuf;
+    uint32_t maxCap;
+    uint32_t activeCap;
+    uint32_t isSkinned;
+    uint32_t archCount;
+} HordeDebugBuffers;
+
+/* Populates `out` with non-owning GPU handles for editor inspection/picking. */
+void horde_get_debug_buffers(const HordeSystem *h, HordeDebugBuffers *out);
 
 /* Populates `out` with GPU handles owned by `h` for the given ring `slot`. */
 void horde_get_outputs(const HordeSystem *h, uint32_t slot, HordeOutputs *out);

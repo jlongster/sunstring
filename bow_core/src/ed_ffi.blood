@@ -283,16 +283,26 @@ pub fn bow_ed_entity_list(
     }
 }
 
-@export("bow_ed_entity_spawn")
+/// Unpacks a C-ABI packed 64-bit entity handle (low 32 = index, high 32 = gen).
+/// Blood `@export` passes structs indirectly by pointer, so scalars cross the FFI boundary.
+priv fn ed_unpack_entity_id(bits: u64) -> ecs_core.EntityId {
+    ecs_core.EntityId {
+        index: (bits & 0xFFFF_FFFFu64).to_u32(),
+        gen: ((bits >> 32u64) & 0xFFFF_FFFFu64).to_u32(),
+    }
+}
+
+@export("bow_ed_entity_spawn_u64")
 pub fn bow_ed_entity_spawn(
     h: u64,
     arch: u32,
     tier: u32,
-    parent: ecs_core.EntityId,
+    parent_bits: u64,
     trs: Option<std.ffi.Ptr<ecs_core.Trs32>>,
     out_id: Option<std.ffi.MutPtr<ecs_core.EntityId>>,
 ) -> u32 {
     if h == 0u64 { return 0u32 }
+    let parent: ecs_core.EntityId = ed_unpack_entity_id(parent_bits)
     match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
         let a16: u16 = (arch & 0xFFFFu32).to_u16()
         let t8: u8 = (tier & 0xFFu32).to_u8()
@@ -328,8 +338,9 @@ pub fn bow_ed_entity_spawn(
     }
 }
 
-@export("bow_ed_entity_despawn")
-pub fn bow_ed_entity_despawn(h: u64, id: ecs_core.EntityId) -> u32 {
+@export("bow_ed_entity_despawn_u64")
+pub fn bow_ed_entity_despawn(h: u64, id_bits: u64) -> u32 {
+    let id: ecs_core.EntityId = ed_unpack_entity_id(id_bits)
     if h == 0u64 || ecs_core.EntityId.is_nil(id) { return 0u32 }
     match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
         // Protect core Orrery root & gimbal rings from accidental deletion.
@@ -345,14 +356,15 @@ pub fn bow_ed_entity_despawn(h: u64, id: ecs_core.EntityId) -> u32 {
     }
 }
 
-@export("bow_ed_entity_get_trs")
+@export("bow_ed_entity_get_trs_u64")
 pub fn bow_ed_entity_get_trs(
     h: u64,
-    id: ecs_core.EntityId,
+    id_bits: u64,
     out_local: Option<std.ffi.MutPtr<ecs_core.Trs32>>,
     out_world: Option<std.ffi.MutPtr<ecs_core.Trs32>>,
 ) -> u32 {
     if h == 0u64 { return 0u32 }
+    let id: ecs_core.EntityId = ed_unpack_entity_id(id_bits)
     match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
         if !ecs_core.Entities.is_alive(w.entities, id) { return 0u32 }
         if !ecs_core.HierarchyTable.is_alive(w.hier, id.index) { return 0u32 }
@@ -383,14 +395,16 @@ pub fn bow_ed_entity_get_trs(
     }
 }
 
-@export("bow_ed_entity_set_trs")
+@export("bow_ed_entity_set_trs_u64")
 pub fn bow_ed_entity_set_trs(
     h: u64,
-    id: ecs_core.EntityId,
+    id_bits: u64,
     local: Option<std.ffi.Ptr<ecs_core.Trs32>>,
-    parent: ecs_core.EntityId,
+    parent_bits: u64,
 ) -> u32 {
     if h == 0u64 { return 0u32 }
+    let id: ecs_core.EntityId = ed_unpack_entity_id(id_bits)
+    let parent: ecs_core.EntityId = ed_unpack_entity_id(parent_bits)
     match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
         if !ecs_core.Entities.is_alive(w.entities, id) { return 0u32 }
         if !ecs_core.HierarchyTable.is_alive(w.hier, id.index) { return 0u32 }
@@ -416,15 +430,16 @@ pub fn bow_ed_entity_set_trs(
     }
 }
 
-@export("bow_ed_entity_tags")
+@export("bow_ed_entity_tags_u64")
 pub fn bow_ed_entity_tags(
     h: u64,
-    id: ecs_core.EntityId,
+    id_bits: u64,
     set_mask: u32,
     clr_mask: u32,
     out_mask: Option<std.ffi.MutPtr<u32>>,
 ) -> u32 {
     if h == 0u64 { return 0u32 }
+    let id: ecs_core.EntityId = ed_unpack_entity_id(id_bits)
     match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
         if !ecs_core.Entities.is_alive(w.entities, id) || id.index >= ED_ENTITY_CAP { return 0u32 }
         let cur: u32 = w.ed_tags[id.index.to_u64()]
@@ -730,6 +745,8 @@ test "ed_ffi ABI sizes, terrain delta sampling, and dirty rebuild" {
     assert std.mem.size_of<BowEdCtrl>() == 16u64 && std.mem.align_of<BowEdCtrl>() == 4u64
     assert std.mem.size_of<BowEdEntityInfo>() == 32u64 && std.mem.align_of<BowEdEntityInfo>() == 4u64
     assert std.mem.size_of<BowEdShrine>() == 32u64 && std.mem.align_of<BowEdShrine>() == 4u64
+    let eid: ecs_core.EntityId = ed_unpack_entity_id(0x0000_0007_0000_002Au64)
+    assert eid.index == 42u32 && eid.gen == 7u32
 
     let w: WorldV3 = WorldV3.init(0xED01u32, 0u32, 0u32)
     assert ed_terrain_delta_sample(w, 0.0f32, 0.0f32) == 0.0f32

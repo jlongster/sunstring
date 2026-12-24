@@ -710,7 +710,7 @@ static void lab_draw_left_dock(EdWsCtx *ctx) {
             uint32_t tris = m->lods[lod_i].indexCount / 3u;
             uint32_t verts = m->lods[lod_i].vertexCount;
             ed_ui_label_fmt(ED_FONT_MONO, ED_COL_TEXT_SECONDARY,
-                            "BCR L%u: %u tri | %u v | %u/%u b",
+                            "L%u: %ut  %uv  %u/%ub",
                             lod_i, tris, verts, m->bone_count, ED_MAX_BONES);
         } else {
             ed_ui_label("PROC fallback (no .bcr slice)", ED_FONT_MONO, ED_COL_TEXT_MUTED);

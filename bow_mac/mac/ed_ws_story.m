@@ -1433,8 +1433,10 @@ static void st_draw_director_curve(EdWsCtx *ctx, EdRect r) {
     ed_ui_pop_clip();
 }
 
+static bool g_story_graph_refit = false;
 void ed_ws_story_open_graph(void) {
     g_st.bottom_tab = 3;
+    g_story_graph_refit = true;
 }
 
 static void st_draw_quest_graph(EdWsCtx *ctx, EdRect r) {
@@ -1501,6 +1503,12 @@ static void st_draw_quest_graph(EdWsCtx *ctx, EdRect r) {
         sst.beat_progress[ED_STORY_THREE_SEALS_P2] = (float)sst.seals_broken / 3.0f;
     }
 
+    static float s_last_gr_h = 0.0f;
+    if (g_story_graph_refit || fabsf(r.h - s_last_gr_h) > 8.0f) {
+        g_story_graph.needs_fit = true;
+        g_story_graph_refit = false;
+        s_last_gr_h = r.h;
+    }
     int32_t jumped = ed_graph_draw_story(&g_story_graph, r, &sst);
     if (jumped < 0 || jumped >= (int32_t)ED_STORY_BEAT_COUNT) return;
 
@@ -1594,6 +1602,10 @@ static void st_draw_bottom_dock(EdWsCtx *ctx) {
 
 void ed_ws_story_draw(EdWsCtx *ctx) {
     if (!ctx || !ctx->doc) return;
+    if (g_st.bottom_tab == 3 && ctx->dock && ctx->dock->bottom_h < 380.0f) {
+        ctx->dock->bottom_h = 380.0f;
+        g_story_graph_refit = true;
+    }
     EdHostBridge *host = ctx->host;
     g_st.last_host = host;
     g_st.last_doc  = ctx->doc;

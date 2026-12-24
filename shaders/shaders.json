@@ -16,7 +16,8 @@
     "bow_mac/mac/vfx_abi.h",
     "bow_mac/mac/horde_abi.h",
     "bow_mac/mac/game_abi.h",
-    "bow_mac/mac/audio_abi.h"
+    "bow_mac/mac/audio_abi.h",
+    "bow_mac/mac/ed_anim_abi.h"
   ],
   "budgets": {
     "max_air_tus": 32,
@@ -167,6 +168,44 @@
         "orb_fs",
         "seal_node_vs",
         "seal_node_fs"
+      ]
+    },
+    "editor": {
+      "units": [
+        { "src": "shaders/ed_ui.metal", "math": "fast" },
+        { "src": "shaders/ed_gizmo.metal", "math": "fast" },
+        { "src": "shaders/ed_anim_overlay.metal", "math": "fast" },
+        { "src": "shaders/ed_terrain_brush.metal", "math": "fast" },
+        { "src": "shaders/ed_horde_inspect.metal", "math": "safe" },
+        { "src": "shaders/lab_stage.metal", "math": "fast" },
+        { "src": "shaders/ed_mat_preview.metal", "math": "fast" }
+      ],
+      "required_entries": [
+        "ed_ui_vs",
+        "ed_ui_fs",
+        "ed_gizmo_line_vs",
+        "ed_gizmo_line_fs",
+        "ed_gizmo_mesh_vs",
+        "ed_gizmo_mesh_fs",
+        "ed_ov_ghost_vs",
+        "ed_ov_ghost_fs",
+        "ed_ov_weight_vs",
+        "ed_ov_weight_fs",
+        "ed_ov_bone_vs",
+        "ed_ov_bone_fs",
+        "ed_terrain_brush_vs",
+        "ed_terrain_brush_fs",
+        "ed_horde_pick_cs",
+        "lab_sky_vs",
+        "lab_sky_fs",
+        "lab_disc_vs",
+        "lab_disc_fs",
+        "lab_disc_skirt_vs",
+        "lab_disc_skirt_fs",
+        "lab_lure_vs",
+        "lab_lure_fs",
+        "ed_mat_preview_vs",
+        "ed_mat_preview_fs"
       ]
     }
   },

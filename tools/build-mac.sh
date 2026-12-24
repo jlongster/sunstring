@@ -41,12 +41,12 @@ fi
 PIDS=()
 NAMES=()
 
-echo "==> ShaderForge (ABI check + MSL 3.2) -> build/{bow,vfx,horde,pbr,game}.metallib + shaders.manifest.json"
+echo "==> ShaderForge (ABI check + MSL 3.2) -> build/{bow,vfx,horde,pbr,game,editor}.metallib + shaders.manifest.json"
 (
     set -euo pipefail
     python3 tools/shader_abi_check.py
     python3 tools/shader_build.py --out build --skip-abi-check
-    for req in build/bow.metallib build/vfx.metallib build/horde.metallib build/pbr.metallib build/game.metallib build/shaders.manifest.json; do
+    for req in build/bow.metallib build/vfx.metallib build/horde.metallib build/pbr.metallib build/game.metallib build/editor.metallib build/shaders.manifest.json; do
         if [[ ! -f "$req" ]]; then
             echo "error: ShaderForge did not produce $req" >&2
             exit 1
@@ -89,7 +89,7 @@ elif [[ -f assets/creatures.bcr ]]; then
     mv -f build/creatures.bcr.new build/creatures.bcr
 fi
 
-echo "==> built build/{bow,vfx,horde,pbr,game}.metallib, build/shaders.manifest.json, and build/bow_mac"
+echo "==> built build/{bow,vfx,horde,pbr,game,editor}.metallib, build/shaders.manifest.json, and build/bow_mac"
 
 if (( RUN || BENCH )) || [[ -n "$SHOT" ]] || (( ${#EXTRA_ARGS[@]} > 0 )); then
     ARGS=()

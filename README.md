@@ -2,6 +2,15 @@
 
 A native 120 FPS first-person alpine-valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
 
+## What's in v7 (In-Engine 3D Editor & Animation Studio)
+
+See **[EDITOR_GUIDE.md](EDITOR_GUIDE.md)** for the full workspace, shortcut, and workflow reference.
+
+- **Instant Play ↔ Edit (`Tab` / `F1`):** Toggle between gameplay and the 6-workspace native-Retina Metal 3.2 editor (`World`, `ECS`, `Playground`, `Animate`, `VFX`, `Story`) at any time, or click `EDITOR [TAB]` on the Title/Pause screen. Launch directly with `--editor`, `--anim-editor`, or `--playground`.
+- **Drop-Down Developer Console (`` ` ``):** Toggles in both Play and Edit modes (`` Shift+` `` for tall view) with 30 built-in commands, inline CVars, log filters, history, and Tab autocomplete.
+- **Live World, PBR & Studio Stage (`editor.metallib`):** Terrain sculpting/splat painting (with 4-frame-safe VB retirement and live `splatOv0/1` overrides), live 14-material `EdMatOverride` shader-ball studio, 128 m AA-grid Creature Lab & Animation Studio stage (X-ray bones, motion arcs, onion-skinning, weight-paint heatmap), deep CPU/GPU/SLC profiler, and deterministic `.keys` input-tape replay (`--record-keys` / `--replay`).
+- **Headless Editor Capture & Audit:** `--editor-shot <target>` (`world`, `world_brush`, `ecs`, `playground`, `anim_pose`, `anim_curves`, `anim_weight`, `vfx`, `story`, `palette`, `help`, `console`, `materials`, `quest_graph`) with `--shot-size <WxH@dpr>`, `--shot-out <path_or_dir>`, and `--force-render-cap` writes sRGB PNGs via ImageIO and prints an `ed_audit` line.
+
 ## What's in v6 (*SUNSTRING*)
 
 - **Full Game Loop, Story & Title Screen:** Launches into a live **Title Screen** with a sweeping 48 s valley orbit camera (`PLAY STORY` / `SANDBOX` / `QUIT`, or `Enter` / `1` / `2`). Includes `STORY`, `SANDBOX`, `PAUSED` (`Esc` / `P`), `VICTORY`, and `DEFEAT` modes, 4 Leyline Shrines with shootable resonance pylons, 10 lore monoliths/relics, a multi-phase Helion Orrery finale, and atomic CRC-32 save persistence (`~/Library/Application Support/bow/save.json`).
@@ -40,7 +49,7 @@ cd ~/projects/blood-gpu-game/bow
 ./tools/build-mac.sh --run
 ```
 
-`build-mac.sh` runs ShaderForge (`tools/shader_abi_check.py` + `tools/shader_build.py --out build`) to build `bow.metallib`, `vfx.metallib`, `horde.metallib`, `pbr.metallib`, `game.metallib`, and `shaders.manifest.json` in parallel with `bow_mac`, then atomically moves `bow_mac` (and 8-archetype `creatures.bcr`) into `build/`.
+`build-mac.sh` runs ShaderForge (`tools/shader_abi_check.py` + `tools/shader_build.py --out build`) to build `bow.metallib`, `vfx.metallib`, `horde.metallib`, `pbr.metallib`, `game.metallib`, `editor.metallib`, and `shaders.manifest.json` in parallel with `bow_mac`, then atomically moves `bow_mac` (and 8-archetype `creatures.bcr`) into `build/`.
 
 ## Arrow Affinities
 
@@ -75,6 +84,8 @@ cd ~/projects/blood-gpu-game/bow
 - `Z` — pulse guiding-wind ribbon
 - `K` — spawn / toggle 2-faction Dawn Ally vs Rift Horde clash
 - `N` — mute / unmute procedural audio
+- `Tab` / `F1` — toggle Play ↔ 3D Editor (`Shift+Tab` plays from editor camera; see [EDITOR_GUIDE.md](EDITOR_GUIDE.md))
+- `` ` `` — toggle drop-down developer console in Play or Editor (`` Shift+` `` toggles tall view)
 - `P` / `Esc` — pause / resume (unlocks cursor for clickable menu; `Cmd+Q` quits)
 - `-` / `=` — step horde tier down / up
 - `H` — refill / cycle horde
@@ -99,6 +110,12 @@ Target rings score **10** (gold bullseye), **8** (crimson), **6** (slate), and *
 | `--no-vfx` | Disable GPU VFX subsystem (falls back to 3-mip bloom & legacy pollen/bursts) |
 | `--vfx-showcase` | Enable showcase A0/A1 particle density |
 | `--native-res` | Disable the `1920×1080` internal 3D/VFX cap in windowed mode |
+| `--editor` / `--anim-editor` / `--playground` | Launch straight into the `World`, `Animate`, or `Playground` editor workspace |
+| `--editor-shot <target>` | Headless editor PNG capture + `ed_audit` line (4 warmup frames) |
+| `--shot-size <WxH@dpr>` | Logical point size and Retina scale for `--editor-shot` (e.g. `1512x982@2`) |
+| `--shot-out <path_or_dir>` | Output `.png` file or directory (`<dir>/<target>.png`) for `--editor-shot` |
+| `--force-render-cap` | Apply the `1920×1080` internal 3D resolution cap even in headless mode |
+| `--replay <path.keys>` / `--record-keys <path.keys>` | Play back or record a deterministic `.keys` input tape |
 | `--story` / `--sandbox` / `--no-title` | Skip the Title Screen and launch straight into Story or Sandbox |
 | `--mood <0..4>` | Override `BowMood` (`0` Golden Hour, `1` Amber Dusk, `2` Storm Twilight, `3` Blood Eclipse, `4` Radiant Dawn) |
 | `--allies <N\|Nk>` | Initial allied Dawn army count |

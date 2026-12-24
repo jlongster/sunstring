@@ -266,6 +266,17 @@ typedef struct BowConfig {
     const char *dump_wav_path;                                                  /* 224: --dump-wav <path> */
     const char *record_path;                                                    /* 232: --record <out.mp4> */
     const char *script_path;                                                    /* 240: --script <path.json> */
+    /* v7 fields (248..303, zero implicit padding) */
+    uint32_t editor_mode;                                                       /* 248: 0=off, 1=--editor, 2=--anim-editor, 3=--playground */
+    uint32_t force_render_cap;                                                  /* 252: --force-render-cap */
+    uint32_t shot_w_pt;                                                         /* 256: --shot-size W (0 = use width) */
+    uint32_t shot_h_pt;                                                         /* 260: --shot-size H (0 = use height) */
+    float    shot_dpr;                                                          /* 264: --shot-size @dpr (0 = 1.0) */
+    uint32_t reserved_v7;                                                       /* 268: explicit 8 B alignment pad */
+    const char *editor_shot;                                                    /* 272: --editor-shot <target> */
+    const char *shot_out;                                                       /* 280: --shot-out <path_or_dir> */
+    const char *replay_path;                                                    /* 288: --replay <path.keys> */
+    const char *record_keys_path;                                               /* 296: --record-keys <path.keys> */
 } BowConfig;
 
 int32_t bow_mac_run(const BowConfig *cfg);
@@ -351,7 +362,7 @@ BOW_SA(sizeof(BowV3ShadeParams) == 16 && _Alignof(BowV3ShadeParams) == 4, "BowV3
 BOW_SA(sizeof(BowArrow) == 48 && _Alignof(BowArrow) == 4, "BowArrow size/align");
 BOW_SA(sizeof(BowEvent) == 32 && _Alignof(BowEvent) == 4, "BowEvent size/align");
 BOW_SA(sizeof(BowPlatform) == 48 && _Alignof(BowPlatform) == 4, "BowPlatform size/align");
-BOW_SA(sizeof(BowConfig) == 248 && _Alignof(BowConfig) == 8, "BowConfig size/align");
+BOW_SA(sizeof(BowConfig) == 304 && _Alignof(BowConfig) == 8, "BowConfig size/align");
 BOW_SA(offsetof(BowInput, reserved0) == 12 && offsetof(BowInput, buttons) == 16 && offsetof(BowInput, height) == 24, "BowInput offsets");
 BOW_SA(offsetof(BowProp, yaw) == 16 && offsetof(BowProp, kind) == 20 && offsetof(BowProp, radius) == 28, "BowProp offsets");
 BOW_SA(offsetof(BowFrame, inv_view_proj) == 64 && offsetof(BowFrame, light_view_proj) == 128, "BowFrame mat offsets");
@@ -378,6 +389,9 @@ BOW_SA(offsetof(BowConfig, mood_override) == 176 && offsetof(BowConfig, ally_cou
 BOW_SA(offsetof(BowConfig, demo_shrine) == 192 && offsetof(BowConfig, demo_finale) == 196 && offsetof(BowConfig, no_audio) == 200 && offsetof(BowConfig, record_fps) == 204, "BowConfig v6 offsets c");
 BOW_SA(offsetof(BowConfig, trailer_intensity) == 208 && offsetof(BowConfig, hide_hud) == 212 && offsetof(BowConfig, hide_bow) == 216 && offsetof(BowConfig, reserved_v6) == 220, "BowConfig v6 offsets d");
 BOW_SA(offsetof(BowConfig, dump_wav_path) == 224 && offsetof(BowConfig, record_path) == 232 && offsetof(BowConfig, script_path) == 240, "BowConfig v6 offsets e");
+BOW_SA(offsetof(BowConfig, editor_mode) == 248 && offsetof(BowConfig, force_render_cap) == 252 && offsetof(BowConfig, shot_w_pt) == 256 && offsetof(BowConfig, shot_h_pt) == 260, "BowConfig v7 offsets a");
+BOW_SA(offsetof(BowConfig, shot_dpr) == 264 && offsetof(BowConfig, reserved_v7) == 268 && offsetof(BowConfig, editor_shot) == 272 && offsetof(BowConfig, shot_out) == 280, "BowConfig v7 offsets b");
+BOW_SA(offsetof(BowConfig, replay_path) == 288 && offsetof(BowConfig, record_keys_path) == 296, "BowConfig v7 offsets c");
 #undef BOW_SA
 
 #endif /* BOW_HOST_MAC_H */

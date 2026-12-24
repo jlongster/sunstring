@@ -1018,9 +1018,15 @@ static bool load_level_from(EdHostBridge *host, const char *base_dir, EdDocument
         ok = load_splat(spath, doc) && ok;
 
         if (host) {
-            if (host->upload_props)     host->upload_props(host->user, doc->props, doc->prop_count);
-            if (host->upload_platforms) host->upload_platforms(host->user, doc->platforms, doc->platform_count);
-            if (host->upload_scatter)   host->upload_scatter(host->user, doc->scatter, doc->scatter_count);
+            if (host->upload_props && [root[@"props"] isKindOfClass:[NSArray class]]) {
+                host->upload_props(host->user, doc->props, doc->prop_count);
+            }
+            if (host->upload_platforms && [root[@"platforms"] isKindOfClass:[NSArray class]]) {
+                host->upload_platforms(host->user, doc->platforms, doc->platform_count);
+            }
+            if (host->upload_scatter && [root[@"scatter"] isKindOfClass:[NSArray class]]) {
+                host->upload_scatter(host->user, doc->scatter, doc->scatter_count);
+            }
             if (host->upload_splat && doc->splat_rgba) {
                 host->upload_splat(host->user, doc->splat_rgba, ED_SPLAT_DIM, ED_SPLAT_LAYERS);
             }

@@ -1059,7 +1059,9 @@ static void prof_draw_timeline(EdProfiler *p, EdRect r, const EdProfStats *st, c
         ed_ui_draw_line((EdVec2){ plot.x, ry }, (EdVec2){ plot.x + plot.w, ry },
                         1.0f, rcols[ri], true);
         if (ry > plot.y + 11.0f) {
-            ed_ui_label_at((EdRect){ plot.x + 4.0f, ry - 12.0f, 90.0f, 12.0f },
+            float dy_refs = ((refs[1] - refs[0]) / max_ms) * plot.h;
+            float lx = (ri == 0 && dy_refs < 14.0f) ? (plot.x + 92.0f) : (plot.x + 4.0f);
+            ed_ui_label_at((EdRect){ lx, ry - 12.0f, 90.0f, 12.0f },
                            rlbls[ri], ED_FONT_UI_SM, rcols[ri], -1);
         }
     }
@@ -1435,7 +1437,7 @@ void ed_profiler_draw(EdProfiler *p, EdRect r) {
     float cx = x;
     const char *const tab_lbls[ED_PROF_TAB_COUNT] = { "Overview", "Passes", "SLC/VRAM" };
     for (int ti = 0; ti < (int)ED_PROF_TAB_COUNT; ++ti) {
-        float tw = (ti == 2) ? 68.0f : 62.0f;
+        float tw = (ti == 2) ? 82.0f : ((ti == 0) ? 74.0f : 64.0f);
         if (cx + tw > x + w * 0.55f) break;
         bool active = ((int)p->tab == ti);
         if (ed_ui_button_at((EdRect){ cx, y, tw, tb_h }, tab_lbls[ti],

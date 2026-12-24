@@ -568,7 +568,7 @@ EdGraphEvent ed_graph_draw(EdGraph *g, const char *id, EdRect r) {
     }
 
     if (g->needs_fit && g->node_count > 0u) {
-        ed_graph_fit_all(g, r, 24.0f, false);
+        ed_graph_fit_all(g, r, 12.0f, false);
         ev.fitted = true;
     }
 
@@ -1162,16 +1162,16 @@ typedef struct GrStoryMeta {
 } GrStoryMeta;
 
 static const GrStoryMeta kStoryMeta[ED_STORY_BEAT_COUNT] = {
-    { ED_STORY_PROLOGUE,       "Prologue",       "The Unspent Sun",      20.0f, 178.0f, 0xFFF0B24Cu },
+    { ED_STORY_PROLOGUE,       "Prologue",       "The Unspent Sun",      20.0f, 148.0f, 0xFFF0B24Cu },
     { ED_STORY_SHRINE_HEARTH,  "Hearth",         "Cleat-Shrine I",      240.0f,  42.0f, 0xFFFB923Cu },
-    { ED_STORY_SHRINE_RIDGE,   "Ridge",          "Cleat-Shrine II",     240.0f, 132.0f, 0xFF34D399u },
-    { ED_STORY_SHRINE_TARN,    "Tarn",           "Cleat-Shrine III",    240.0f, 222.0f, 0xFF38BDF8u },
-    { ED_STORY_SHRINE_SPIRE,   "Spire",          "Cleat-Shrine IV",     240.0f, 312.0f, 0xFFA78BFAu },
-    { ED_STORY_FOURTH_RING,    "Fourth Ring",    "Orrery Unbound",      470.0f, 178.0f, 0xFFFBBF24u },
-    { ED_STORY_VAEL_P1,        "Vael P1",        "First Warden · I",    680.0f, 178.0f, 0xFFFB7185u },
-    { ED_STORY_THREE_SEALS_P2, "Three Seals P2", "Blood Eclipse · II",  890.0f, 178.0f, 0xFFF43F5Eu },
-    { ED_STORY_HEART_P3,       "Heart P3",       "Unspent Core · III", 1100.0f, 178.0f, 0xFFEF4444u },
-    { ED_STORY_RADIANT_DAWN,   "Radiant Dawn",   "Epilogue",           1310.0f, 178.0f, 0xFFFFD166u }
+    { ED_STORY_SHRINE_RIDGE,   "Ridge",          "Cleat-Shrine II",     240.0f, 114.0f, 0xFF34D399u },
+    { ED_STORY_SHRINE_TARN,    "Tarn",           "Cleat-Shrine III",    240.0f, 186.0f, 0xFF38BDF8u },
+    { ED_STORY_SHRINE_SPIRE,   "Spire",          "Cleat-Shrine IV",     240.0f, 258.0f, 0xFFA78BFAu },
+    { ED_STORY_FOURTH_RING,    "Fourth Ring",    "Orrery Unbound",      468.0f, 148.0f, 0xFFFBBF24u },
+    { ED_STORY_VAEL_P1,        "Vael P1",        "First Warden · I",    680.0f, 148.0f, 0xFFFB7185u },
+    { ED_STORY_THREE_SEALS_P2, "Three Seals P2", "Blood Eclipse · II",  892.0f, 148.0f, 0xFFF43F5Eu },
+    { ED_STORY_HEART_P3,       "Heart P3",       "Unspent Core · III", 1104.0f, 148.0f, 0xFFEF4444u },
+    { ED_STORY_RADIANT_DAWN,   "Radiant Dawn",   "Epilogue",           1316.0f, 148.0f, 0xFFFFD166u }
 };
 
 static const uint32_t kStoryEdges[][2] = {
@@ -1193,11 +1193,11 @@ void ed_graph_sync_story(EdGraph *g, const EdGraphStoryState *st, bool reset_lay
     if (!g) return;
     if (!g->initialized_layout || reset_layout || g->node_count != ED_STORY_BEAT_COUNT) {
         ed_graph_clear(g);
-        ed_graph_add_group(g, (EdRect){ 222.0f, 10.0f, 198.0f, 386.0f }, "4 CLEAT-SHRINES", 0xFF38BDF8u);
-        ed_graph_add_group(g, (EdRect){ 662.0f, 138.0f, 618.0f, 138.0f }, "VAEL ENCOUNTER",  0xFFFB7185u);
+        ed_graph_add_group(g, (EdRect){ 222.0f, 10.0f, 214.0f, 326.0f }, "4 CLEAT-SHRINES", 0xFF38BDF8u);
+        ed_graph_add_group(g, (EdRect){ 662.0f, 114.0f, 636.0f, 112.0f }, "VAEL ENCOUNTER",  0xFFFB7185u);
         for (uint32_t i = 0u; i < ED_STORY_BEAT_COUNT; ++i) {
             const GrStoryMeta *m = &kStoryMeta[i];
-            EdGraphNode n = gr_make_node((uint32_t)m->id, m->x, m->y, 162.0f, 68.0f,
+            EdGraphNode n = gr_make_node((uint32_t)m->id, m->x, m->y, 178.0f, 60.0f,
                                          m->title, m->sub, m->col);
             ed_graph_add_node(g, &n);
         }

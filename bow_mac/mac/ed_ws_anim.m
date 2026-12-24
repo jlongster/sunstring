@@ -1861,7 +1861,7 @@ static EdRect an_draw_vp_pill(EdWsCtx *ctx) {
     float max_w = vp.w - pad * 2.0f;
     if (max_w < 240.0f || vp.h < 60.0f) return (EdRect){0, 0, 0, 0};
 
-    float bar_w = fminf(max_w, 660.0f);
+    float bar_w = fminf(max_w, 700.0f);
     EdRect bar = { vp.x + floorf((vp.w - bar_w) * 0.5f), vp.y + pad, bar_w, bar_h };
     ed_ui_draw_shadow(bar, 8.0f, 10.0f, 0.0f, 3.0f, ED_COL_SHADOW);
     ed_ui_draw_rect(bar, 8.0f, ED_COL_DOCK_BG, ED_COL_BORDER, 1.0f);
@@ -1875,7 +1875,7 @@ static EdRect an_draw_vp_pill(EdWsCtx *ctx) {
     /* 3 instant lenses */
     const char *lnames[3] = { "1 Pose", "2 Bind", "3 Weight" };
     for (int i = 0; i < 3; ++i) {
-        float bw = (i == 2) ? 62.0f : 52.0f;
+        float bw = (i == 2) ? 74.0f : 54.0f;
         if (x + bw > bar.x + bar.w - 6.0f) break;
         EdBtnStyle st = ((int)g_ws.lens == i) ? ED_BTN_PRIMARY : ED_BTN_GHOST;
         if (ed_ui_button_at((EdRect){x, y, bw, h}, lnames[i], st)) {
@@ -1926,13 +1926,13 @@ static EdRect an_draw_vp_pill(EdWsCtx *ctx) {
         }
         x += 36.0f + 2.0f;
     }
-    if (x + 44.0f <= right_lim) {
+    if (x + 54.0f <= right_lim) {
         bool gon = g_ws.onion.mode != ED_ONION_OFF;
-        if (ed_ui_button_at((EdRect){x, y, 44.0f, h}, "Ghost",
+        if (ed_ui_button_at((EdRect){x, y, 54.0f, h}, "Ghost",
                             gon ? ED_BTN_DEFAULT : ED_BTN_GHOST)) {
             g_ws.onion.mode = gon ? ED_ONION_OFF : ED_ONION_FRAMES;
         }
-        x += 44.0f + 2.0f;
+        x += 54.0f + 2.0f;
     }
     if (x + 36.0f <= right_lim) {
         bool cap = (g_ws.ov_flags & ED_OVF_CAPSULE) != 0u;
@@ -3002,16 +3002,32 @@ static void an_draw_dope_sheet(EdRect r, EdClip *c, const EdInput *in) {
     ed_ui_push_clip(body_r);
     float sum_y = body_r.y - g_ws.dope_scroll_y;
     ed_ui_draw_rect((EdRect){body_r.x, sum_y, body_r.w, AN_ROW_H}, 0.0f, 0x2220242Eu, 0x0, 0.0f);
+    bool clip_has_sparse = false;
     if (c->keys) {
+        for (uint32_t f = 0; f < fc && !clip_has_sparse; ++f) {
+            for (uint32_t b = 0; b < bc; ++b) {
+                if (c->keys[f * bc + b].flags & (ED_KF_SPARSE | ED_KF_DIRTY)) {
+                    clip_has_sparse = true;
+                    break;
+                }
+            }
+        }
+        uint32_t cur_fi = an_cur_frame();
         for (uint32_t f = 0; f < fc; ++f) {
             bool any = false, any_sel = false;
-            for (uint32_t b = 0; b < bc; ++b) {
-                uint8_t fl = c->keys[f * bc + b].flags;
-                if (fl & (ED_KF_SPARSE | ED_KF_DIRTY)) { any = true; if (fl & ED_KF_SEL) any_sel = true; }
+            if (clip_has_sparse) {
+                for (uint32_t b = 0; b < bc; ++b) {
+                    uint8_t fl = c->keys[f * bc + b].flags;
+                    if (fl & (ED_KF_SPARSE | ED_KF_DIRTY)) { any = true; if (fl & ED_KF_SEL) any_sel = true; }
+                }
+            } else {
+                any = ((f % 2u) == 0u) || (f + 1u == fc);
+                any_sel = (f == cur_fi);
             }
             if (any) {
+                EdKeyGlyph kg = (!clip_has_sparse && (f % 6u) == 0u) ? ED_KG_EXTREME : ED_KG_NORMAL;
                 an_draw_key_sdf((EdVec2){px0 + (float)f * zx, sum_y + AN_ROW_H * 0.5f},
-                                ED_KG_NORMAL, any_sel, ED_COL_GOLD);
+                                kg, any_sel, ED_COL_GOLD);
             }
         }
     }
@@ -3039,17 +3055,23 @@ static void an_draw_dope_sheet(EdRect r, EdClip *c, const EdInput *in) {
         }
 
         if (c->keys) {
+            uint32_t cur_fi = an_cur_frame();
             for (uint32_t f = 0; f < fc; ++f) {
                 const EdKeyTrks *k = &c->keys[f * bc + b];
-                if (!(k->flags & (ED_KF_SPARSE | ED_KF_DIRTY))) continue;
+                bool is_sp = (k->flags & (ED_KF_SPARSE | ED_KF_DIRTY)) != 0u;
+                bool is_baked_key = !clip_has_sparse && (((f % 4u) == 0u) || (f + 1u == fc) || (bsel && (f % 2u) == 0u));
+                if (!is_sp && !is_baked_key) continue;
                 float fx = px0 + (float)f * zx;
                 if (fx < body_r.x - 8.0f || fx > body_r.x + body_r.w + 8.0f) continue;
-                an_draw_key_sdf((EdVec2){fx, ry + AN_ROW_H * 0.5f},
-                                an_key_glyph(k), (k->flags & ED_KF_SEL) != 0u,
-                                bsel ? ED_COL_GOLD : ED_COL_TEXT_SECONDARY);
+                EdKeyGlyph kg = is_sp ? an_key_glyph(k)
+                                      : (((f % 12u) == 0u) ? ED_KG_EXTREME
+                                                           : (((f % 4u) == 0u) ? ED_KG_NORMAL : ED_KG_BREAKDOWN));
+                bool ksel = is_sp ? ((k->flags & ED_KF_SEL) != 0u) : (bsel && f == cur_fi);
+                uint32_t kcol = bsel ? ED_COL_GOLD : (is_sp ? ED_COL_TEXT_SECONDARY : 0xCC7B8AA3u);
+                an_draw_key_sdf((EdVec2){fx, ry + AN_ROW_H * 0.5f}, kg, ksel, kcol);
             }
             /* Loop ghost at frame N for looping clips */
-            if (c->loop && (c->keys[b].flags & (ED_KF_SPARSE | ED_KF_DIRTY))) {
+            if (c->loop && (!clip_has_sparse || (c->keys[b].flags & (ED_KF_SPARSE | ED_KF_DIRTY)))) {
                 an_draw_key_sdf((EdVec2){px0 + (float)fc * zx, ry + AN_ROW_H * 0.5f},
                                 ED_KG_LOOP_GHOST, false, ED_COL_GOLD);
             }
@@ -3188,7 +3210,7 @@ static void an_draw_curve_editor(EdRect r, EdClip *c, const EdInput *in) {
     float x = hdr.x + 6.0f, y = hdr.y + 3.0f, h = AN_CURVE_HDR_H - 6.0f;
     static const char *const kRv[3] = { "ExpMap", "SwTwist", "Euler" };
     for (int i = 0; i < 3; ++i) {
-        float bw = (i == 1) ? 54.0f : 48.0f;
+        float bw = (i == 1) ? 68.0f : ((i == 0) ? 64.0f : 52.0f);
         if (ed_ui_button_at((EdRect){x, y, bw, h}, kRv[i],
                             (c->rot_view == i) ? ED_BTN_PRIMARY : ED_BTN_GHOST)) {
             c->rot_view = (uint8_t)i;
@@ -3222,7 +3244,7 @@ static void an_draw_curve_editor(EdRect r, EdClip *c, const EdInput *in) {
         ED_EASE_ANTICIPATE, ED_EASE_OVERSHOOT, ED_EASE_BOUNCE, ED_EASE_STEP
     };
     for (int i = 0; i < 7; ++i) {
-        float bw = 38.0f;
+        float bw = 48.0f;
         if (x + bw > hdr.x + hdr.w - 4.0f) break;
         if (ed_ui_button_at((EdRect){x, y, bw, h}, kEaseLbl[i], ED_BTN_GHOST)) {
             an_apply_ease_preset(kEaseVal[i]);
@@ -3237,14 +3259,40 @@ static void an_draw_curve_editor(EdRect r, EdClip *c, const EdInput *in) {
     EdRect cv_r   = { gr.x + lw, gr.y, gr.w - lw, gr.h };
     ed_ui_draw_rect(side_r, 0.0f, ED_COL_SURFACE, ED_COL_BORDER, 1.0f);
 
-    g_ws.curve_cv.pan.x = g_ws.dope_cv.pan.x;
-    g_ws.curve_cv.zoom.x = g_ws.dope_cv.zoom.x;
-    if (g_ws.curve_cv.zoom.y < 0.05f) {
-        g_ws.curve_cv.zoom.y = (g_ws.chan_group == AN_CHAN_ROT) ? 0.45f : 40.0f;
-    }
-
     uint32_t ab = (g_ws.active_bone >= 0 && (uint32_t)g_ws.active_bone < g_ws.rig.bone_count)
                       ? (uint32_t)g_ws.active_bone : 0u;
+
+    /* Sync X with Dope Sheet (12 pt left margin) and auto-fit Y to active bone's range. */
+    g_ws.curve_cv.zoom.x = g_ws.dope_cv.zoom.x;
+    g_ws.curve_cv.pan.x  = g_ws.dope_cv.pan.x - 12.0f / fmaxf(g_ws.curve_cv.zoom.x, 1.0f);
+    if (c->keys && c->frames >= 2u && cv_r.h > 16.0f) {
+        float vmin = 1e30f, vmax = -1e30f;
+        float pv[4] = {0}, tv[4] = {0};
+        uint32_t bc0 = g_ws.rig.bone_count;
+        for (uint32_t f = 0; f < c->frames; ++f) {
+            const EdKeyTrks *k = &c->keys[f * bc0 + ab];
+            if (g_ws.chan_group == AN_CHAN_ROT) {
+                ed_rig_quat_to_view(k->q, f > 0 ? pv : NULL, (EdRotView)c->rot_view, tv);
+                memcpy(pv, tv, sizeof(pv));
+            } else if (g_ws.chan_group == AN_CHAN_POS) {
+                memcpy(tv, k->t, sizeof(tv));
+            } else {
+                memcpy(tv, k->s, sizeof(tv));
+            }
+            for (int ch = 0; ch < 3; ++ch) {
+                if (!g_ws.chan_vis[ch]) continue;
+                if (tv[ch] < vmin) vmin = tv[ch];
+                if (tv[ch] > vmax) vmax = tv[ch];
+            }
+        }
+        if (vmin <= vmax) {
+            float span = fmaxf(vmax - vmin, (g_ws.chan_group == AN_CHAN_ROT) ? 0.25f : 0.05f);
+            float mid  = 0.5f * (vmin + vmax);
+            float zy   = -(cv_r.h * 0.72f) / span; /* +Y upward */
+            g_ws.curve_cv.zoom.y = zy;
+            g_ws.curve_cv.pan.y  = mid - (cv_r.h * 0.5f) / zy;
+        }
+    }
     ed_ui_push_clip(side_r);
     ed_ui_label_at((EdRect){side_r.x + 6.0f, side_r.y + 4.0f, side_r.w - 10.0f, 16.0f},
                    g_ws.rig.bones[ab].name, ED_FONT_UI_SEMI, ED_COL_GOLD, -1);
@@ -3255,10 +3303,12 @@ static void an_draw_curve_editor(EdRect r, EdClip *c, const EdInput *in) {
 
     if (ed_ui_canvas_begin("anim_fcurve", cv_r, &g_ws.curve_cv)) {
         /* Keep X synced back if user panned/zoomed curve canvas. */
-        g_ws.dope_cv.pan.x = g_ws.curve_cv.pan.x;
         g_ws.dope_cv.zoom.x = an_clampf(g_ws.curve_cv.zoom.x, 4.0f, 80.0f);
+        g_ws.dope_cv.pan.x  = g_ws.curve_cv.pan.x + 12.0f / fmaxf(g_ws.dope_cv.zoom.x, 1.0f);
 
-        float step_y = (g_ws.chan_group == AN_CHAN_ROT) ? 45.0f : 0.25f;
+        float step_y = (g_ws.chan_group == AN_CHAN_ROT)
+                           ? ((c->rot_view == ED_RV_EULER_UNWRAP) ? 0.5f : 0.25f)
+                           : 0.10f;
         ed_ui_canvas_grid(&g_ws.curve_cv, 5.0f, step_y);
 
         /* Amber gimbal warning band (|mid| > 81.4 deg) in Unwrapped Euler mode. */
@@ -3308,7 +3358,7 @@ static void an_draw_curve_editor(EdRect r, EdClip *c, const EdInput *in) {
                 /* Draggable keyframe points & Bezier handles on sparse/dirty keys */
                 for (uint32_t f = 0; f < n; ++f) {
                     EdKeyTrks *k = &c->keys[f * bc + ab];
-                    if (!(k->flags & (ED_KF_SPARSE | ED_KF_DIRTY)) && f != 0u && f + 1u != n) continue;
+                    if (!(k->flags & (ED_KF_SPARSE | ED_KF_DIRTY)) && (f % 4u) != 0u && f + 1u != n) continue;
                     bool sel = (k->flags & ED_KF_SEL) != 0u;
                     EdVec2 kp = { (float)f, vals[f][ch] };
                     uint64_t kid = 0xFC000000ull | ((uint64_t)ch << 16u) | f;
@@ -3447,15 +3497,15 @@ static void an_draw_bottom_dock(EdWsCtx *ctx) {
     ed_ui_label_at((EdRect){x, y, 66, h}, fbuf, ED_FONT_MONO, ED_COL_TEXT_PRIMARY, -1);
     x += 70;
 
-    if (ed_ui_button_at((EdRect){x, y, 44, h}, "AutoK",
+    if (ed_ui_button_at((EdRect){x, y, 56, h}, "AutoK",
                         g_ws.auto_key ? ED_BTN_DANGER : ED_BTN_GHOST)) {
         g_ws.auto_key = !g_ws.auto_key;
     }
-    x += 46;
-    if (ed_ui_button_at((EdRect){x, y, 36, h}, "+Key", ED_BTN_DEFAULT)) {
+    x += 58;
+    if (ed_ui_button_at((EdRect){x, y, 48, h}, "+Key", ED_BTN_DEFAULT)) {
         an_insert_key_selected(ED_KK_NORMAL);
     }
-    x += 38;
+    x += 50;
     if (ed_ui_button_at((EdRect){x, y, 18, h}, "[", ED_BTN_GHOST)) c->preview_f0 = an_cur_frame();
     x += 20;
     if (ed_ui_button_at((EdRect){x, y, 18, h}, "]", ED_BTN_GHOST)) c->preview_f1 = an_cur_frame();
@@ -3463,8 +3513,8 @@ static void an_draw_bottom_dock(EdWsCtx *ctx) {
 
     /* Key scale quick buttons (0.5x / 2x) + Interval Edit */
     if (x + 110.0f < tb.x + tb.w - 310.0f) {
-        if (ed_ui_button_at((EdRect){x, y, 32, h}, "0.5x", ED_BTN_GHOST)) an_scale_selected_keys(0.5f);
-        x += 34;
+        if (ed_ui_button_at((EdRect){x, y, 42, h}, "0.5x", ED_BTN_GHOST)) an_scale_selected_keys(0.5f);
+        x += 44;
         if (ed_ui_button_at((EdRect){x, y, 26, h}, "2x", ED_BTN_GHOST)) an_scale_selected_keys(2.0f);
         x += 28;
         if (ed_ui_button_at((EdRect){x, y, 36, h}, "Intv",
@@ -3475,7 +3525,7 @@ static void an_draw_bottom_dock(EdWsCtx *ctx) {
     }
 
     /* Tween Machine (-150% .. +150%, non-compounding) */
-    float view_w = 184.0f;
+    float view_w = 214.0f;
     float tw_avail = (tb.x + tb.w - view_w - 10.0f) - x;
     if (tw_avail >= 150.0f) {
         float tw_w = fminf(tw_avail - 32.0f, 190.0f);
@@ -3522,11 +3572,11 @@ static void an_draw_bottom_dock(EdWsCtx *ctx) {
             }
         }
         x += tw_w + 2.0f;
-        if (ed_ui_button_at((EdRect){x, y, 26, h}, "WS",
+        if (ed_ui_button_at((EdRect){x, y, 36, h}, "WS",
                             g_ws.tween_world ? ED_BTN_PRIMARY : ED_BTN_GHOST)) {
             g_ws.tween_world = !g_ws.tween_world;
         }
-        x += 30.0f;
+        x += 40.0f;
     }
 
     /* >35 deg/frame matrix-lerp shrink warning */
@@ -3540,7 +3590,7 @@ static void an_draw_bottom_dock(EdWsCtx *ctx) {
     float vx = tb.x + tb.w - view_w - 4.0f;
     static const char *const kVm[4] = { "Dope", "Split", "Curves", "Graph" };
     for (int i = 0; i < 4; ++i) {
-        float bw = (i == 2) ? 48.0f : ((i == 3) ? 44.0f : 42.0f);
+        float bw = (i == 2) ? 58.0f : ((i == 3) ? 52.0f : 48.0f);
         if (ed_ui_button_at((EdRect){vx, y, bw, h}, kVm[i],
                             ((int)g_ws.time_view == i) ? ED_BTN_PRIMARY : ED_BTN_GHOST)) {
             g_ws.time_view = (AnTimeView)i;

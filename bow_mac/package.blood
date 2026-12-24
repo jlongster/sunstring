@@ -4,7 +4,7 @@ Package {
     entry: "bow_mac.main"
     deps: [Dep { name: "bow_core", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["bow_*", "vfx_*", "horde_*", "audio_*"]
+        symbols: ["bow_*", "vfx_*", "horde_*", "audio_*", "ed_*"]
         macos: Link {
             c_sources: [
                 "mac/host_mac.m",
@@ -21,7 +21,34 @@ Package {
                 "mac/audio_mac.m",
                 "mac/hud_atlas.m",
                 "mac/game_data.m",
-                "mac/prop_loader.m"
+                "mac/prop_loader.m",
+                "mac/ed_anim_overlay.m",
+                "mac/ed_anim_tools.m",
+                "mac/ed_assets.m",
+                "mac/ed_bcr_pack.c",
+                "mac/ed_camseq.m",
+                "mac/ed_console.m",
+                "mac/ed_core.m",
+                "mac/ed_gizmo.m",
+                "mac/ed_graph.m",
+                "mac/ed_mat_studio.m",
+                "mac/ed_persist.m",
+                "mac/ed_prefabs.m",
+                "mac/ed_profiler.m",
+                "mac/ed_replay.m",
+                "mac/ed_rig_ik.c",
+                "mac/ed_rig_io.m",
+                "mac/ed_rig_proc.c",
+                "mac/ed_skin.c",
+                "mac/ed_terrain.m",
+                "mac/ed_ui.m",
+                "mac/ed_undo.c",
+                "mac/ed_ws_anim.m",
+                "mac/ed_ws_ecs.m",
+                "mac/ed_ws_lab.m",
+                "mac/ed_ws_story.m",
+                "mac/ed_ws_vfx.m",
+                "mac/ed_ws_world.m"
             ]
             include_dirs: ["mac"]
             c_flags: ["-std=c23", "-fobjc-arc", "-O3", "-Wall", "-Wextra", "-Werror"]
@@ -36,7 +63,8 @@ Package {
                 "AVFAudio",
                 "CoreText",
                 "ImageIO",
-                "CoreMedia"
+                "CoreMedia",
+                "UniformTypeIdentifiers"
             ]
         }
     }

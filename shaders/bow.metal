@@ -195,6 +195,26 @@ static_assert(__builtin_offsetof(WorldVertV5, uv_scale)     == 44, "WorldVertV5.
 static_assert(sizeof(GrassInst) == 32, "GrassInst must be 32 bytes");
 static_assert(sizeof(WaterVert) == 16, "WaterVert must be 16 bytes");
 
+// Mirrors EdMatOverride in bow_mac/mac/ed_mat_studio.h (14 x 32 B = 448 B at [[buffer(13)]]).
+struct alignas(16) BowMatOv {
+    float tint_r;
+    float tint_g;
+    float tint_b;
+    float uv_scale;
+    float normal_str;
+    float rough_bias;
+    float ao_str;
+    float parallax_str;
+};
+static_assert(sizeof(BowMatOv) == 32, "BowMatOv must be 32 bytes");
+static_assert(alignof(BowMatOv) == 16, "BowMatOv must be 16-byte aligned");
+static_assert(__builtin_offsetof(BowMatOv, tint_r)       == 0,  "BowMatOv.tint_r");
+static_assert(__builtin_offsetof(BowMatOv, uv_scale)     == 12, "BowMatOv.uv_scale");
+static_assert(__builtin_offsetof(BowMatOv, normal_str)   == 16, "BowMatOv.normal_str");
+static_assert(__builtin_offsetof(BowMatOv, rough_bias)   == 20, "BowMatOv.rough_bias");
+static_assert(__builtin_offsetof(BowMatOv, ao_str)       == 24, "BowMatOv.ao_str");
+static_assert(__builtin_offsetof(BowMatOv, parallax_str) == 28, "BowMatOv.parallax_str");
+
 // ---- Noise & Hash Helpers ----
 
 inline uint pcg_hash(uint v) {
@@ -553,6 +573,52 @@ inline PbrSample bow_terrain_sample_layer(
     }
     PbrSample s_hex = pbr_sample_hex_grad(albedo_ao, nrm_rh, samp, uv, dx, dy, layer, rot_strength, 0.65f, 1.0f);
     return pbr_mix_sample(s_far, s_hex, hex_w);
+}
+
+// Live editor PBR material override helpers (exact no-op when uv_scale <= 0 or identity).
+inline float bow_mat_ov_uv_scale(BowMatOv ov) {
+    return (ov.uv_scale > 0.0f) ? ov.uv_scale : 1.0f;
+}
+
+inline float bow_mat_ov_nrm(BowMatOv ov) {
+    return (ov.uv_scale > 0.0f) ? ov.normal_str : 1.0f;
+}
+
+inline float bow_mat_ov_parallax(BowMatOv ov) {
+    return (ov.uv_scale > 0.0f) ? max(ov.parallax_str, 0.0f) : 1.0f;
+}
+
+inline PbrSample bow_apply_mat_ov(PbrSample s, BowMatOv ov) {
+    if (ov.uv_scale > 0.0f) {
+        if (ov.tint_r != 1.0f || ov.tint_g != 1.0f || ov.tint_b != 1.0f) {
+            s.albedo = saturate(s.albedo * max(float3(ov.tint_r, ov.tint_g, ov.tint_b), float3(0.0f)));
+        }
+        if (ov.normal_str != 1.0f) {
+            s.normal_ts = pbr_scale_normal_ts(s.normal_ts, ov.normal_str);
+        }
+        if (ov.rough_bias != 0.0f) {
+            s.roughness = clamp(s.roughness + ov.rough_bias, kPbrMinRoughness, kPbrMaxRoughness);
+        }
+        if (ov.ao_str != 1.0f) {
+            s.ao = saturate(mix(1.0f, s.ao, ov.ao_str));
+        }
+    }
+    return s;
+}
+
+inline PbrTriplanarSample bow_apply_mat_ov_tri(PbrTriplanarSample s, BowMatOv ov) {
+    if (ov.uv_scale > 0.0f) {
+        if (ov.tint_r != 1.0f || ov.tint_g != 1.0f || ov.tint_b != 1.0f) {
+            s.albedo = saturate(s.albedo * max(float3(ov.tint_r, ov.tint_g, ov.tint_b), float3(0.0f)));
+        }
+        if (ov.rough_bias != 0.0f) {
+            s.roughness = clamp(s.roughness + ov.rough_bias, kPbrMinRoughness, kPbrMaxRoughness);
+        }
+        if (ov.ao_str != 1.0f) {
+            s.ao = saturate(mix(1.0f, s.ao, ov.ao_str));
+        }
+    }
+    return s;
 }
 
 // Zero-cost debug view bridge (caller gates on kBowDebugViewMode != BOW_DBG_OFF).
@@ -991,6 +1057,7 @@ fragment float4 terrain_fs(
     const device uint2 *clusters [[buffer(10)]],
     constant VfxOrreryState &orrery [[buffer(11)]],
     constant BowMood &mood [[buffer(12)]],
+    const device BowMatOv *mat_ov [[buffer(13)]],
     depth2d<float> shadow_tex [[texture(0)]],
     texture2d<float> contact_ao_tex [[texture(4)]],
     texture2d_array<float> pbr_albedo_ao [[texture(6)]],
@@ -998,6 +1065,8 @@ fragment float4 terrain_fs(
     texture2d<float> detail_nrm [[texture(10)]],
     texture2d<float> brdf_lut [[texture(11)]],
     texturecube<float> sky_ibl [[texture(12)]],
+    texture2d<float> splatOv0 [[texture(13)]],
+    texture2d<float> splatOv1 [[texture(14)]],
     sampler shadow_samp [[sampler(0)]],
     sampler aniso_samp [[sampler(2)]],
     sampler clamp_samp [[sampler(3)]]
@@ -1042,6 +1111,31 @@ fragment float4 terrain_fs(
     float w_moss = saturate((hollow_moss + collar_moss) * (1.0f - w_path * 0.92f) * (1.0f - w_sand * 0.85f));
 
     float w_grass = max(1.0f - max(w_path, w_sand), 0.0f) * (1.0f - w_moss * 0.45f);
+
+    // Optional editor-painted PBR splat override over [-220, +220] m (dummy 1x1 when unpainted).
+    float sp_snow_w = 0.0f;
+    float sp_snow_a = 0.0f;
+    if (splatOv0.get_width() > 1u) {
+        constexpr sampler kSplatSamp(coord::normalized, address::clamp_to_edge, filter::linear);
+        float2 sp_uv = (xz + 220.0f) * (1.0f / 440.0f);
+        float4 sp0 = splatOv0.sample(kSplatSamp, sp_uv); // R=grass, G=dirt, B=rock, A=moss
+        float4 sp1 = splatOv1.sample(kSplatSamp, sp_uv); // R=sand,  G=snow, B=override_alpha, A=grass_kill/mask
+        float sp_sum = sp0.r + sp0.g + sp0.b + sp0.a + sp1.r + sp1.g;
+        if (sp_sum > 0.005f) {
+            float sp_alpha = saturate((sp1.b > 0.0f) ? sp1.b : sp1.a);
+            if (sp_alpha > 0.005f) {
+                float inv_sum = 1.0f / sp_sum;
+                w_grass   = mix(w_grass, sp0.r * inv_sum, sp_alpha);
+                w_path    = mix(w_path,  sp0.g * inv_sum, sp_alpha);
+                w_rock    = mix(w_rock,  sp0.b * inv_sum, sp_alpha);
+                w_moss    = mix(w_moss,  sp0.a * inv_sum, sp_alpha);
+                w_sand    = mix(w_sand,  sp1.r * inv_sum, sp_alpha);
+                sp_snow_w = sp1.g * inv_sum;
+                sp_snow_a = sp_alpha;
+            }
+        }
+    }
+
     float4 splat4 = float4(w_grass, w_path, w_moss, w_sand);
 
     // Default neutral sample for skipped zero-weight layers.
@@ -1058,9 +1152,12 @@ fragment float4 terrain_fs(
 
     if (w_rock < 0.95f) {
         if (splat4.x > 0.045f) {
+            BowMatOv ov_g = mat_ov[PBR_MAT_MEADOW_GRASS];
             float g_hex = (splat4.x > 0.30f) ? (1.0f - smoothstep(9.0f, 15.0f, cam_dist)) : 0.0f;
             s_grass = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, kPbrAniso2,
-                                               xz, ddx_xz, ddy_xz, 0.34f, PBR_MAT_MEADOW_GRASS, g_hex, 1.0f);
+                                               xz, ddx_xz, ddy_xz, 0.34f * bow_mat_ov_uv_scale(ov_g),
+                                               PBR_MAT_MEADOW_GRASS, g_hex, 1.0f);
+            s_grass = bow_apply_mat_ov(s_grass, ov_g);
             // Ghost-of-Tsushima macro meadow variation: deep emerald hollows vs warm sunlit golden-sage.
             float3 emerald_tint = float3(0.74f, 0.98f, 0.82f);
             float3 sage_tint    = float3(1.16f, 1.06f, 0.78f);
@@ -1070,9 +1167,12 @@ fragment float4 terrain_fs(
             s_grass.albedo = saturate(s_grass.albedo * m_tint * far_var * fol_tint);
         }
         if (splat4.y > 0.045f) {
+            BowMatOv ov_d = mat_ov[PBR_MAT_DIRT_PATH];
             float d_hex = (splat4.y > 0.25f) ? hex_w : 0.0f;
             s_dirt = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-                                              xz, ddx_xz, ddy_xz, 0.38f, PBR_MAT_DIRT_PATH, d_hex, 1.0f);
+                                              xz, ddx_xz, ddy_xz, 0.38f * bow_mat_ov_uv_scale(ov_d),
+                                              PBR_MAT_DIRT_PATH, d_hex, 1.0f);
+            s_dirt = bow_apply_mat_ov(s_dirt, ov_d);
             float3 dirt_tint = mix(float3(0.88f, 0.82f, 0.76f), float3(1.14f, 1.04f, 0.90f), n_med);
             s_dirt.albedo = saturate(s_dirt.albedo * dirt_tint * mix(1.0f, far_var, 0.6f));
             // Slightly smoother packed center of the trail.
@@ -1080,14 +1180,20 @@ fragment float4 terrain_fs(
                                      kPbrMinRoughness, kPbrMaxRoughness);
         }
         if (splat4.z > 0.045f) {
+            BowMatOv ov_m = mat_ov[PBR_MAT_MOSS];
+            float m_sc = 0.185f * bow_mat_ov_uv_scale(ov_m);
             s_moss = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, kPbrLinSamp,
-                                        xz * 0.185f, ddx_xz * 0.185f, ddy_xz * 0.185f, PBR_MAT_MOSS);
+                                        xz * m_sc, ddx_xz * m_sc, ddy_xz * m_sc, PBR_MAT_MOSS);
+            s_moss = bow_apply_mat_ov(s_moss, ov_m);
             s_moss.albedo = saturate(s_moss.albedo * mix(float3(0.86f, 0.96f, 0.82f), float3(1.10f, 1.06f, 0.84f), n_macro) * fol_tint);
         }
         if (splat4.w > 0.045f) {
+            BowMatOv ov_s = mat_ov[PBR_MAT_POND_SAND];
             float sn_hex = (splat4.w > 0.30f) ? hex_w : 0.0f;
             s_sand = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-                                              xz, ddx_xz, ddy_xz, 0.42f, PBR_MAT_POND_SAND, sn_hex, 1.0f);
+                                              xz, ddx_xz, ddy_xz, 0.42f * bow_mat_ov_uv_scale(ov_s),
+                                              PBR_MAT_POND_SAND, sn_hex, 1.0f);
+            s_sand = bow_apply_mat_ov(s_sand, ov_s);
             s_sand.albedo = saturate(s_sand.albedo * mix(1.0f, far_var, 0.45f));
         }
     }
@@ -1114,12 +1220,14 @@ fragment float4 terrain_fs(
     // PBR_MAT_CLIFF_ROCK: 3-axis triplanar only when w_rock > 0.04 && N.y < 0.85, else fast 1-tap.
     float rock_t = 0.0f;
     if (w_rock > 0.025f) {
-        const float rock_scale = 0.22f;
+        BowMatOv ov_r = mat_ov[PBR_MAT_CLIFF_ROCK];
+        const float rock_scale = 0.22f * bow_mat_ov_uv_scale(ov_r);
+        const float rock_nrm   = 1.12f * bow_mat_ov_nrm(ov_r);
         PbrTriplanarSample sr;
         if (w_rock > 0.06f && geom_n.y < 0.82f && cam_dist < 50.0f) {
             sr = bow_sample_triplanar_grad(
                 pbr_albedo_ao, pbr_nrm_rh, kPbrAniso2,
-                in.wp, ddx_wp, ddy_wp, geom_n, rock_scale, PBR_MAT_CLIFF_ROCK, 4.5f, 1.12f);
+                in.wp, ddx_wp, ddy_wp, geom_n, rock_scale, PBR_MAT_CLIFF_ROCK, 4.5f, rock_nrm);
         } else {
             PbrSample s1 = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, kPbrLinSamp,
                                               xz * rock_scale, ddx_xz * rock_scale, ddy_xz * rock_scale,
@@ -1128,8 +1236,9 @@ fragment float4 terrain_fs(
             sr.ao        = s1.ao;
             sr.roughness = s1.roughness;
             sr.height    = s1.height;
-            sr.normal_ws = pbr_apply_tbn(pbr_scale_normal_ts(s1.normal_ts, 1.12f), tbn);
+            sr.normal_ws = pbr_apply_tbn(pbr_scale_normal_ts(s1.normal_ts, rock_nrm), tbn);
         }
+        sr = bow_apply_mat_ov_tri(sr, ov_r);
         // Subtle geological strata & cool-slate/warm-limestone macro variation.
         float strata = 0.5f + 0.5f * sin(in.wp.y * 0.52f + n_macro * 4.2f);
         float3 r_tint = mix(float3(0.80f, 0.84f, 0.94f), float3(1.14f, 1.07f, 0.98f),
@@ -1153,13 +1262,22 @@ fragment float4 terrain_fs(
     // High alpine ridge snow (PBR_MAT_SNOW), height-blended onto exposed upward-facing peaks.
     float snow_t = 0.0f;
     float w_snow = pbr_ridge_snow_weight(surf_h, geom_n.y, in.wp.y + (n_macro - 0.5f) * 7.5f, 42.0f, 12.0f);
+    if (sp_snow_a > 0.0f) {
+        w_snow = mix(w_snow, sp_snow_w, sp_snow_a);
+    }
     if (w_snow > 0.025f) {
-        const float sn_scale = 0.26f;
+        BowMatOv ov_sn = mat_ov[PBR_MAT_SNOW];
+        const float sn_scale = 0.26f * bow_mat_ov_uv_scale(ov_sn);
         PbrSample s_snow = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, kPbrLinSamp,
                                               xz * sn_scale, ddx_xz * sn_scale, ddy_xz * sn_scale, PBR_MAT_SNOW);
-        float4 sw = pbr_height_weights4(float4(1.0f - w_snow, w_snow, 0.0f, 0.0f),
-                                        float4(surf_h, s_snow.height, 0.0f, 0.0f), 0.20f);
-        snow_t = sw.y;
+        s_snow = bow_apply_mat_ov(s_snow, ov_sn);
+        if (sp_snow_a > 0.0f && w_snow >= 0.975f) {
+            snow_t = 1.0f;
+        } else {
+            float4 sw = pbr_height_weights4(float4(1.0f - w_snow, w_snow, 0.0f, 0.0f),
+                                            float4(surf_h, s_snow.height, 0.0f, 0.0f), 0.20f);
+            snow_t = sw.y;
+        }
         float3 sn_n = pbr_apply_tbn(s_snow.normal_ts, tbn);
         albedo    = mix(albedo, s_snow.albedo, snow_t);
         ao        = mix(ao, s_snow.ao, snow_t);
@@ -1531,6 +1649,7 @@ fragment float4 prop_v5_fs(
     const device VfxProxyLight *lights [[buffer(9)]],
     const device uint2 *clusters [[buffer(10)]],
     constant BowMood &mood [[buffer(12)]],
+    const device BowMatOv *mat_ov [[buffer(13)]],
     depth2d<float> shadow_tex [[texture(0)]],
     texture2d_array<float> pbr_albedo_ao [[texture(6)]],
     texture2d_array<float> pbr_nrm_rh [[texture(7)]],
@@ -1564,13 +1683,15 @@ fragment float4 prop_v5_fs(
     float  surf_h    = 0.5f;
     float3 n_ws      = geom_n;
 
+    BowMatOv ov = mat_ov[mat_id];
     bool use_tri = (prop_kind == PROP_BOULDER || prop_kind == PROP_STONE) && (sub_kind != WV5_SUB_RUNE_TRIM);
     if (use_tri) {
         // meta_kind is [[flat]], so this branch is uniform across each triangle quad.
-        float tri_scale = (prop_kind == PROP_BOULDER) ? 0.42f : 0.48f;
+        float tri_scale = ((prop_kind == PROP_BOULDER) ? 0.42f : 0.48f) * bow_mat_ov_uv_scale(ov);
         PbrTriplanarSample ts = pbr_sample_triplanar(
             pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-            in.wp, geom_n, tri_scale, mat_id, 4.5f, 1.08f, false);
+            in.wp, geom_n, tri_scale, mat_id, 4.5f, 1.08f * bow_mat_ov_nrm(ov), false);
+        ts = bow_apply_mat_ov_tri(ts, ov);
         float3 inst_var = (prop_kind == PROP_BOULDER)
             ? mix(float3(0.82f, 0.85f, 0.92f), float3(1.14f, 1.10f, 1.04f), saturate(in.inst_tint))
             : mix(float3(0.90f, 0.88f, 0.84f), float3(1.10f, 1.07f, 1.02f), saturate(in.inst_tint));
@@ -1593,23 +1714,28 @@ fragment float4 prop_v5_fs(
         }
     } else {
         float3x3 tbn = pbr_build_tbn(geom_n, in.wt_sign.xyz, in.wt_sign.w);
-        float2 uv = in.uv;
+        float ov_uv = bow_mat_ov_uv_scale(ov);
+        float2 uv = in.uv * ov_uv;
+        float2 uv_dx = ddx_uv * ov_uv;
+        float2 uv_dy = ddy_uv * ov_uv;
 
         // 1-step parallax bump offset on close ashlar stone (skipped beyond 14 m).
-        if (mat_id == PBR_MAT_ASHLAR_STONE && cam_dist < 14.0f) {
+        float p_str = bow_mat_ov_parallax(ov);
+        if (mat_id == PBR_MAT_ASHLAR_STONE && cam_dist < 14.0f && p_str > 0.0f) {
             float p_fade = 1.0f - smoothstep(7.0f, 14.0f, cam_dist);
             float3 v_ts = pbr_world_to_tangent(V, tbn);
-            float h0 = pbr_nrm_rh.sample(aniso_samp, uv, mat_id, gradient2d(ddx_uv, ddy_uv)).a;
-            uv = pbr_parallax_uv(uv, v_ts, h0, 0.026f * p_fade, 0.5f);
+            float h0 = pbr_nrm_rh.sample(aniso_samp, uv, mat_id, gradient2d(uv_dx, uv_dy)).a;
+            uv = pbr_parallax_uv(uv, v_ts, h0, 0.026f * p_fade * p_str, 0.5f);
         }
 
-        PbrSample s = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp, uv, ddx_uv, ddy_uv, mat_id);
+        PbrSample s = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp, uv, uv_dx, uv_dy, mat_id);
+        s = bow_apply_mat_ov(s, ov);
 
         if (cam_dist < 16.0f) {
             float detail_w = 1.0f - smoothstep(6.0f, 16.0f, cam_dist);
             float d_str = (sub_kind == WV5_SUB_TARGET_FACE) ? 0.22f : 0.45f;
             const float ds = 4.2f;
-            float4 det = detail_nrm.sample(aniso_samp, uv * ds, gradient2d(ddx_uv * ds, ddy_uv * ds));
+            float4 det = detail_nrm.sample(aniso_samp, uv * ds, gradient2d(uv_dx * ds, uv_dy * ds));
             s = pbr_apply_detail_sample(s, det, d_str * detail_w, 0.16f * detail_w, 0.24f * detail_w);
         }
 
@@ -1676,9 +1802,11 @@ fragment float4 prop_v5_fs(
         float mw = pbr_crevice_moss_weight(surf_h, ao, n_up, moss_amt);
         mw = max(mw, smoothstep(0.62f, 0.88f, n_up) * moss_amt * 0.82f);
         if (mw > 0.025f) {
-            const float ms = 0.52f;
+            BowMatOv ov_m = mat_ov[PBR_MAT_MOSS];
+            const float ms = 0.52f * bow_mat_ov_uv_scale(ov_m);
             PbrSample sm = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, kPbrLinSamp,
                                               in.wp.xz * ms, ddx_xz * ms, ddy_xz * ms, PBR_MAT_MOSS);
+            sm = bow_apply_mat_ov(sm, ov_m);
             float4 mbw = pbr_height_weights4(float4(1.0f - mw, mw, 0.0f, 0.0f),
                                              float4(surf_h, sm.height, 0.0f, 0.0f), 0.20f);
             float mt = mbw.y;
@@ -2062,6 +2190,7 @@ fragment float4 platform_fs(
     const device VfxProxyLight *lights [[buffer(9)]],
     const device uint2 *clusters [[buffer(10)]],
     constant BowMood &mood [[buffer(12)]],
+    const device BowMatOv *mat_ov [[buffer(13)]],
     depth2d<float> shadow_tex [[texture(0)]],
     texture2d_array<float> pbr_albedo_ao [[texture(6)]],
     texture2d_array<float> pbr_nrm_rh [[texture(7)]],
@@ -2099,9 +2228,12 @@ fragment float4 platform_fs(
 
     if (in.mat == 0u) {
         // Weathered ancient limestone masonry (dominant-axis fast-path triplanar, ~15% softer normal).
+        BowMatOv ov_a = mat_ov[PBR_MAT_ASHLAR_STONE];
         PbrTriplanarSample ts = pbr_sample_triplanar(
             pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-            in.wp, geom_n, 0.38f, PBR_MAT_ASHLAR_STONE, 5.0f, 0.92f, false);
+            in.wp, geom_n, 0.38f * bow_mat_ov_uv_scale(ov_a), PBR_MAT_ASHLAR_STONE,
+            5.0f, 0.92f * bow_mat_ov_nrm(ov_a), false);
+        ts = bow_apply_mat_ov_tri(ts, ov_a);
         float3 tone = mix(float3(0.86f, 0.84f, 0.80f), float3(1.14f, 1.10f, 1.02f), n_macro);
         // Subtle warm-ivory/gold readability cue on jump-step cap edges (ao == 1.0).
         float step_rim = smoothstep(0.985f, 1.0f, in.ao);
@@ -2121,9 +2253,11 @@ fragment float4 platform_fs(
         float mw = pbr_crevice_moss_weight(surf_h, ts.ao, n_up, 0.44f);
         mw = max(mw, smoothstep(0.62f, 0.90f, n_up) * 0.50f) * (1.0f - step_rim * 0.75f);
         if (mw > 0.025f) {
-            const float ms = 0.50f;
+            BowMatOv ov_m = mat_ov[PBR_MAT_MOSS];
+            const float ms = 0.50f * bow_mat_ov_uv_scale(ov_m);
             PbrSample sm = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, kPbrLinSamp,
                                               in.wp.xz * ms, ddx_xz * ms, ddy_xz * ms, PBR_MAT_MOSS);
+            sm = bow_apply_mat_ov(sm, ov_m);
             float4 mbw = pbr_height_weights4(float4(1.0f - mw, mw, 0.0f, 0.0f),
                                              float4(surf_h, sm.height, 0.0f, 0.0f), 0.20f);
             float mt = mbw.y;
@@ -2137,12 +2271,18 @@ fragment float4 platform_fs(
         }
     } else if (in.mat == 1u) {
         // Darkened/chiseled ashlar trim & forged-iron brazier hardware.
+        BowMatOv ov_a  = mat_ov[PBR_MAT_ASHLAR_STONE];
+        BowMatOv ov_fm = mat_ov[PBR_MAT_FORGED_METAL];
         PbrTriplanarSample ts = pbr_sample_triplanar(
             pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-            in.wp, geom_n, 0.52f, PBR_MAT_ASHLAR_STONE, 5.0f, 0.85f, false);
+            in.wp, geom_n, 0.52f * bow_mat_ov_uv_scale(ov_a), PBR_MAT_ASHLAR_STONE,
+            5.0f, 0.85f * bow_mat_ov_nrm(ov_a), false);
+        ts = bow_apply_mat_ov_tri(ts, ov_a);
         PbrTriplanarSample tm = pbr_sample_triplanar(
             pbr_albedo_ao, pbr_nrm_rh, kPbrAniso2,
-            in.wp, geom_n, 0.65f, PBR_MAT_FORGED_METAL, 5.0f, 0.85f, false);
+            in.wp, geom_n, 0.65f * bow_mat_ov_uv_scale(ov_fm), PBR_MAT_FORGED_METAL,
+            5.0f, 0.85f * bow_mat_ov_nrm(ov_fm), false);
+        tm = bow_apply_mat_ov_tri(tm, ov_fm);
         float metal_w = mix(0.32f, 0.58f, smoothstep(0.45f, 0.82f, ts.height));
         float3 dark_stone = ts.albedo * float3(0.42f, 0.43f, 0.48f);
         albedo    = saturate(mix(dark_stone, tm.albedo * float3(0.76f, 0.74f, 0.72f), metal_w));
@@ -2153,19 +2293,22 @@ fragment float4 platform_fs(
         n_ws      = pbr_safe_normalize(mix(ts.normal_ws, tm.normal_ws, metal_w), geom_n);
     } else if (in.mat == 2u) {
         // Walkable deck flagstone: 1-step parallax bump + mossy joints + subtle foot-worn sheen.
+        BowMatOv ov_f = mat_ov[PBR_MAT_FLAGSTONE];
+        const float fs_scale = 0.44f * bow_mat_ov_uv_scale(ov_f);
         if (abs(geom_n.y) > 0.70f) {
-            const float fs_scale = 0.44f;
             float3x3 tbn = pbr_terrain_tbn(geom_n);
             float2 uv = in.wp.xz * fs_scale;
             float2 dx = ddx_xz * fs_scale;
             float2 dy = ddy_xz * fs_scale;
-            if (cam_dist < 14.0f) {
+            float p_str = bow_mat_ov_parallax(ov_f);
+            if (cam_dist < 14.0f && p_str > 0.0f) {
                 float p_fade = 1.0f - smoothstep(7.0f, 14.0f, cam_dist);
                 float3 v_ts = pbr_world_to_tangent(V, tbn);
                 float h0 = pbr_nrm_rh.sample(aniso_samp, uv, PBR_MAT_FLAGSTONE, gradient2d(dx, dy)).a;
-                uv = pbr_parallax_uv(uv, v_ts, h0, 0.028f * p_fade, 0.5f);
+                uv = pbr_parallax_uv(uv, v_ts, h0, 0.028f * p_fade * p_str, 0.5f);
             }
             PbrSample sf = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp, uv, dx, dy, PBR_MAT_FLAGSTONE);
+            sf = bow_apply_mat_ov(sf, ov_f);
             sf.normal_ts = pbr_scale_normal_ts(sf.normal_ts, 0.85f);
             // Subtle foot-worn polish on raised flagstone slab centers.
             float worn = smoothstep(0.52f, 0.84f, sf.height) * smoothstep(0.25f, 0.75f, n_macro);
@@ -2183,9 +2326,11 @@ fragment float4 platform_fs(
             float patch_moss = smoothstep(0.56f, 0.86f, n_macro) * (1.0f - smoothstep(0.35f, 0.72f, sf.height)) * 0.55f;
             float mw = saturate(max(joint_moss, patch_moss));
             if (mw > 0.025f) {
-                const float ms = 0.56f;
+                BowMatOv ov_m = mat_ov[PBR_MAT_MOSS];
+                const float ms = 0.56f * bow_mat_ov_uv_scale(ov_m);
                 PbrSample sm = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
                                                   in.wp.xz * ms, ddx_xz * ms, ddy_xz * ms, PBR_MAT_MOSS);
+                sm = bow_apply_mat_ov(sm, ov_m);
                 sf = pbr_mix_sample(sf, sm, mw * 0.78f);
             }
             albedo    = sf.albedo;
@@ -2196,7 +2341,9 @@ fragment float4 platform_fs(
         } else {
             PbrTriplanarSample ts = bow_sample_triplanar_grad(
                 pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-                in.wp, ddx_wp, ddy_wp, geom_n, 0.44f, PBR_MAT_FLAGSTONE, 5.0f, 0.89f);
+                in.wp, ddx_wp, ddy_wp, geom_n, fs_scale, PBR_MAT_FLAGSTONE,
+                5.0f, 0.89f * bow_mat_ov_nrm(ov_f));
+            ts = bow_apply_mat_ov_tri(ts, ov_f);
             albedo    = ts.albedo;
             roughness = ts.roughness;
             ao        = saturate(baked_ao * ts.ao);
@@ -2205,9 +2352,12 @@ fragment float4 platform_fs(
         }
     } else if (in.mat == 3u) {
         // Warm weathered cedar/oak timber planks & beams (PBR_MAT_TIMBER_WOOD).
+        BowMatOv ov_w = mat_ov[PBR_MAT_TIMBER_WOOD];
         PbrTriplanarSample tw = pbr_sample_triplanar(
             pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-            in.wp, geom_n, 0.52f, PBR_MAT_TIMBER_WOOD, 5.5f, 1.05f, false);
+            in.wp, geom_n, 0.52f * bow_mat_ov_uv_scale(ov_w), PBR_MAT_TIMBER_WOOD,
+            5.5f, 1.05f * bow_mat_ov_nrm(ov_w), false);
+        tw = bow_apply_mat_ov_tri(tw, ov_w);
         float3 w_tint = mix(float3(0.86f, 0.82f, 0.78f), float3(1.14f, 1.06f, 0.94f), n_macro);
         albedo    = saturate(tw.albedo * w_tint);
         roughness = tw.roughness;

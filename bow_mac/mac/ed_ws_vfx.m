@@ -92,7 +92,7 @@ static const char *const kRampNames[4] = {
     "Planck", "GoldEmber", "VioletCyan", "Crimson"
 };
 static const char *const kRightTabs[4] = {
-    "Effect", "Orrery/Mood", "ShaderForge", "Materials"
+    "Effect", "Mood", "Shaders", "Materials"
 };
 
 static const char *const kDbgShort[VFX_DBG_COUNT] = {
@@ -1479,7 +1479,8 @@ static void vx_draw_left_dock(EdWsCtx *ctx) {
     ed_ui_row_end();
 
     /* 1-click Spawn / Loop / Zoo / Save */
-    ed_ui_row_begin(4, NULL);
+    static const float kActW[4] = { 1.32f, 0.92f, 0.84f, 0.92f };
+    ed_ui_row_begin(4, kActW);
     if (ed_ui_button("Spawn", ED_BTN_PRIMARY)) {
         vx_spawn_selected(host, g_vfx.sel_fx, g_vfx.cursor_ws);
     }
@@ -2195,7 +2196,7 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
                  st.pso_count, g_vfx.total_air_hits,
                  g_vfx.total_air_hits + g_vfx.total_air_misses,
                  has_err ? "ERR" : "OK");
-        float pw = 148.0f;
+        float pw = 178.0f;
         if (x + pw <= xmax) {
             ed_ui_draw_rect((EdRect){ x, bar.y + 1.0f, pw, bar.h - 2.0f }, 4.0f,
                             has_err ? 0x38F87171u : 0x2834D399u, ED_COL_BORDER, 1.0f);
@@ -2205,7 +2206,7 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
         }
 
         /* kBowDebugView 0..10 quick buttons */
-        const float bw = 34.0f;
+        const float bw = 42.0f;
         for (uint32_t i = 0u; i < VFX_DBG_COUNT; ++i) {
             if (x + bw + 46.0f > xmax) break;
             bool act = (g_vfx.debug_view == i);

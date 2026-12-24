@@ -48,7 +48,7 @@ extern "C" {
 #define ED_UI_RIGHT_MIN_W       240.0f
 #define ED_UI_RIGHT_MAX_W       340.0f
 #define ED_UI_BOTTOM_MIN_H      160.0f
-#define ED_UI_BOTTOM_MAX_H      280.0f
+#define ED_UI_BOTTOM_MAX_H      400.0f
 #define ED_UI_MIN_VP_W          480.0f
 #define ED_UI_MIN_VP_H          260.0f
 #define ED_UI_PALETTE_W         520.0f

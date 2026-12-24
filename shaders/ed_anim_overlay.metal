@@ -264,9 +264,9 @@ inline float3 ed_vel_ramp_lin(float u) {
 
 struct EdGhostVOut {
     float4 pos [[position, invariant]];
-    float4 world_p;
-    float4 world_n;
-    float4 tint_a [[flat]];
+    float4 world_p; /* xyz = world pos, w = emissive (solid) or 1 */
+    float4 world_n; /* xyz = world nrm, w = >0.5 solid (1 + rough), 0 ghost */
+    float4 tint_a;  /* ghost: tint+alpha; solid: linear albedo + ao */
 };
 
 vertex EdGhostVOut ed_ov_ghost_vs(
@@ -292,9 +292,22 @@ vertex EdGhostVOut ed_ov_ghost_vs(
     float4x4 vp = ed_load_m4(frame.view_proj);
     EdGhostVOut o;
     o.pos = vp * float4(wp, 1.0f);
-    o.world_p = float4(wp, 1.0f);
-    o.world_n = float4(wn, 0.0f);
-    o.tint_a = float4(ghost.tint_a[0], ghost.tint_a[1], ghost.tint_a[2], ghost.tint_a[3]);
+    if ((ghost.flags & (1u << 7u)) != 0u) {
+        float3 alb = float3(
+            ed_srgb_ch_to_lin(float(v.color_rgba.r) * (1.0f / 255.0f)),
+            ed_srgb_ch_to_lin(float(v.color_rgba.g) * (1.0f / 255.0f)),
+            ed_srgb_ch_to_lin(float(v.color_rgba.b) * (1.0f / 255.0f)));
+        float rough = clamp(float(v.color_rgba.a) * (1.0f / 255.0f), 0.08f, 0.98f);
+        float ao    = clamp(float(v.pos_ao.w), 0.15f, 1.0f);
+        float emi   = float(v.meta.z) * (1.0f / 255.0f);
+        o.world_p = float4(wp, emi);
+        o.world_n = float4(wn, 1.0f + rough);
+        o.tint_a  = float4(alb, ao);
+    } else {
+        o.world_p = float4(wp, 1.0f);
+        o.world_n = float4(wn, 0.0f);
+        o.tint_a  = float4(ghost.tint_a[0], ghost.tint_a[1], ghost.tint_a[2], ghost.tint_a[3]);
+    }
     return o;
 }
 
@@ -305,6 +318,35 @@ fragment float4 ed_ov_ghost_fs(
     float3 N = ed_safe_norm(in.world_n.xyz, float3(0.0f, 1.0f, 0.0f));
     float3 V = ed_safe_norm(float3(frame.cam_pos[0], frame.cam_pos[1], frame.cam_pos[2])
                             - in.world_p.xyz, float3(0.0f, 0.0f, 1.0f));
+    if (in.world_n.w > 0.5f) {
+        /* 3-point studio-lit solid hero mesh (live-skinned via cur_mats). */
+        if (dot(N, V) < 0.0f) N = -N;
+        float rough = clamp(in.world_n.w - 1.0f, 0.08f, 0.98f);
+        float ao    = clamp(in.tint_a.a, 0.15f, 1.0f);
+        float emi   = max(in.world_p.w, 0.0f);
+        float3 alb  = in.tint_a.rgb;
+
+        float3 Lkey = normalize(float3(0.55f, 0.72f, 0.42f));
+        float3 Lrim = normalize(float3(-0.62f, 0.48f, -0.62f));
+        float3 H    = normalize(Lkey + V);
+        float ndl   = max(dot(N, Lkey), 0.0f);
+        float wrap  = clamp((dot(N, Lkey) + 0.35f) * (1.0f / 1.35f), 0.0f, 1.0f);
+        float ndh   = max(dot(N, H), 0.0f);
+        float ndv   = clamp(dot(N, V), 0.0f, 1.0f);
+        float shin  = mix(64.0f, 6.0f, rough);
+        float spec  = pow(ndh, shin) * (1.0f - 0.72f * rough) * ndl;
+        float rim   = pow(1.0f - ndv, 2.8f) * (0.35f + 0.65f * max(dot(N, Lrim), 0.0f));
+
+        float3 hemi = mix(float3(0.14f, 0.13f, 0.12f), float3(0.34f, 0.39f, 0.48f), N.y * 0.5f + 0.5f);
+        float3 keyC = float3(1.55f, 1.40f, 1.18f);
+        float3 lit  = alb * (hemi * (0.55f + 0.45f * ao) + keyC * mix(ndl, wrap, 0.25f) * (0.4f + 0.6f * ao))
+                    + keyC * spec * 0.35f
+                    + float3(0.55f, 0.66f, 0.85f) * rim * 0.28f
+                    + alb * (emi * 2.8f);
+        /* Soft filmic rolloff into linear [0, 1] for BGRA8Unorm_sRGB target. */
+        float3 mapped = lit / (1.0f + lit * 0.42f);
+        return float4(clamp(mapped, 0.0f, 1.0f), 1.0f);
+    }
     float ndv = clamp(abs(dot(N, V)), 0.0f, 1.0f);
     float fpow = max(frame.params[2], 0.5f);
     float fres = pow(1.0f - ndv, fpow);

@@ -1190,7 +1190,7 @@ bool ed_console_tick_and_draw(EdConsole *con, const EdInput *in, float dt, bool 
 
     /* Backdrop shadow, obsidian-slate body & golden-hour bottom accent */
     ed_ui_draw_shadow(panel, 0.0f, 18.0f, 0.0f, 6.0f, ED_COL_SHADOW);
-    ed_ui_draw_rect(panel, 0.0f, 0xF20E1015u, 0u, 0.0f);
+    ed_ui_draw_rect(panel, 0.0f, 0xFA0D0F14u, 0u, 0.0f);
     ed_ui_draw_line((EdVec2){ 0.0f, panel_y + panel_h - 0.5f },
                     (EdVec2){ sz.x, panel_y + panel_h - 0.5f },
                     1.5f, ED_COL_GOLD, false);

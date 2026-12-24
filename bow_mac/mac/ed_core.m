@@ -212,6 +212,9 @@ typedef struct EdContext {
     bool           palette_open;
     bool           shortcuts_open;
     bool           cam_seeded;
+    bool           shot_mode;
+    bool           has_world_cam;
+    EdCam          saved_world_cam;
 
     /* Simulation & PIE */
     bool           pie_active;
@@ -386,10 +389,10 @@ static void sync_doc_to_blood_world(uint64_t wh, const EdDocument *doc) {
 static void init_default_docks(EdDockState docks[ED_WS_COUNT]) {
     const struct { float l, r, b; bool hb; } cfg[ED_WS_COUNT] = {
         { 240.0f, 280.0f, 160.0f, false }, /* World: slim palette inside ws */
-        { 250.0f, 290.0f, 210.0f, true  }, /* ECS: profiler bottom dock */
-        { 220.0f, 290.0f, 160.0f, true  }, /* Playground: action strip */
-        { 230.0f, 290.0f, 240.0f, true  }, /* Animate: timeline/dope/curves */
-        { 230.0f, 300.0f, 190.0f, true  }, /* VFX: ramp/curve/shader log */
+        { 250.0f, 290.0f, 280.0f, true  }, /* ECS: profiler bottom dock */
+        { 236.0f, 290.0f, 160.0f, true  }, /* Playground: action strip */
+        { 236.0f, 290.0f, 240.0f, true  }, /* Animate: timeline/dope/curves */
+        { 244.0f, 316.0f, 190.0f, true  }, /* VFX: ramp/curve/shader log */
         { 230.0f, 290.0f, 190.0f, true  }, /* Story: director/camseq */
     };
     for (uint32_t i = 0u; i < ED_WS_COUNT; ++i) {
@@ -1372,9 +1375,11 @@ void ed_core_shutdown(void) {
     if (g_ed.pie_active) {
         ed_pie_exit(g_ed.host);
     }
-    if (g_ed.host) {
+    if (g_ed.host && !g_ed.shot_mode) {
+        bool in_studio = (g_ed.ws == ED_WS_PLAYGROUND || g_ed.ws == ED_WS_ANIMATE);
+        const EdCam *save_cam = (in_studio && g_ed.has_world_cam) ? &g_ed.saved_world_cam : &g_ed.cam;
         (void)ed_persist_save_layout(g_ed.host, g_ed.ws, g_ed.perf_mode,
-                                     g_ed.docks, &g_ed.cam, g_ed.pie_keep_changes);
+                                     g_ed.docks, save_cam, g_ed.pie_keep_changes);
     }
 
     if (g_ed.ws_entered) {
@@ -1453,9 +1458,17 @@ void ed_core_set_workspace(EdWorkspace ws) {
     memset(&empty_in, 0, sizeof(empty_in));
     EdRect z = { 0, 0, 0, 0 };
 
+    bool prev_studio = (g_ed.ws == ED_WS_PLAYGROUND || g_ed.ws == ED_WS_ANIMATE);
+    bool next_studio = (ws == ED_WS_PLAYGROUND || ws == ED_WS_ANIMATE);
     if (g_ed.initialized && g_ed.ws_entered) {
         EdWsCtx leave_ctx = make_ws_ctx(&empty_in, g_ed.last_vp_pt, z, z, z, 0.0f, 0.0, false, false);
         ws_call_leave(g_ed.ws, &leave_ctx);
+    }
+    if (!prev_studio && next_studio && g_ed.cam_seeded) {
+        g_ed.saved_world_cam = g_ed.cam;
+        g_ed.has_world_cam = true;
+    } else if (prev_studio && !next_studio && g_ed.has_world_cam) {
+        g_ed.cam = g_ed.saved_world_cam;
     }
     g_ed.ws = ws;
     if (g_ed.initialized) {
@@ -2134,8 +2147,17 @@ static void open_ws_docks(EdWorkspace ws) {
     d->bottom_open = d->has_bottom;
 }
 
+static void set_shot_cam(float x, float y, float z, float yaw, float pitch, float pivot_dist) {
+    const float pos[4] = { x, y, z, 1.0f };
+    g_ed.cam.pivot[3] = pivot_dist;
+    ed_gizmo_cam_set_pose(&g_ed.cam, pos, yaw, pitch);
+    g_ed.cam_seeded = true;
+}
+
 void ed_core_apply_shot_target(EdShotTarget target) {
     if (target == ED_SHOT_NONE) return;
+    g_ed.shot_mode = true;
+    init_default_docks(g_ed.docks);
     ed_core_set_mode(ED_MODE_EDIT);
     g_ed.game_view = false;
     g_ed.palette_open = false;
@@ -2148,11 +2170,22 @@ void ed_core_apply_shot_target(EdShotTarget target) {
             open_ws_docks(ED_WS_WORLD);
             ed_ws_world_set_brush_active(false);
             g_ed.gizmo.tool = ED_TOOL_MOVE;
+            set_shot_cam(4.0f, 12.5f, 34.0f, -0.06f, -0.10f, 28.0f);
             if (g_ed.doc && g_ed.doc->platform_count > 0u) {
+                /* Pick the platform closest to the foreground valley sightline (4, 4, 4). */
+                uint32_t best = 0u;
+                float best_d2 = 1e30f;
+                for (uint32_t i = 0u; i < g_ed.doc->platform_count; ++i) {
+                    const BowPlatform *pl = &g_ed.doc->platforms[i];
+                    if (pl->cz > 24.0f || pl->cz < -42.0f) continue;
+                    float dx = pl->cx - 2.0f, dz = pl->cz - 0.0f;
+                    float d2 = dx * dx + dz * dz;
+                    if (d2 < best_d2) { best_d2 = d2; best = i; }
+                }
                 g_ed.sel = (EdSelection){
                     .kind = ED_SEL_PLATFORM,
-                    .index = 0u,
-                    .uid = g_ed.doc->platform_uids[0],
+                    .index = best,
+                    .uid = g_ed.doc->platform_uids[best],
                 };
             } else if (g_ed.doc && g_ed.doc->prop_count > 0u) {
                 g_ed.sel = (EdSelection){
@@ -2166,10 +2199,12 @@ void ed_core_apply_shot_target(EdShotTarget target) {
             ed_core_set_workspace(ED_WS_WORLD);
             open_ws_docks(ED_WS_WORLD);
             ed_ws_world_set_brush_active(true);
+            set_shot_cam(2.0f, 18.0f, 30.0f, -0.04f, -0.44f, 30.0f);
             break;
         case ED_SHOT_ECS:
             ed_core_set_workspace(ED_WS_ECS);
             open_ws_docks(ED_WS_ECS);
+            set_shot_cam(8.0f, 16.0f, 38.0f, -0.10f, -0.06f, 40.0f);
             if (g_ed.sel.kind == ED_SEL_NONE) {
                 g_ed.sel = (EdSelection){
                     .kind = ED_SEL_CPU_ENT,
@@ -2182,6 +2217,8 @@ void ed_core_apply_shot_target(EdShotTarget target) {
             ed_core_set_workspace(ED_WS_PLAYGROUND);
             open_ws_docks(ED_WS_PLAYGROUND);
             ed_ws_lab_select_arch(ED_ARCH_ASH_WOLF);
+            /* 3/4 front-side hero framing on Ash Wolf at (0, 0.46, 0). */
+            set_shot_cam(1.55f, 0.96f, 1.55f, -0.785f, -0.22f, 2.25f);
             break;
         case ED_SHOT_ANIM_POSE:
             ed_core_set_workspace(ED_WS_ANIMATE);
@@ -2189,13 +2226,17 @@ void ed_core_apply_shot_target(EdShotTarget target) {
             (void)ed_ws_anim_open_arch(g_ed.host, ED_ARCH_ASH_WOLF);
             ed_ws_anim_set_lens(ED_LENS_POSE);
             ed_ws_anim_set_curves_open(false);
+            /* 3/4 side-front framing showing full silhouette, spine, tail, arcs & ghosts. */
+            set_shot_cam(1.85f, 0.88f, 1.05f, -1.055f, -0.20f, 2.15f);
             break;
         case ED_SHOT_ANIM_CURVES:
             ed_core_set_workspace(ED_WS_ANIMATE);
             open_ws_docks(ED_WS_ANIMATE);
+            g_ed.docks[ED_WS_ANIMATE].bottom_h = 296.0f;
             (void)ed_ws_anim_open_arch(g_ed.host, ED_ARCH_ASH_WOLF);
             ed_ws_anim_set_lens(ED_LENS_POSE);
             ed_ws_anim_set_curves_open(true);
+            set_shot_cam(1.90f, 0.88f, 1.08f, -1.055f, -0.20f, 2.20f);
             break;
         case ED_SHOT_ANIM_WEIGHT:
             ed_core_set_workspace(ED_WS_ANIMATE);
@@ -2203,23 +2244,29 @@ void ed_core_apply_shot_target(EdShotTarget target) {
             (void)ed_ws_anim_open_arch(g_ed.host, ED_ARCH_ASH_WOLF);
             ed_ws_anim_set_lens(ED_LENS_WEIGHT);
             ed_ws_anim_set_curves_open(false);
+            /* View the wolf's left side (-X) where active bone f_upper.L & Turbo heatmap live. */
+            set_shot_cam(-1.68f, 0.86f, 1.02f, 1.025f, -0.20f, 2.00f);
             break;
         case ED_SHOT_VFX:
             ed_core_set_workspace(ED_WS_VFX);
             open_ws_docks(ED_WS_VFX);
+            set_shot_cam(3.0f, 12.0f, 34.0f, -0.04f, -0.08f, 28.0f);
             break;
         case ED_SHOT_STORY:
             ed_core_set_workspace(ED_WS_STORY);
             open_ws_docks(ED_WS_STORY);
+            set_shot_cam(4.0f, 13.0f, 34.0f, -0.06f, -0.08f, 30.0f);
             break;
         case ED_SHOT_PALETTE:
             ed_core_set_workspace(ED_WS_WORLD);
             open_ws_docks(ED_WS_WORLD);
+            set_shot_cam(4.0f, 12.5f, 34.0f, -0.06f, -0.10f, 28.0f);
             g_ed.palette_open = true;
             break;
         case ED_SHOT_HELP:
             ed_core_set_workspace(ED_WS_WORLD);
             open_ws_docks(ED_WS_WORLD);
+            set_shot_cam(4.0f, 12.5f, 34.0f, -0.06f, -0.10f, 28.0f);
             g_ed.shortcuts_open = true;
             break;
         case ED_SHOT_NONE:
@@ -2399,8 +2446,8 @@ void ed_core_encode_p8(id<MTLRenderCommandEncoder> enc, const EdMetalCtx *mctx,
 
                 ed_anim_overlay_update(ring_slot, &ovf, &desc);
 
-                /* Slices 1..G: 2-subpass Fresnel onion ghosts */
-                if (desc.onion.mode != ED_ONION_OFF && mctx && mctx->creature_pack && desc.rig) {
+                /* Slices 1..G: Fresnel onion ghosts + solid hero mesh / weight-paint heatmap */
+                if (mctx && mctx->creature_pack && desc.rig) {
                     const CreaturePack *cp = mctx->creature_pack;
                     uint32_t arch = desc.rig->arch;
                     if (arch < HORDE_ARCH_COUNT && (cp->presentMask & (1u << arch)) != 0u) {

@@ -139,6 +139,7 @@ static uint16_t hh_f32_to_f16(float f) {
     id<MTLLibrary>      hordeLib;
 
     uint32_t       maxCap;
+    uint32_t       lastActiveCap;
     uint32_t       width;
     uint32_t       height;
     uint32_t       sampleCount;
@@ -205,9 +206,11 @@ static uint16_t hh_f32_to_f16(float f) {
     id<MTLBuffer> frameRingBuf;
     bool          frameWritten[HORDE_RING_COUNT];
 
-    /* Staged flow-field upload */
+    /* Staged flow-field & terrain-SDF uploads (zero-stall, blitted before P0) */
     id<MTLBuffer> flowStagingBuf;
     bool          flowDirty;
+    id<MTLBuffer> sdfStagingBuf;
+    bool          sdfDirty;
 
     /* Textures (Private, Untracked) */
     id<MTLTexture> terrainSdfTex;
@@ -281,10 +284,11 @@ static uint16_t hh_f32_to_f16(float f) {
     NSUInteger    extLightOffset;
     uint32_t      extLightCount;
 
-    /* Closed-loop 120 Hz GPU-time LOD governor */
-    float lodBias;
-    float gpuMsEma;
-    bool  emaInit;
+    /* Closed-loop 120 Hz GPU-time LOD governor + optional editor force-LOD */
+    float   lodBias;
+    float   gpuMsEma;
+    bool    emaInit;
+    int32_t forceLod; /* -1 = auto, 0..3 = forced */
 }
 @end
 
@@ -849,9 +853,11 @@ HordeSystem *horde_create(const HordeInitDesc *desc) {
         s->colorFormat  = (desc->colorFormat  != MTLPixelFormatInvalid) ? desc->colorFormat  : MTLPixelFormatRGBA16Float;
         s->depthFormat  = (desc->depthFormat  != MTLPixelFormatInvalid) ? desc->depthFormat  : MTLPixelFormatDepth32Float;
         s->shadowFormat = (desc->shadowFormat != MTLPixelFormatInvalid) ? desc->shadowFormat : MTLPixelFormatDepth16Unorm;
-        s->lodBias      = 1.0f;
-        s->gpuMsEma     = 0.0f;
-        s->emaInit      = false;
+        s->lodBias       = 1.0f;
+        s->gpuMsEma      = 0.0f;
+        s->emaInit       = false;
+        s->forceLod      = -1;
+        s->lastActiveCap = 0u;
 
         if (desc->archSpecs != NULL) {
             memcpy(s->archSpecs, desc->archSpecs, sizeof(s->archSpecs));
@@ -1264,6 +1270,33 @@ static void hh_retire_buf(HordeSystemImpl *s, id<MTLBuffer> buf) {
     if (bin != nil) [bin addObject:buf];
 }
 
+static void hh_fill_active_slices(const HordeSystemImpl *s,
+                                  EnemyMeshSlice out[HORDE_ARCH_COUNT][HORDE_LOD_COUNT]) {
+    for (uint32_t a = 0u; a < HORDE_ARCH_COUNT; ++a) {
+        const EnemyMeshSlice *src = s->archSkinned[a]
+            ? s->creaturePack.slices[a]
+            : s->meshBank.slices[a];
+        memcpy(out[a], src, sizeof(out[a]));
+        if (s->forceLod >= 0 && s->forceLod <= 2) {
+            const uint32_t fl = (uint32_t)s->forceLod;
+            if (src[fl].indexCount > 0u) {
+                for (uint32_t l = 0u; l < 3u; ++l) {
+                    out[a][l] = src[fl];
+                }
+            }
+        }
+    }
+}
+
+static float hh_effective_lod_bias(const HordeSystemImpl *s, float requested) {
+    if (s->forceLod >= 0 && s->forceLod <= 3) {
+        /* Matches horde_render.metal's clamp(frame.lod_bias, 0.25f, 2.0f). */
+        static const float kForceBias[4] = { 2.0f, 0.75f, 0.40f, 0.25f };
+        return kForceBias[s->forceLod];
+    }
+    return (requested > 0.0f) ? requested : s->lodBias;
+}
+
 bool horde_hot_swap_pack(HordeSystem *h, const char *bcrPath, uint32_t dirtyArchMask) {
     HordeSystemImpl *s = hh_impl(h);
     if (s == nil || bcrPath == NULL || bcrPath[0] == '\0') return false;
@@ -1295,14 +1328,11 @@ bool horde_hot_swap_pack(HordeSystem *h, const char *bcrPath, uint32_t dirtyArch
 
         s->creaturePack = nextPack;
         s->hasSkinned   = true;
-        EnemyMeshSlice activeSlices[HORDE_ARCH_COUNT][HORDE_LOD_COUNT];
         for (uint32_t a = 0u; a < HORDE_ARCH_COUNT; ++a) {
             s->archSkinned[a] = (s->creaturePack.archMeta[a].present != 0u);
-            const EnemyMeshSlice *src = s->archSkinned[a]
-                ? s->creaturePack.slices[a]
-                : s->meshBank.slices[a];
-            memcpy(activeSlices[a], src, sizeof(activeSlices[a]));
         }
+        EnemyMeshSlice activeSlices[HORDE_ARCH_COUNT][HORDE_LOD_COUNT];
+        hh_fill_active_slices(s, activeSlices);
         memcpy(newSlicesBuf.contents, activeSlices, sizeof(activeSlices));
         s->meshSlicesBuf = newSlicesBuf;
 
@@ -1315,6 +1345,91 @@ bool horde_hot_swap_pack(HordeSystem *h, const char *bcrPath, uint32_t dirtyArch
         const uint32_t bakeMask = (dirtyArchMask != 0u) ? (dirtyArchMask & allMask) : allMask;
         hh_bake_impostors(s, s->hordeLib, bakeMask, false);
         return true;
+    }
+}
+
+bool horde_hot_swap_bat(HordeSystem *h, uint32_t arch, const void *batHalf4Bytes,
+                        size_t byteLen, uint32_t firstMat) {
+    HordeSystemImpl *s = hh_impl(h);
+    if (s == nil || batHalf4Bytes == NULL || byteLen == 0u || arch >= HORDE_ARCH_COUNT) {
+        return false;
+    }
+    if (!s->hasSkinned || !s->archSkinned[arch] || s->creaturePack.batBuf == nil) {
+        return false;
+    }
+    id<MTLBuffer> oldBat = s->creaturePack.batBuf;
+    const size_t oldLen = (size_t)oldBat.length;
+    if (oldBat.contents == NULL || (size_t)firstMat > oldLen / (size_t)BCR_BONE_MAT_BYTES) {
+        return false;
+    }
+    const size_t dstOff = (size_t)firstMat * (size_t)BCR_BONE_MAT_BYTES;
+    if (byteLen > oldLen - dstOff) {
+        return false;
+    }
+
+    @autoreleasepool {
+        const MTLResourceOptions sharedOpts =
+            MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked;
+        id<MTLBuffer> newBat = hh_new_buf(s->device, (NSUInteger)oldLen, sharedOpts, @"horde.bat_hotswap");
+        if (newBat == nil || newBat.contents == NULL) {
+            return false;
+        }
+        const uint8_t *src = (const uint8_t *)oldBat.contents;
+        uint8_t *dst = (uint8_t *)newBat.contents;
+        if (dstOff > 0u) {
+            memcpy(dst, src, dstOff);
+        }
+        memcpy(dst + dstOff, batHalf4Bytes, byteLen);
+        const size_t tailOff = dstOff + byteLen;
+        if (tailOff < oldLen) {
+            memcpy(dst + tailOff, src + tailOff, oldLen - tailOff);
+        }
+        hh_retire_buf(s, oldBat);
+        s->creaturePack.batBuf = newBat;
+        return true;
+    }
+}
+
+void horde_set_force_lod(HordeSystem *h, int32_t lod) {
+    HordeSystemImpl *s = hh_impl(h);
+    if (s == nil) return;
+    const int32_t clamped = (lod < 0) ? -1 : ((lod > 3) ? 3 : lod);
+    if (clamped == s->forceLod) return;
+    s->forceLod = clamped;
+
+    @autoreleasepool {
+        const MTLResourceOptions sharedOpts =
+            MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked;
+        id<MTLBuffer> newSlicesBuf = hh_new_buf(
+            s->device, hh_align256(sizeof(s->meshBank.slices)),
+            sharedOpts, @"horde.mesh_slices");
+        if (newSlicesBuf == nil) return;
+        EnemyMeshSlice activeSlices[HORDE_ARCH_COUNT][HORDE_LOD_COUNT];
+        hh_fill_active_slices(s, activeSlices);
+        memcpy(newSlicesBuf.contents, activeSlices, sizeof(activeSlices));
+        hh_retire_buf(s, s->meshSlicesBuf);
+        s->meshSlicesBuf = newSlicesBuf;
+    }
+}
+
+void horde_update_terrain_sdf(HordeSystem *h, const float *rgba512) {
+    HordeSystemImpl *s = hh_impl(h);
+    if (s == nil || rgba512 == NULL || s->terrainSdfTex == nil) return;
+
+    @autoreleasepool {
+        const NSUInteger sdfTexels = (NSUInteger)HORDE_SDF_DIM * HORDE_SDF_DIM;
+        const NSUInteger sdfBytes  = sdfTexels * 4u * sizeof(uint16_t);
+        const MTLResourceOptions sharedOpts =
+            MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked;
+        id<MTLBuffer> stage = hh_new_buf(s->device, sdfBytes, sharedOpts, @"horde.sdf_stage");
+        if (stage == nil || stage.contents == NULL) return;
+        uint16_t *dst = (uint16_t *)stage.contents;
+        const NSUInteger count = sdfTexels * 4u;
+        for (NSUInteger i = 0u; i < count; ++i) {
+            dst[i] = hh_f32_to_f16(rgba512[i]);
+        }
+        s->sdfStagingBuf = stage;
+        s->sdfDirty = true;
     }
 }
 
@@ -1344,7 +1459,7 @@ static NSUInteger hh_write_frame_slot(HordeSystemImpl *s, uint32_t idx, const Ho
     HordeFrameGpu *dst = (HordeFrameGpu *)((uint8_t *)s->frameRingBuf.contents + off);
     *dst = *frame;
     dst->active_cap = activeCap;
-    if (dst->lod_bias <= 0.0f) dst->lod_bias = s->lodBias;
+    dst->lod_bias = hh_effective_lod_bias(s, dst->lod_bias);
     if (dst->width == 0u)  dst->width  = s->width;
     if (dst->height == 0u) dst->height = s->height;
     if (dst->near_z <= 0.0f) dst->near_z = HORDE_NEAR_Z;
@@ -1398,8 +1513,9 @@ void horde_encode_sim(
         activeCap = s->maxCap;
     }
     if (activeCap > s->maxCap) activeCap = s->maxCap;
+    s->lastActiveCap = activeCap;
     batch->header.active_cap = activeCap;
-    if (batch->header.lod_bias <= 0.0f) batch->header.lod_bias = s->lodBias;
+    batch->header.lod_bias = hh_effective_lod_bias(s, batch->header.lod_bias);
 
     /* Ensure LOD4 splat buffer matches frame dimensions. */
     const uint32_t fw = (frame->width  > 0u) ? frame->width  : s->width;
@@ -1423,25 +1539,44 @@ void horde_encode_sim(
     const bool wantAo   = (frame->flags & HORDE_FRAME_ENABLE_AO)   != 0u;
     const bool pauseSim = (batch->header.flags & HORDE_BATCH_PAUSE_SIM) != 0u;
 
-    /* Optional staged flow-field blit before P0 compute. */
+    /* Optional staged flow-field / terrain-SDF blit before P0 compute. */
     bool didFlowBlit = false;
-    if (s->flowDirty) {
-        const NSUInteger flowBytes = (NSUInteger)HORDE_FLOW_DIM * HORDE_FLOW_DIM * 2u;
+    const bool doSdfBlit = s->sdfDirty && (s->sdfStagingBuf != nil);
+    if (s->flowDirty || doSdfBlit) {
         id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
-        bl.label = @"horde.flow_upload";
+        bl.label = @"horde.staged_upload";
         if (waitFence != nil) [bl waitForFence:waitFence];
-        [bl copyFromBuffer:s->flowStagingBuf
-              sourceOffset:0
-         sourceBytesPerRow:(NSUInteger)HORDE_FLOW_DIM * 2u
-       sourceBytesPerImage:flowBytes
-                sourceSize:MTLSizeMake(HORDE_FLOW_DIM, HORDE_FLOW_DIM, 1)
-                 toTexture:s->flowTex
-          destinationSlice:0
-          destinationLevel:0
-         destinationOrigin:MTLOriginMake(0, 0, 0)];
+        if (doSdfBlit && s->simFencePending) [bl waitForFence:s->simDoneFence];
+        if (s->flowDirty) {
+            const NSUInteger flowBytes = (NSUInteger)HORDE_FLOW_DIM * HORDE_FLOW_DIM * 2u;
+            [bl copyFromBuffer:s->flowStagingBuf
+                  sourceOffset:0
+             sourceBytesPerRow:(NSUInteger)HORDE_FLOW_DIM * 2u
+           sourceBytesPerImage:flowBytes
+                    sourceSize:MTLSizeMake(HORDE_FLOW_DIM, HORDE_FLOW_DIM, 1)
+                     toTexture:s->flowTex
+              destinationSlice:0
+              destinationLevel:0
+             destinationOrigin:MTLOriginMake(0, 0, 0)];
+            s->flowDirty = false;
+        }
+        if (doSdfBlit) {
+            const NSUInteger sdfBytes = (NSUInteger)HORDE_SDF_DIM * HORDE_SDF_DIM * 4u * sizeof(uint16_t);
+            [bl copyFromBuffer:s->sdfStagingBuf
+                  sourceOffset:0
+             sourceBytesPerRow:(NSUInteger)HORDE_SDF_DIM * 8u
+           sourceBytesPerImage:sdfBytes
+                    sourceSize:MTLSizeMake(HORDE_SDF_DIM, HORDE_SDF_DIM, 1)
+                     toTexture:s->terrainSdfTex
+              destinationSlice:0
+              destinationLevel:0
+             destinationOrigin:MTLOriginMake(0, 0, 0)];
+            hh_retire_buf(s, s->sdfStagingBuf);
+            s->sdfStagingBuf = nil;
+            s->sdfDirty = false;
+        }
         [bl updateFence:s->blitFence];
         [bl endEncoding];
-        s->flowDirty = false;
         didFlowBlit = true;
     }
 
@@ -2049,6 +2184,27 @@ void horde_encode_hiz(
 /* -------------------------------------------------------------------------- */
 /* Outputs & External Light Binding                                           */
 /* -------------------------------------------------------------------------- */
+
+void horde_get_debug_buffers(const HordeSystem *h, HordeDebugBuffers *out) {
+    if (out == NULL) return;
+    memset(out, 0, sizeof(*out));
+    HordeSystemImpl *s = hh_impl(h);
+    if (s == nil) return;
+    out->cullBuf     = s->cullBuf;
+    out->visBuf      = s->visBuf;
+    out->velBuf      = s->velBuf;
+    out->hpBuf       = s->hpBuf;
+    out->genBuf      = s->genBuf;
+    out->archSpecBuf = s->archSpecsBuf;
+    out->vb          = s->hasSkinned ? s->creaturePack.vb : s->meshBank.vb;
+    out->ib          = s->hasSkinned ? s->creaturePack.ib : s->meshBank.ib;
+    out->batBuf      = s->hasSkinned ? s->creaturePack.batBuf : nil;
+    out->archMetaBuf = s->hasSkinned ? s->creaturePack.archMetaBuf : nil;
+    out->maxCap      = s->maxCap;
+    out->activeCap   = s->lastActiveCap;
+    out->isSkinned   = s->hasSkinned ? 1u : 0u;
+    out->archCount   = HORDE_ARCH_COUNT;
+}
 
 void horde_get_outputs(const HordeSystem *h, uint32_t slot, HordeOutputs *out) {
     if (out == NULL) return;

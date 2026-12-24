@@ -760,6 +760,13 @@ static void ov_update_weight_and_fallback(EdOvSlot *s, const EdAnimOverlayDesc *
     s->weight_vcount = 0u;
     s->fb_skin_vcount = 0u;
     s->skin_brush = desc->skin_brush;
+    s->weight_draw.hero_pos_s[0] = desc->hero_pos[0];
+    s->weight_draw.hero_pos_s[1] = desc->hero_pos[1];
+    s->weight_draw.hero_pos_s[2] = desc->hero_pos[2];
+    s->weight_draw.hero_pos_s[3] = (desc->hero_pos[3] > 0.001f) ? desc->hero_pos[3] : 1.0f;
+    s->weight_draw.yaw_rad = desc->hero_yaw_rad;
+    s->weight_draw.bone_count = desc->rig ? desc->rig->bone_count : 0u;
+    s->weight_draw.pad0 = s->weight_draw.pad1 = 0u;
 
     const EdRig *rig = desc->rig;
     if (!rig->lods || !rig->lods[0].verts || !rig->lods[0].indices) return;
@@ -1184,7 +1191,8 @@ void ed_anim_overlay_encode_ghosts(id<MTLRenderCommandEncoder> enc, uint32_t rin
     bool have_fb  = (s->fb_skin_vb != nil && s->weight_ib != nil &&
                      s->fb_skin_vcount > 0u && s->weight_icount >= 3u);
     uint32_t g_cnt = (have_ext || have_fb) ? s->ghost_count : 0u;
-    uint32_t total_slices = g_cnt + (s->weight_active ? 1u : 0u);
+    bool draw_solid_hero = (!s->weight_active && (have_ext || have_fb) && s->cur_mats != nil);
+    uint32_t total_slices = g_cnt + ((s->weight_active || draw_solid_hero) ? 1u : 0u);
     if (total_slices == 0u) return;
 
     double slice_w = (double)ED_P8_GHOST_Z_SPAN / (double)total_slices;
@@ -1236,6 +1244,59 @@ void ed_anim_overlay_encode_ghosts(id<MTLRenderCommandEncoder> enc, uint32_t rin
                             baseVertex:base_v
                           baseInstance:0];
         }
+    }
+
+    /* 1b. Live-skinned solid 3-point-lit hero creature (Pose / Bind lenses). */
+    if (draw_solid_hero) {
+        id<MTLBuffer> vb = have_ext ? skin_vb : s->fb_skin_vb;
+        id<MTLBuffer> ib = have_ext ? skin_ib : s->weight_ib;
+        NSUInteger idx_cnt = have_ext ? lod0_slice->indexCount : s->weight_icount;
+        NSUInteger idx_off = have_ext ? ((NSUInteger)lod0_slice->indexOffset * sizeof(uint16_t)) : 0u;
+        NSInteger  base_v  = have_ext ? (NSInteger)lod0_slice->baseVertex : 0;
+        uint32_t   bc      = s->bone_count;
+
+        EdGhostInstGpu hero;
+        memset(&hero, 0, sizeof(hero));
+        hero.tint_a[0] = hero.tint_a[1] = hero.tint_a[2] = hero.tint_a[3] = 1.0f;
+        hero.root_off[0] = s->weight_draw.hero_pos_s[0];
+        hero.root_off[1] = s->weight_draw.hero_pos_s[1];
+        hero.root_off[2] = s->weight_draw.hero_pos_s[2];
+        hero.root_off[3] = s->weight_draw.hero_pos_s[3];
+        hero.bat_mat_off = 0u;
+        hero.flags = (1u << 7u);
+        hero.yaw_rad = s->weight_draw.yaw_rad;
+
+        double z0 = (double)ED_P8_GHOST_Z_BASE;
+        double z1 = z0 + slice_w;
+        ov_set_vp(enc, &s->frame, z0, z1);
+        [enc setVertexBytes:&s->frame length:sizeof(EdOverlayFrame) atIndex:0];
+        [enc setVertexBuffer:vb offset:0 atIndex:1];
+        [enc setVertexBuffer:s->cur_mats offset:0 atIndex:2];
+        [enc setVertexBytes:&hero length:sizeof(EdGhostInstGpu) atIndex:3];
+        [enc setVertexBytes:&bc length:sizeof(uint32_t) atIndex:4];
+        [enc setFragmentBytes:&s->frame length:sizeof(EdOverlayFrame) atIndex:0];
+
+        [enc setRenderPipelineState:g_pso_ghost_pre];
+        [enc setDepthStencilState:g_ds_less_w];
+        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                        indexCount:idx_cnt
+                         indexType:MTLIndexTypeUInt16
+                       indexBuffer:ib
+                 indexBufferOffset:idx_off
+                     instanceCount:1
+                        baseVertex:base_v
+                      baseInstance:0];
+
+        [enc setRenderPipelineState:g_pso_ghost_shade];
+        [enc setDepthStencilState:g_ds_equal_nw];
+        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                        indexCount:idx_cnt
+                         indexType:MTLIndexTypeUInt16
+                       indexBuffer:ib
+                 indexBufferOffset:idx_off
+                     instanceCount:1
+                        baseVertex:base_v
+                      baseInstance:0];
     }
 
     /* 2. Live Weight-Paint Heatmap + Conformal 3D Brush & X-Mirror Rings. */

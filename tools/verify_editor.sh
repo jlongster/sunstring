@@ -361,7 +361,7 @@ if (( SKIP_SHOTS )); then
     exit 0
 fi
 
-if [[ ! -x "$BIN" ]] || ! strings "$BIN" 2>/dev/null | grep -q -- '--editor-shot'; then
+if [[ ! -x "$BIN" ]] || ! grep -aq -- '--editor-shot' "$BIN" 2>/dev/null; then
     if (( REQUIRE_SHOTS )); then
         echo "error: $BIN missing or does not support --editor-shot" >&2
         exit 1

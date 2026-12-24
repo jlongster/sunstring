@@ -5,6 +5,8 @@
 #import <QuartzCore/QuartzCore.h>
 #import <Metal/Metal.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <ImageIO/ImageIO.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <dispatch/dispatch.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -23,6 +25,11 @@
 #include "hud_atlas.h"
 #include "game_data.h"
 #include "prop_loader.h"
+#include "creature_pack.h"
+#include "ed_core.h"
+#include "ed_mat_studio.h"
+#include "ed_terrain.h"
+#include "ed_replay.h"
 
 #define BOW_PI 3.14159265358979323846f
 #define BOW_TAU 6.28318530717958647692f
@@ -754,6 +761,110 @@ static MeshBuf build_viewmodel_mesh(void) {
 
 // ---- Input View (FPS mouse-lock + WASD/Arrows/Shift/Space/1-4/-/=/H/0/M/V/Scroll/Esc/Q/F/R) ----
 
+static uint32_t ed_mods_from_ns(NSEventModifierFlags f) {
+    uint32_t m = ED_MOD_NONE;
+    if (f & NSEventModifierFlagShift)   m |= ED_MOD_SHIFT;
+    if (f & NSEventModifierFlagControl) m |= ED_MOD_CTRL;
+    if (f & NSEventModifierFlagOption)  m |= ED_MOD_OPT;
+    if (f & NSEventModifierFlagCommand) m |= ED_MOD_CMD;
+    return m;
+}
+
+static uint32_t ed_nav_bit_for_key(uint16_t kc) {
+    switch (kc) {
+        case ED_KEY_W:     return ED_NAV_W;
+        case ED_KEY_A:     return ED_NAV_A;
+        case ED_KEY_S:     return ED_NAV_S;
+        case ED_KEY_D:     return ED_NAV_D;
+        case ED_KEY_Q:     return ED_NAV_Q;
+        case ED_KEY_E:     return ED_NAV_E;
+        case ED_KEY_UP:    return ED_NAV_UP;
+        case ED_KEY_DOWN:  return ED_NAV_DOWN;
+        case ED_KEY_LEFT:  return ED_NAV_LEFT;
+        case ED_KEY_RIGHT: return ED_NAV_RIGHT;
+        case ED_KEY_SPACE: return ED_NAV_SPACE;
+        default:           return 0u;
+    }
+}
+
+static BOOL write_bgra_png(NSString *path, const uint8_t *bgra, uint32_t w, uint32_t h, size_t bpr) {
+    if (!path.length || !bgra || w == 0u || h == 0u || bpr < (size_t)w * 4u) return NO;
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    if (dir.length) {
+        NSError *derr = nil;
+        if (![[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                       withIntermediateDirectories:YES
+                                                        attributes:nil
+                                                             error:&derr]) {
+            fprintf(stderr, "bow: failed creating directory %s: %s\n",
+                    dir.UTF8String, derr.localizedDescription.UTF8String);
+            return NO;
+        }
+    }
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!cs) return NO;
+    CGDataProviderRef prov = CGDataProviderCreateWithData(NULL, bgra, bpr * (size_t)h, NULL);
+    if (!prov) { CGColorSpaceRelease(cs); return NO; }
+    CGBitmapInfo bi = (CGBitmapInfo)kCGBitmapByteOrder32Little | (CGBitmapInfo)kCGImageAlphaNoneSkipFirst;
+    CGImageRef img = CGImageCreate((size_t)w, (size_t)h, 8u, 32u, bpr, cs, bi, prov,
+                                   NULL, false, kCGRenderingIntentDefault);
+    CGDataProviderRelease(prov);
+    CGColorSpaceRelease(cs);
+    if (!img) return NO;
+    NSURL *url = [NSURL fileURLWithPath:path];
+    CGImageDestinationRef dst = CGImageDestinationCreateWithURL(
+        (__bridge CFURLRef)url, (__bridge CFStringRef)UTTypePNG.identifier, 1u, NULL);
+    BOOL ok = NO;
+    if (dst) {
+        CGImageDestinationAddImage(dst, img, NULL);
+        ok = CGImageDestinationFinalize(dst) ? YES : NO;
+        CFRelease(dst);
+    }
+    CGImageRelease(img);
+    return ok;
+}
+
+static void compute_bgra_luma_stats(const uint8_t *bgra, uint32_t w, uint32_t h, size_t bpr,
+                                    float *outMean, float *outDarkLt10Pct) {
+    double sum = 0.0;
+    uint64_t dark = 0u;
+    uint64_t total = (uint64_t)w * (uint64_t)h;
+    for (uint32_t y = 0u; y < h; y++) {
+        const uint8_t *row = bgra + (size_t)y * bpr;
+        for (uint32_t x = 0u; x < w; x++) {
+            double b = (double)row[x * 4u + 0u];
+            double g = (double)row[x * 4u + 1u];
+            double r = (double)row[x * 4u + 2u];
+            double l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            sum += l;
+            if (l < 10.0) dark++;
+        }
+    }
+    if (outMean) *outMean = total > 0u ? (float)(sum / (double)total) : 0.0f;
+    if (outDarkLt10Pct) *outDarkLt10Pct = total > 0u ? (float)(100.0 * (double)dark / (double)total) : 100.0f;
+}
+
+static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage, HordeLightEnv *outEnv) {
+    memset(outStage, 0, sizeof(*outStage));
+    memset(outEnv, 0, sizeof(*outEnv));
+    if (vp) memcpy(outStage->view_proj, vp, sizeof(outStage->view_proj));
+    outStage->disc_params[0] = ED_LAB_DISC_RADIUS_M;
+    outStage->disc_params[1] = 1.0f;
+    outStage->disc_params[2] = 5.0f;
+    outStage->disc_params[3] = 0.14f;
+    V3 sd = v3_norm(v3(0.45f, 0.68f, 0.58f));
+    outStage->sun_dir_int[0] = sd.x;
+    outStage->sun_dir_int[1] = sd.y;
+    outStage->sun_dir_int[2] = sd.z;
+    outStage->sun_dir_int[3] = 2.1f;
+    outStage->light_preset = 1u; /* Neutral studio */
+    outStage->flags = (1u << 1) | (1u << 3) | (1u << 4) | (1u << 5); /* grid | rings | shadow | ao */
+    outEnv->sun_r = 2.0f; outEnv->sun_g = 1.92f; outEnv->sun_b = 1.78f;
+    outEnv->sky_r = 0.42f; outEnv->sky_g = 0.46f; outEnv->sky_b = 0.54f; outEnv->amb_mul = 1.0f;
+    outEnv->gnd_r = 0.18f; outEnv->gnd_g = 0.19f; outEnv->gnd_b = 0.22f; outEnv->fog_mul = 0.15f;
+    outEnv->rim_r = 0.90f; outEnv->rim_g = 0.85f; outEnv->rim_b = 0.72f; outEnv->bg_luma = 0.14f;
+}
+
 @interface BowView : NSView {
     id<MTLDevice> _device;
     float _dx, _dy, _scrollDy;
@@ -763,11 +874,17 @@ static MeshBuf build_viewmodel_mesh(void) {
     uint32_t _menuQuickKey; /* 1 or 2 when pressed in menu mode */
     BOOL _cursorLocked, _menuMode, _ctrlDown, _cDown, _cycleDebugView;
     BOOL _mouseMoved, _mouseClicked, _navConfirm, _escPressed, _toggleMute, _windPulse;
+    EdInput _edIn;
+    BOOL _edActive, _edWantMouse, _edWantKbd, _edWantText;
     NSTrackingArea *_tracking;
 }
 - (instancetype)initWithFrame:(NSRect)frame device:(id<MTLDevice>)device;
 - (void)setCursorLocked:(BOOL)locked;
 - (void)setMenuMode:(BOOL)menuMode;
+- (void)setEditorCapture:(EdInputCapture)cap active:(BOOL)active;
+- (void)consumeEdInput:(EdInput *)out;
+- (void)markEdFocusLost;
+- (void)cancelBowDraw;
 - (void)fillInput:(BowInput *)in width:(uint32_t)w height:(uint32_t)h dt:(float)dt;
 - (BOOL)consumeDebugViewCycle;
 - (BOOL)consumeToggleMute;
@@ -778,7 +895,11 @@ static MeshBuf build_viewmodel_mesh(void) {
 
 @implementation BowView
 - (instancetype)initWithFrame:(NSRect)frame device:(id<MTLDevice>)device {
-    if ((self = [super initWithFrame:frame])) { _device = device; self.wantsLayer = YES; }
+    if ((self = [super initWithFrame:frame])) {
+        _device = device;
+        self.wantsLayer = YES;
+        memset(&_edIn, 0, sizeof(_edIn));
+    }
     return self;
 }
 - (CALayer *)makeBackingLayer {
@@ -795,6 +916,9 @@ static MeshBuf build_viewmodel_mesh(void) {
 }
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)isOpaque { return YES; }
+- (void)cancelBowDraw {
+    if (_held & BTN_DRAW) { _edges |= BTN_CANCEL; _held &= ~BTN_DRAW; }
+}
 - (void)setCursorLocked:(BOOL)locked {
     if (_cursorLocked == locked) return;
     _cursorLocked = locked;
@@ -803,9 +927,91 @@ static MeshBuf build_viewmodel_mesh(void) {
         [NSCursor hide];
         _dx = 0.0f; _dy = 0.0f;
     } else {
-        if (_held & BTN_DRAW) { _edges |= BTN_CANCEL; _held &= ~BTN_DRAW; }
+        [self cancelBowDraw];
         CGAssociateMouseAndMouseCursorPosition(true);
         [NSCursor unhide];
+    }
+}
+- (void)setEditorCapture:(EdInputCapture)cap active:(BOOL)active {
+    _edActive = active;
+    _edWantMouse = cap.want_mouse ? YES : NO;
+    _edWantKbd = cap.want_kbd ? YES : NO;
+    _edWantText = cap.want_text ? YES : NO;
+    if (_edActive || _edWantMouse) {
+        [self cancelBowDraw];
+        _dx = 0.0f; _dy = 0.0f; _scrollDy = 0.0f;
+    }
+    if (_edActive || _edWantKbd || _edWantText) {
+        _held &= BTN_DRAW;
+        if (_edActive || _edWantMouse) _held = 0u;
+        _ctrlDown = NO; _cDown = NO;
+    }
+}
+- (void)consumeEdInput:(EdInput *)out {
+    *out = _edIn;
+    _edIn.dx = 0.0f;
+    _edIn.dy = 0.0f;
+    _edIn.scroll_x = 0.0f;
+    _edIn.scroll_y = 0.0f;
+    _edIn.magnify = 0.0f;
+    _edIn.rotate = 0.0f;
+    _edIn.pressed = 0u;
+    _edIn.released = 0u;
+    _edIn.key_count = 0u;
+    _edIn.clicks = 0u;
+    _edIn.precise_scroll = 0u;
+    _edIn.focus_lost = 0u;
+    _edIn.text_len = 0u;
+    _edIn.text_utf8[0] = '\0';
+}
+- (void)markEdFocusLost {
+    _edIn.focus_lost = 1u;
+    _edIn.buttons = 0u;
+    _edIn.held_nav = 0u;
+}
+- (void)recordEdMouse:(NSEvent *)e addDelta:(BOOL)addDelta {
+    NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+    CGFloat h = self.bounds.size.height;
+    _edIn.mx = (float)pt.x;
+    _edIn.my = (float)(h - pt.y);
+    if (addDelta) {
+        _edIn.dx += (float)e.deltaX;
+        _edIn.dy += (float)e.deltaY;
+    }
+    _edIn.mods = ed_mods_from_ns(e.modifierFlags);
+}
+- (void)recordEdKey:(NSEvent *)e down:(BOOL)down {
+    uint16_t kc = (uint16_t)e.keyCode;
+    uint32_t mods = ed_mods_from_ns(e.modifierFlags);
+    _edIn.mods = mods;
+    uint32_t nav = ed_nav_bit_for_key(kc);
+    if (nav) {
+        if (down) _edIn.held_nav |= nav;
+        else      _edIn.held_nav &= ~nav;
+    }
+    if (!down) return;
+    if (_edIn.key_count < 8u) {
+        _edIn.key_down[_edIn.key_count++] = kc;
+    }
+    if ((mods & (ED_MOD_CMD | ED_MOD_CTRL)) == 0u) {
+        NSString *chars = e.characters;
+        NSUInteger n = chars.length;
+        for (NSUInteger i = 0; i < n; i++) {
+            unichar ch = [chars characterAtIndex:i];
+            if (ch < 0x20u || ch == 0x7Fu || (ch >= 0xF700u && ch <= 0xF8FFu)) continue;
+            NSRange r = [chars rangeOfComposedCharacterSequenceAtIndex:i];
+            NSString *sub = [chars substringWithRange:r];
+            const char *u8 = sub.UTF8String;
+            if (u8) {
+                size_t len = strlen(u8);
+                if (len > 0u && (size_t)_edIn.text_len + len < sizeof(_edIn.text_utf8)) {
+                    memcpy(_edIn.text_utf8 + _edIn.text_len, u8, len);
+                    _edIn.text_len += (uint32_t)len;
+                    _edIn.text_utf8[_edIn.text_len] = '\0';
+                }
+            }
+            if (r.length > 1u) i += r.length - 1u;
+        }
     }
 }
 - (void)updateTrackingAreas {
@@ -834,6 +1040,8 @@ static MeshBuf build_viewmodel_mesh(void) {
     if (clicked) _mouseClicked = YES;
 }
 - (void)accumMouse:(NSEvent *)e {
+    [self recordEdMouse:e addDelta:YES];
+    if (_edActive || _edWantMouse) return;
     if (_menuMode || !_cursorLocked) {
         [self recordMenuCursor:e clicked:NO];
         return;
@@ -844,42 +1052,109 @@ static MeshBuf build_viewmodel_mesh(void) {
 - (void)mouseMoved:(NSEvent *)e { [self accumMouse:e]; }
 - (void)mouseDragged:(NSEvent *)e { [self accumMouse:e]; }
 - (void)rightMouseDragged:(NSEvent *)e { [self accumMouse:e]; }
+- (void)otherMouseDragged:(NSEvent *)e { [self recordEdMouse:e addDelta:YES]; }
 - (void)mouseDown:(NSEvent *)e {
+    [self recordEdMouse:e addDelta:NO];
+    _edIn.buttons |= ED_MB_LEFT;
+    _edIn.pressed |= ED_MB_LEFT;
+    if (e.clickCount > 0) _edIn.clicks = (uint8_t)MIN(e.clickCount, 3);
+    if (_edActive || _edWantMouse) return;
     if (_menuMode) { [self recordMenuCursor:e clicked:YES]; return; }
     if (!_cursorLocked) { [self setCursorLocked:YES]; return; }
     _held |= BTN_DRAW;
 }
-- (void)mouseUp:(NSEvent *)e { (void)e; _held &= ~BTN_DRAW; }
-- (void)rightMouseDown:(NSEvent *)e { (void)e; if (!_menuMode && _cursorLocked) _edges |= BTN_CANCEL; }
+- (void)mouseUp:(NSEvent *)e {
+    [self recordEdMouse:e addDelta:NO];
+    _edIn.buttons &= ~ED_MB_LEFT;
+    _edIn.released |= ED_MB_LEFT;
+    _held &= ~BTN_DRAW;
+}
+- (void)rightMouseDown:(NSEvent *)e {
+    [self recordEdMouse:e addDelta:NO];
+    _edIn.buttons |= ED_MB_RIGHT;
+    _edIn.pressed |= ED_MB_RIGHT;
+    if (_edActive || _edWantMouse) return;
+    if (!_menuMode && _cursorLocked) _edges |= BTN_CANCEL;
+}
+- (void)rightMouseUp:(NSEvent *)e {
+    [self recordEdMouse:e addDelta:NO];
+    _edIn.buttons &= ~ED_MB_RIGHT;
+    _edIn.released |= ED_MB_RIGHT;
+}
+- (void)otherMouseDown:(NSEvent *)e {
+    [self recordEdMouse:e addDelta:NO];
+    _edIn.buttons |= ED_MB_MIDDLE;
+    _edIn.pressed |= ED_MB_MIDDLE;
+}
+- (void)otherMouseUp:(NSEvent *)e {
+    [self recordEdMouse:e addDelta:NO];
+    _edIn.buttons &= ~ED_MB_MIDDLE;
+    _edIn.released |= ED_MB_MIDDLE;
+}
 - (void)scrollWheel:(NSEvent *)e {
-    if (_menuMode) return;
+    [self recordEdMouse:e addDelta:NO];
+    _edIn.scroll_x += (float)e.scrollingDeltaX;
+    _edIn.scroll_y += (float)e.scrollingDeltaY;
+    if (e.hasPreciseScrollingDeltas) _edIn.precise_scroll = 1u;
+    if (_edActive || _edWantMouse || _menuMode) return;
     float dy = (float)e.scrollingDeltaY;
     if (e.hasPreciseScrollingDeltas) dy *= 0.1f;
     _scrollDy += dy;
+}
+- (void)magnifyWithEvent:(NSEvent *)e {
+    _edIn.magnify += (float)e.magnification;
+    _edIn.mods = ed_mods_from_ns(e.modifierFlags);
+}
+- (void)rotateWithEvent:(NSEvent *)e {
+    _edIn.rotate += (float)e.rotation;
+    _edIn.mods = ed_mods_from_ns(e.modifierFlags);
 }
 - (void)syncFlyDown {
     if (_ctrlDown || _cDown) _held |= BTN_FLY_DOWN;
     else _held &= ~BTN_FLY_DOWN;
 }
 - (void)flagsChanged:(NSEvent *)e {
-    if (_menuMode) return;
+    _edIn.mods = ed_mods_from_ns(e.modifierFlags);
+    if (_edActive || _edWantKbd || _edWantText || _menuMode) {
+        _held &= ~BTN_SPRINT;
+        _ctrlDown = NO;
+        [self syncFlyDown];
+        return;
+    }
     if (e.modifierFlags & NSEventModifierFlagShift) _held |= BTN_SPRINT;
     else _held &= ~BTN_SPRINT;
     _ctrlDown = (e.modifierFlags & NSEventModifierFlagControl) != 0;
     [self syncFlyDown];
 }
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
-    if ((e.modifierFlags & NSEventModifierFlagCommand) != 0) {
+    if (e.type == NSEventTypeKeyDown && (e.modifierFlags & NSEventModifierFlagCommand) != 0) {
         NSString *s = e.charactersIgnoringModifiers.lowercaseString;
         if ([s isEqualToString:@"q"]) { _edges |= BTN_QUIT; return YES; }
+        [self recordEdKey:e down:YES];
+        return YES;
     }
     return [super performKeyEquivalent:e];
 }
 - (void)setKey:(NSEvent *)e down:(BOOL)down {
+    [self recordEdKey:e down:down];
     unsigned short kc = e.keyCode;
     NSString *s = e.charactersIgnoringModifiers.lowercaseString;
-    if (down && (e.modifierFlags & NSEventModifierFlagCommand) != 0 && [s isEqualToString:@"q"]) {
-        _edges |= BTN_QUIT;
+    if (down && (e.modifierFlags & NSEventModifierFlagCommand) != 0) {
+        if ([s isEqualToString:@"q"]) _edges |= BTN_QUIT;
+        return;
+    }
+    /* Tab, F1, and ` belong to ed_core (Play<->Edit toggle & developer console). */
+    if (kc == ED_KEY_TAB || kc == ED_KEY_F1 || kc == ED_KEY_GRAVE) return;
+    if (_edActive || _edWantKbd || _edWantText) {
+        if (!down) {
+            if (kc == 126 || [s isEqualToString:@"w"]) _held &= ~BTN_FWD;
+            else if (kc == 125 || [s isEqualToString:@"s"]) _held &= ~BTN_BACK;
+            else if (kc == 123 || [s isEqualToString:@"a"]) _held &= ~BTN_LEFT;
+            else if (kc == 124 || [s isEqualToString:@"d"]) _held &= ~BTN_RIGHT;
+            else if (kc == 49) _held &= ~BTN_JUMP;
+            else if ([s isEqualToString:@"e"]) _held &= ~BTN_FLY_UP;
+            else if ([s isEqualToString:@"c"]) { _cDown = NO; [self syncFlyDown]; }
+        }
         return;
     }
     if (down && !e.isARepeat && kc == 53) {
@@ -948,7 +1223,10 @@ static MeshBuf build_viewmodel_mesh(void) {
 }
 - (void)keyDown:(NSEvent *)e { [self setKey:e down:YES]; }
 - (void)keyUp:(NSEvent *)e { [self setKey:e down:NO]; }
-- (void)clearHeld { _held = 0u; _ctrlDown = NO; _cDown = NO; _dx = 0.0f; _dy = 0.0f; _scrollDy = 0.0f; }
+- (void)clearHeld {
+    _held = 0u; _ctrlDown = NO; _cDown = NO; _dx = 0.0f; _dy = 0.0f; _scrollDy = 0.0f;
+    [self markEdFocusLost];
+}
 - (BOOL)consumeDebugViewCycle { BOOL v = _cycleDebugView; _cycleDebugView = NO; return v; }
 - (BOOL)consumeToggleMute { BOOL v = _toggleMute; _toggleMute = NO; return v; }
 - (BOOL)consumeWindPulse { BOOL v = _windPulse; _windPulse = NO; return v; }
@@ -978,12 +1256,15 @@ static MeshBuf build_viewmodel_mesh(void) {
 // ---- Host Runner ----
 
 @interface BowRunner : NSObject <NSWindowDelegate> {
+@public
     BowConfig _cfg;
     NSString *_shotPath, *_shaderHint, *_benchHordeCsv, *_creaturesPath, *_dumpPbrPath;
     NSString *_dumpWavPath, *_recordPath, *_scriptPath;
+    NSString *_editorShotTarget, *_shotOutPath, *_replayPath, *_recordKeysPath;
+    NSString *_edRootDir;
     id<MTLDevice> _dev;
     id<MTLCommandQueue> _queue;
-    id<MTLLibrary> _lib, _pbrLib, _vfxLib, _hordeLib, _gameLib;
+    id<MTLLibrary> _lib, _pbrLib, _vfxLib, _hordeLib, _gameLib, _editorLib;
     ShaderPipeline *_sp;
     uint32_t _debugView, _spReloadGen, _spReloadErrors;
     dispatch_semaphore_t _sem;
@@ -1102,6 +1383,44 @@ static MeshBuf build_viewmodel_mesh(void) {
     float _scriptDrawRemain;
     BOOL _scriptReleaseNext;
 
+    /* v7 (3D Editor & Animation Studio) */
+    SpPsoHandle _hLabSky, _hLabDisc, _hLabSkirt, _hLabLure;
+    id<MTLRenderPipelineState> _pLabSky, _pLabDisc, _pLabSkirt, _pLabLure;
+    id<MTLBuffer> _dummyMatOvBuf;
+    id<MTLTexture> _dummySplatTex, _splatOv0Tex, _splatOv1Tex, _edScratchDepthTex;
+    char _edRootC[512], _edAssetsC[512], _edBuildC[512], _edCreaturesC[512];
+    uint32_t _shotWPt, _shotHPt;
+    float _shotDpr, _edLastDpr, _edTimeScale, _lastCpuMs;
+    EdHostBridge _edBridge;
+    EdProfilerSnap _edProfSnap;
+    EdRetireQueue _edRetire;
+    CreaturePack _edCreaturePack;
+    BOOL _edHasCreaturePack, _edReady, _edMetalReady, _edBrushReady;
+    EdMode _edPrevMode;
+    BOOL _edPrevConOpen, _edHasMoodOverride;
+    BowEdMood _edMoodOverride;
+    BOOL _edLabActive, _edLabStudio;
+    HordeLightEnv _edLabEnv;
+    EdLabStageGpu _edLabStage;
+    BOOL _edTerrDirty, _edTerrStrokeEnded;
+    BOOL _edBusMute[ED_MAX_AUDIO_BUSES];
+    float _edBusSavedGain[ED_MAX_AUDIO_BUSES];
+    HordeDeltaCmd _edPendingDeltas[256];
+    uint32_t _edPendingDeltaCount;
+    VfxEmitterCmd _edPendingVfx[32];
+    uint32_t _edPendingVfxCount;
+    HordeArrowSeg _edPendingArrows[16];
+    uint32_t _edPendingArrowCount, _edTestArrowSeq;
+    BOOL _edOrreryPreview;
+    uint32_t _edOrreryTier;
+    float _edOrreryHitAge;
+    BOOL _slotEdStudio[3];
+    BowFrame _edLastFrame;
+    EdCursorHint _edLastCursorHint;
+    uint64_t _edFrameCounter;
+    EdReplay _edCliReplay;
+    BOOL _edCliReplayActive, _edCliRecordActive, _edPendingCancelDraw;
+
     BOOL _headless, _quit, _didInitialLock, _didShutdown;
 
     NSWindow *_window;
@@ -1136,6 +1455,26 @@ static MeshBuf build_viewmodel_mesh(void) {
         if (cfg->dump_wav_path && cfg->dump_wav_path[0]) _dumpWavPath = [NSString stringWithUTF8String:cfg->dump_wav_path];
         if (cfg->record_path && cfg->record_path[0]) _recordPath = [NSString stringWithUTF8String:cfg->record_path];
         if (cfg->script_path && cfg->script_path[0]) _scriptPath = [NSString stringWithUTF8String:cfg->script_path];
+        if (cfg->editor_shot && cfg->editor_shot[0]) _editorShotTarget = [NSString stringWithUTF8String:cfg->editor_shot];
+        if (cfg->shot_out && cfg->shot_out[0]) _shotOutPath = [NSString stringWithUTF8String:cfg->shot_out];
+        if (cfg->replay_path && cfg->replay_path[0]) _replayPath = [NSString stringWithUTF8String:cfg->replay_path];
+        if (cfg->record_keys_path && cfg->record_keys_path[0]) _recordKeysPath = [NSString stringWithUTF8String:cfg->record_keys_path];
+        _shotDpr = (cfg->shot_dpr >= 0.5f && cfg->shot_dpr <= 4.0f) ? cfg->shot_dpr : 1.0f;
+        _edLastDpr = _shotDpr;
+        _edTimeScale = 1.0f;
+        _edPrevMode = ED_MODE_PLAY;
+        _edLastCursorHint = ED_CURSOR_ARROW;
+        if (cfg->shot_w_pt > 0u && cfg->shot_h_pt > 0u) {
+            _shotWPt = cfg->shot_w_pt;
+            _shotHPt = cfg->shot_h_pt;
+            _drawW = MAX(1u, (uint32_t)llround((double)_shotWPt * (double)_shotDpr));
+            _drawH = MAX(1u, (uint32_t)llround((double)_shotHPt * (double)_shotDpr));
+            _renderW = _drawW;
+            _renderH = _drawH;
+        } else {
+            _shotWPt = _drawW;
+            _shotHPt = _drawH;
+        }
         if (_recordPath) {
             /* libx264 yuv420p requires even pixel dimensions. */
             _drawW = MAX(2u, _drawW & ~1u);
@@ -1145,7 +1484,8 @@ static MeshBuf build_viewmodel_mesh(void) {
         }
         _debugView = MIN(cfg->debug_view, BOW_DBG_VIEW_COUNT - 1u);
         _headless = (cfg->headless || cfg->bench || cfg->demo_orrery || cfg->demo_blast ||
-                     _benchHordeCsv != nil || _dumpPbrPath != nil || _dumpWavPath != nil || _recordPath != nil) ? YES : NO;
+                     _benchHordeCsv != nil || _dumpPbrPath != nil || _dumpWavPath != nil ||
+                     _recordPath != nil || _editorShotTarget != nil) ? YES : NO;
         _hideHud = (cfg->hide_hud != 0u);
         _hideBow = (cfg->hide_bow != 0u);
         _clashActive = (cfg->demo_clash != 0u);
@@ -1167,7 +1507,7 @@ static MeshBuf build_viewmodel_mesh(void) {
 - (void)computeRenderSizeForDrawW:(uint32_t)dw h:(uint32_t)dh outW:(uint32_t *)ow outH:(uint32_t *)oh {
     dw = MAX(dw, 1u);
     dh = MAX(dh, 1u);
-    if (_headless || _cfg.native_res != 0u || (dw <= BOW_CAP_W && dh <= BOW_CAP_H)) {
+    if ((_headless && _cfg.force_render_cap == 0u) || _cfg.native_res != 0u || (dw <= BOW_CAP_W && dh <= BOW_CAP_H)) {
         *ow = dw;
         *oh = dh;
         return;
@@ -1288,6 +1628,21 @@ static MeshBuf build_viewmodel_mesh(void) {
     }
     if (!_gameLib) {
         fprintf(stderr, "bow: [ShaderForge] missing game.metallib\n");
+        return NO;
+    }
+    _edRootDir = rootDir;
+    _editorLib = sp_get_library(_sp, "editor");
+    if (!_editorLib) {
+        NSString *ep = [self findMetallibPathNamed:@"editor.metallib"];
+        if (ep && sp_load_library(_sp, "editor", ep.UTF8String, NULL, &err)) {
+            _editorLib = sp_get_library(_sp, "editor");
+        }
+    }
+    if (!_editorLib) {
+        _editorLib = [self loadMetallibNamed:@"editor.metallib"];
+    }
+    if (!_editorLib && (_cfg.editor_mode != 0u || _editorShotTarget != nil)) {
+        fprintf(stderr, "bow: [ShaderForge] missing editor.metallib\n");
         return NO;
     }
     SpStats st = sp_get_stats(_sp);
@@ -1449,6 +1804,11 @@ static MeshBuf build_viewmodel_mesh(void) {
         if (_hudReady) (void)bow_hud_set_library(&_hud, _gameLib);
     }
 
+    _pLabSky   = _hLabSky   ? sp_get_render(_sp, _hLabSky)   : nil;
+    _pLabDisc  = _hLabDisc  ? sp_get_render(_sp, _hLabDisc)  : nil;
+    _pLabSkirt = _hLabSkirt ? sp_get_render(_sp, _hLabSkirt) : nil;
+    _pLabLure  = _hLabLure  ? sp_get_render(_sp, _hLabLure)  : nil;
+
     _pGtaoMain = _hGtaoMain ? sp_get_compute(_sp, _hGtaoMain) : nil;
     _pGtaoBlur = _hGtaoBlur ? sp_get_compute(_sp, _hGtaoBlur) : nil;
     _pVolSun   = _hVolSun   ? sp_get_compute(_sp, _hVolSun)   : nil;
@@ -1496,6 +1856,18 @@ static MeshBuf build_viewmodel_mesh(void) {
     _dummyVolTex = [_dev newTextureWithDescriptor:td];
     if (!_dummyVolTex) return NO;
     [_dummyVolTex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:zero8 bytesPerRow:8];
+
+    // v7 editor PBR override identity buffer (14 * 32 B = 448 B) & 1x1 zero splat dummy.
+    {
+        EdMatOverride ident[ED_MAT_OVERRIDE_COUNT];
+        for (uint32_t i = 0u; i < ED_MAT_OVERRIDE_COUNT; i++) ident[i] = ed_mat_override_default();
+        _dummyMatOvBuf = [_dev newBufferWithBytes:ident length:sizeof(ident) options:MTLResourceStorageModeShared];
+        if (!_dummyMatOvBuf) return NO;
+        td.pixelFormat = MTLPixelFormatRGBA8Unorm;
+        _dummySplatTex = [_dev newTextureWithDescriptor:td];
+        if (!_dummySplatTex) return NO;
+        [_dummySplatTex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:zero8 bytesPerRow:4];
+    }
 
     // depthTex fallback: 1x1 Depth32Float, cleared to 1.0.
     MTLTextureDescriptor *dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:1 height:1 mipmapped:NO];
@@ -1925,6 +2297,20 @@ static MeshBuf build_viewmodel_mesh(void) {
     [self computeRenderSizeForDrawW:dw h:dh outW:&rw outH:&rh];
     _drawW = dw; _drawH = dh;
 
+    if (!_edScratchDepthTex || _edScratchDepthTex.width != dw || _edScratchDepthTex.height != dh) {
+        MTLTextureDescriptor *ed = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:dw height:dh mipmapped:NO];
+        ed.storageMode = MTLStorageModeMemoryless;
+        ed.usage = MTLTextureUsageRenderTarget;
+        _edScratchDepthTex = [_dev newTextureWithDescriptor:ed];
+        if (!_edScratchDepthTex) return NO;
+    }
+    if (_headless && (!_offTex || _offTex.width != dw || _offTex.height != dh)) {
+        MTLTextureDescriptor *od = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB width:dw height:dh mipmapped:NO];
+        od.storageMode = MTLStorageModeShared;
+        od.usage = MTLTextureUsageRenderTarget;
+        _offTex = [_dev newTextureWithDescriptor:od];
+        if (!_offTex) return NO;
+    }
     if (_hdrTex && _depthTex && rw == _renderW && rh == _renderH && (!_headless || _offTex)) {
         return YES;
     }
@@ -2096,6 +2482,27 @@ static MeshBuf build_viewmodel_mesh(void) {
             [self stopLoop];
             break;
         case HUD_ACT_OPEN_EDITOR:
+            if (_edReady) {
+                if (_curMode == BOW_MODE_TITLE) {
+                    if (!_cfg.has_cam && !_cfg.has_cam3) [self resetPoseToSpawn];
+                    (void)bow_v6_set_mode(_world, BOW_MODE_SANDBOX);
+                    (void)bow_v6_unlock_all(_world);
+                    _curMode = BOW_MODE_SANDBOX;
+                } else if (_curMode == BOW_MODE_PAUSED) {
+                    uint32_t lastSlot = (_frameIdx > 0u) ? ((_frameIdx - 1u) % 3u) : 0u;
+                    uint32_t pm = _slotHud[lastSlot].prev_mode;
+                    if (pm != BOW_MODE_STORY && pm != BOW_MODE_SANDBOX) pm = BOW_MODE_SANDBOX;
+                    (void)bow_v6_set_mode(_world, pm);
+                    _curMode = pm;
+                }
+                [_view setMenuMode:NO];
+                [_view cancelBowDraw];
+                [_view setCursorLocked:NO];
+                _edPendingCancelDraw = YES;
+                ed_core_set_mode(ED_MODE_EDIT);
+                _edPrevMode = ED_MODE_EDIT;
+            }
+            break;
         case HUD_ACT_NONE:
         default:
             break;
@@ -2274,7 +2681,8 @@ static MeshBuf build_viewmodel_mesh(void) {
         mode = BOW_MODE_TITLE;
     } else if (_cfg.demo_shrine >= 0 || _cfg.demo_finale > 0u || _cfg.story_mode != 0u) {
         mode = BOW_MODE_STORY;
-    } else if (_cfg.sandbox_mode != 0u || _cfg.no_title != 0u || _cfg.demo_clash != 0u || _headless) {
+    } else if (_cfg.sandbox_mode != 0u || _cfg.no_title != 0u || _cfg.demo_clash != 0u ||
+               _cfg.editor_mode != 0u || _editorShotTarget != nil || _headless) {
         mode = BOW_MODE_SANDBOX;
     }
     (void)bow_v6_set_mode(_world, mode);
@@ -2414,6 +2822,14 @@ static MeshBuf build_viewmodel_mesh(void) {
     _hSealNode       = [self registerRenderPSO:"game.seal_node"        lib:"game" vs:"seal_node_vs"        fs:"seal_node_fs"     color:hdr depth:dep samples:4 blend:3 rgbOnly:YES hasDebugView:NO debugView:0u];
     if (!_hHeroPropShadow || !_hHeroProp || !_hShrineBeam || !_hWindGuide ||
         !_hAllyVolley || !_hWeatherMote || !_hOrb || !_hSealNode) return NO;
+
+    /* v7 editor.metallib 128 m studio stage PSOs (lab_stage.metal). */
+    if (_editorLib && sp_get_library(_sp, "editor")) {
+        _hLabSky   = [self registerRenderPSO:"ed.lab_sky"   lib:"editor" vs:"lab_sky_vs"        fs:"lab_sky_fs"        color:hdr depth:dep samples:4 blend:0 rgbOnly:NO hasDebugView:NO debugView:0u];
+        _hLabDisc  = [self registerRenderPSO:"ed.lab_disc"  lib:"editor" vs:"lab_disc_vs"       fs:"lab_disc_fs"       color:hdr depth:dep samples:4 blend:0 rgbOnly:NO hasDebugView:NO debugView:0u];
+        _hLabSkirt = [self registerRenderPSO:"ed.lab_skirt" lib:"editor" vs:"lab_disc_skirt_vs" fs:"lab_disc_skirt_fs" color:hdr depth:dep samples:4 blend:0 rgbOnly:NO hasDebugView:NO debugView:0u];
+        _hLabLure  = [self registerRenderPSO:"ed.lab_lure"  lib:"editor" vs:"lab_lure_vs"       fs:"lab_lure_fs"       color:hdr depth:dep samples:4 blend:0 rgbOnly:NO hasDebugView:NO debugView:0u];
+    }
 
     if (_cfg.no_gtao == 0u) {
         _hGtaoMain = [self registerComputePSO:"bow.gtao_main" lib:"pbr" fn:"gtao_main_cs"];
@@ -2568,7 +2984,1061 @@ static MeshBuf build_viewmodel_mesh(void) {
     _lastStats.prop_count = _totalProps;
     _lastStats.grass_count = _grassCount;
     _lastStats.pollen_count = BOW_POLLEN_COUNT;
+
+    if (![self setupEditor]) {
+        if (_cfg.editor_mode != 0u || _editorShotTarget != nil) {
+            fprintf(stderr, "bow: setupEditor failed\n");
+            return NO;
+        }
+    }
     return YES;
+}
+
+/* ============================================================================
+ * v7 3D Editor & Animation Studio — EdHostBridge & EdConsoleHooks
+ * ============================================================================ */
+
+static BowRunner *ed_runner(void *u) { return (__bridge BowRunner *)u; }
+
+static uint32_t ed_story_get_act(void *u, uint32_t *out_ch, uint32_t *out_cnt) {
+    BowRunner *r = ed_runner(u);
+    uint32_t s = (r->_frameIdx > 0u) ? ((r->_frameIdx - 1u) % 3u) : 0u;
+    uint32_t ch = r->_slotHud[s].chapter;
+    if (ch < 1u) ch = 1u;
+    if (out_ch) *out_ch = ch;
+    if (out_cnt) *out_cnt = 5u;
+    return ch;
+}
+static void ed_story_set_act(void *u, uint32_t act, uint32_t chapter) {
+    BowRunner *r = ed_runner(u);
+    uint32_t ch = chapter >= 1u ? chapter : (act >= 1u ? act : 1u);
+    if (ch > 5u) ch = 5u;
+    if (r->_world) (void)bow_v6_jump_chapter(r->_world, ch);
+}
+static uint32_t ed_story_get_shrine_mask(void *u) {
+    BowRunner *r = ed_runner(u);
+    uint32_t s = (r->_frameIdx > 0u) ? ((r->_frameIdx - 1u) % 3u) : 0u;
+    return r->_slotHud[s].shrines_lit_mask;
+}
+static void ed_story_set_shrine_lit(void *u, uint32_t idx, bool lit) {
+    BowRunner *r = ed_runner(u);
+    if (r->_world && lit && idx < BOW_MAX_SHRINES) {
+        (void)bow_v6_purify_shrine(r->_world, idx);
+    }
+}
+static uint32_t ed_story_get_relic_mask(void *u, uint32_t *out_total) {
+    BowRunner *r = ed_runner(u);
+    uint32_t s = (r->_frameIdx > 0u) ? ((r->_frameIdx - 1u) % 3u) : 0u;
+    if (out_total) *out_total = r->_slotRelicCount[s] > 0u ? r->_slotRelicCount[s] : 10u;
+    return r->_slotHud[s].relics_mask;
+}
+static void ed_story_set_relic_found(void *u, uint32_t idx, bool found) {
+    (void)u; (void)idx; (void)found;
+}
+static void ed_story_trigger_cheat(void *u, uint32_t cheat_id, float val) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world) return;
+    switch (cheat_id) {
+        case 0u: (void)bow_v6_unlock_all(r->_world); break;
+        case 1u:
+            for (uint32_t i = 0u; i < BOW_MAX_SHRINES; i++) (void)bow_v6_purify_shrine(r->_world, i);
+            break;
+        case 2u: {
+            uint32_t ph = (uint32_t)clampf_bow(val, 1.0f, 4.0f);
+            (void)bow_v6_trigger_boss_phase(r->_world, ph);
+            break;
+        }
+        case 3u: (void)bow_v3_trigger_orrery_hit(r->_world, 1u); break;
+        case 4u: (void)bow_v6_set_mood_override(r->_world, (int32_t)BOW_MOOD_RADIANT_DAWN); break;
+        default: break;
+    }
+}
+static void ed_story_get_director(void *u, uint32_t *out_phase, float *out_int,
+                                  float *out_time_s, uint32_t *out_wave) {
+    BowRunner *r = ed_runner(u);
+    uint32_t s = (r->_frameIdx > 0u) ? ((r->_frameIdx - 1u) % 3u) : 0u;
+    if (out_phase) *out_phase = r->_slotHud[s].boss_phase;
+    if (out_int) {
+        *out_int = r->_trailerIntensityOverride >= 0.0f
+            ? r->_trailerIntensityOverride
+            : r->_slotAudioFrame[s].trailer_intensity;
+    }
+    if (out_time_s) *out_time_s = r->_slotHud[s].elapsed_s;
+    if (out_wave) *out_wave = r->_slotHud[s].chapter;
+}
+static void ed_story_set_director_intensity(void *u, float intensity) {
+    BowRunner *r = ed_runner(u);
+    r->_trailerIntensityOverride = intensity < 0.0f ? -1.0f : clampf_bow(intensity, 0.0f, 1.0f);
+}
+static const char *ed_story_get_lore_text(void *u, uint32_t entry_id, const char **out_title) {
+    BowRunner *r = ed_runner(u);
+    const BowLoreEntry *e = bow_lore_find(&r->_lore, entry_id);
+    if (!e && entry_id < r->_lore.entry_count) e = &r->_lore.entries[entry_id];
+    if (!e) { if (out_title) *out_title = NULL; return NULL; }
+    if (out_title) *out_title = e->title;
+    return e->line;
+}
+static void ed_story_preview_lore(void *u, uint32_t entry_id) {
+    BowRunner *r = ed_runner(u);
+    const BowLoreEntry *e = bow_lore_find(&r->_lore, entry_id);
+    if (e) ed_core_log(ED_CON_LVL_INFO, ED_CON_CAT_GEN, "Lore [%u] %s: %s", entry_id, e->title, e->line);
+}
+static void ed_story_teleport_player(void *u, const float pos[4], float yaw_rad) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world || !pos) return;
+    uint32_t gm = (r->_edLastFrame.flags & FLAG_GOD_MODE) ? 1u : 0u;
+    (void)bow_v3_set_pose3(r->_world, pos[0], pos[1], pos[2], yaw_rad, 0.0f, gm);
+    r->_hasPrevCam = NO;
+}
+
+static float *ed_mix_field(BowAudioMix *m, EdAudioBus bus) {
+    switch (bus) {
+        case ED_BUS_MASTER: return &m->master;
+        case ED_BUS_SFX:    return &m->sfx;
+        case ED_BUS_MUSIC:  return &m->music;
+        case ED_BUS_AMB:    return &m->ambience;
+        case ED_BUS_REVERB: return &m->reverb;
+        default:            return &m->master;
+    }
+}
+static float ed_audio_get_gain(void *u, EdAudioBus bus) {
+    BowRunner *r = ed_runner(u);
+    BowAudioMix m = audio_mix_default();
+    if (r->_audio) audio_mac_get_mix(r->_audio, &m);
+    if ((uint32_t)bus < ED_MAX_AUDIO_BUSES && r->_edBusMute[bus]) return r->_edBusSavedGain[bus];
+    return *ed_mix_field(&m, bus);
+}
+static void ed_audio_set_gain(void *u, EdAudioBus bus, float gain01) {
+    BowRunner *r = ed_runner(u);
+    float g = clampf_bow(gain01, 0.0f, 2.0f);
+    if ((uint32_t)bus < ED_MAX_AUDIO_BUSES) {
+        r->_edBusSavedGain[bus] = g;
+        if (r->_edBusMute[bus]) return;
+    }
+    if (!r->_audio) return;
+    BowAudioMix m = audio_mix_default();
+    audio_mac_get_mix(r->_audio, &m);
+    *ed_mix_field(&m, bus) = g;
+    audio_mac_set_mix(r->_audio, &m);
+}
+static bool ed_audio_get_mute(void *u, EdAudioBus bus) {
+    BowRunner *r = ed_runner(u);
+    if (bus == ED_BUS_MASTER) return r->_muted ? true : false;
+    return ((uint32_t)bus < ED_MAX_AUDIO_BUSES) ? (r->_edBusMute[bus] ? true : false) : false;
+}
+static void ed_audio_set_mute(void *u, EdAudioBus bus, bool mute) {
+    BowRunner *r = ed_runner(u);
+    if ((uint32_t)bus >= ED_MAX_AUDIO_BUSES) return;
+    if (bus == ED_BUS_MASTER) {
+        r->_muted = mute ? YES : NO;
+        r->_edBusMute[0] = r->_muted;
+        if (r->_audio) audio_mac_set_muted(r->_audio, mute);
+        return;
+    }
+    if (!r->_audio) { r->_edBusMute[bus] = mute ? YES : NO; return; }
+    BowAudioMix m = audio_mix_default();
+    audio_mac_get_mix(r->_audio, &m);
+    float *fp = ed_mix_field(&m, bus);
+    if (mute && !r->_edBusMute[bus]) {
+        r->_edBusSavedGain[bus] = *fp;
+        *fp = 0.0f;
+    } else if (!mute && r->_edBusMute[bus]) {
+        *fp = r->_edBusSavedGain[bus] > 0.0f ? r->_edBusSavedGain[bus] : 0.85f;
+    }
+    r->_edBusMute[bus] = mute ? YES : NO;
+    audio_mac_set_mix(r->_audio, &m);
+}
+static void ed_audio_get_meters(void *u, EdAudioBus bus, float *out_l, float *out_r) {
+    BowRunner *r = ed_runner(u);
+    BowAudioMeters mt;
+    memset(&mt, 0, sizeof(mt));
+    if (r->_audio) audio_mac_get_meters(r->_audio, &mt);
+    uint32_t bi = MIN((uint32_t)bus, (uint32_t)(BOW_MIX_COUNT - 1));
+    if (out_l) *out_l = mt.peak_l[bi];
+    if (out_r) *out_r = mt.peak_r[bi];
+}
+static void ed_audio_play_sfx(void *u, uint32_t sfx_id, float gain, float pitch) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_audio) return;
+    BowAudioEvent ev = {
+        .px = 0.0f, .py = 0.0f, .pz = 0.0f,
+        .gain = clampf_bow(gain, 0.0f, 2.0f),
+        .pitch = pitch > 0.05f ? clampf_bow(pitch, 0.25f, 4.0f) : 1.0f,
+        .param = 0.0f,
+        .cue_id = sfx_id,
+        .meta = bow_audio_pack_event_meta(AUDIO_BUS_SFX, AUDIO_PRIO_HIGH, BOW_AE_FLAG_2D, sfx_id),
+    };
+    (void)audio_mac_push_events(r->_audio, &ev, 1u);
+}
+static void ed_audio_stop_all(void *u) {
+    BowRunner *r = ed_runner(u);
+    if (r->_audio && audio_mac_dsp(r->_audio)) {
+        audio_dsp_reset(audio_mac_dsp(r->_audio), r->_cfg.seed);
+    }
+}
+static const char *ed_audio_sfx_name(void *u, uint32_t sfx_id) {
+    (void)u;
+    static const char *const kNames[] = {
+        "None", "Bow Draw", "Bow Loose", "Perfect Glint", "Arrow Whoosh", "Hit Dirt",
+        "Hit Stone", "Hit Wood", "Hit Flesh", "Hit Crit", "Bullseye", "Solar Blast",
+        "Vortex Hum", "Gale Volley", "Storm Arc", "Rime Freeze", "Orrery Ring", "Orrery Core",
+        "Shrine Chime", "Shrine Purify", "Relic Pickup", "Dash", "UI Hover", "UI Click"
+    };
+    uint32_t n = (uint32_t)(sizeof(kNames) / sizeof(kNames[0]));
+    return sfx_id < n ? kNames[sfx_id] : "SFX";
+}
+static uint32_t ed_audio_active_voices(void *u) {
+    BowRunner *r = ed_runner(u);
+    BowAudioMeters mt;
+    memset(&mt, 0, sizeof(mt));
+    if (r->_audio) audio_mac_get_meters(r->_audio, &mt);
+    return mt.active_voices;
+}
+
+static void ed_cb_set_cursor_locked(void *u, bool locked) {
+    BowRunner *r = ed_runner(u);
+    if (r->_headless || !r->_view) return;
+    if (!locked) {
+        [r->_view cancelBowDraw];
+        r->_edPendingCancelDraw = YES;
+        [r->_view setCursorLocked:NO];
+    } else if (!is_menu_mode(r->_curMode) && !ed_console_is_open(ed_core_console())) {
+        [r->_view setCursorLocked:YES];
+    }
+}
+static void ed_cb_set_cursor_hint(void *u, EdCursorHint hint) {
+    BowRunner *r = ed_runner(u);
+    if (r->_headless || hint == r->_edLastCursorHint) return;
+    r->_edLastCursorHint = hint;
+    NSCursor *c = [NSCursor arrowCursor];
+    switch (hint) {
+        case ED_CURSOR_IBEAM:     c = [NSCursor IBeamCursor]; break;
+        case ED_CURSOR_HAND:      c = [NSCursor pointingHandCursor]; break;
+        case ED_CURSOR_RESIZE_EW: c = [NSCursor resizeLeftRightCursor]; break;
+        case ED_CURSOR_RESIZE_NS: c = [NSCursor resizeUpDownCursor]; break;
+        case ED_CURSOR_CROSSHAIR: c = [NSCursor crosshairCursor]; break;
+        case ED_CURSOR_ARROW:
+        default:                  c = [NSCursor arrowCursor]; break;
+    }
+    [c set];
+}
+static void ed_cb_set_debug_view(void *u, uint32_t view_idx) {
+    BowRunner *r = ed_runner(u);
+    uint32_t dv = MIN(view_idx, BOW_DBG_VIEW_COUNT - 1u);
+    if (dv != r->_debugView && [r ensureDebugViewPSOs:dv]) {
+        r->_debugView = dv;
+        [r refreshActivePSOs];
+    }
+}
+static void ed_cb_apply_mood(void *u, const BowEdMood *mood) {
+    BowRunner *r = ed_runner(u);
+    if (!mood) { r->_edHasMoodOverride = NO; return; }
+    r->_edMoodOverride = *mood;
+    r->_edHasMoodOverride = YES;
+}
+static void ed_cb_set_orrery_preview(void *u, uint32_t tier, float hit_age_s, bool erupt) {
+    BowRunner *r = ed_runner(u);
+    r->_edOrreryPreview = YES;
+    r->_edOrreryTier = MIN(tier, 3u);
+    r->_edOrreryHitAge = hit_age_s;
+    if (erupt && r->_world) (void)bow_v3_trigger_orrery_hit(r->_world, tier >= 2u ? 1u : 0u);
+}
+static void ed_cb_spawn_vfx_hero(void *u, uint32_t fx_id, const float pos[4],
+                                 const float dir[4], float scale) {
+    BowRunner *r = ed_runner(u);
+    if (!pos || r->_edPendingVfxCount >= 32u) return;
+    VfxEmitterCmd c;
+    memset(&c, 0, sizeof(c));
+    c.p0x = c.p1x = pos[0];
+    c.p0y = c.p1y = pos[1];
+    c.p0z = c.p1z = pos[2];
+    c.radius = 0.25f;
+    c.scale = scale > 0.01f ? scale : 1.0f;
+    if (dir) { c.vx = dir[0] * 6.0f; c.vy = dir[1] * 6.0f; c.vz = dir[2] * 6.0f; }
+    c.speed_scale = 1.0f;
+    c.meta = (fx_id & 0xFFu) | (127u << 25);
+    c.count = 64u;
+    c.seed = (uint32_t)(r->_edFrameCounter * 2654435761u) ^ fx_id;
+    r->_edPendingVfx[r->_edPendingVfxCount++] = c;
+}
+static void ed_cb_upload_vfx_catalog(void *u, const VfxEffectDesc *descs, uint32_t count) {
+    BowRunner *r = ed_runner(u);
+    if (r->_vfx && descs && count > 0u) {
+        (void)vfx_update_catalog(r->_vfx, descs, count);
+    }
+}
+static void ed_cb_mark_terrain_dirty(void *u, uint32_t tx0, uint32_t tz0,
+                                     uint32_t tx1, uint32_t tz1, bool stroke_ended) {
+    (void)tx0; (void)tz0; (void)tx1; (void)tz1;
+    BowRunner *r = ed_runner(u);
+    r->_edTerrDirty = YES;
+    if (stroke_ended) r->_edTerrStrokeEnded = YES;
+}
+static void ed_cb_upload_splat(void *u, const uint8_t *rgba, uint32_t dim, uint32_t layers) {
+    BowRunner *r = ed_runner(u);
+    if (!rgba || dim == 0u || layers == 0u || !r->_dev) return;
+    const size_t sliceBytes = (size_t)dim * (size_t)dim * 4u;
+    const NSUInteger bpr = (NSUInteger)dim * 4u;
+    if (!r->_splatOv0Tex || r->_splatOv0Tex.width != dim || r->_splatOv0Tex.height != dim) {
+        if (r->_splatOv0Tex) {
+            id<MTLResource> old = r->_splatOv0Tex;
+            (void)ed_retire_push(&r->_edRetire, r->_edFrameCounter, &old, 1u);
+        }
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:dim height:dim mipmapped:NO];
+        td.storageMode = MTLStorageModeShared;
+        td.usage = MTLTextureUsageShaderRead;
+        r->_splatOv0Tex = [r->_dev newTextureWithDescriptor:td];
+    }
+    if (r->_splatOv0Tex) {
+        [r->_splatOv0Tex replaceRegion:MTLRegionMake2D(0, 0, dim, dim) mipmapLevel:0 withBytes:rgba bytesPerRow:bpr];
+    }
+    if (layers >= 2u) {
+        if (!r->_splatOv1Tex || r->_splatOv1Tex.width != dim || r->_splatOv1Tex.height != dim) {
+            if (r->_splatOv1Tex) {
+                id<MTLResource> old = r->_splatOv1Tex;
+                (void)ed_retire_push(&r->_edRetire, r->_edFrameCounter, &old, 1u);
+            }
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:dim height:dim mipmapped:NO];
+            td.storageMode = MTLStorageModeShared;
+            td.usage = MTLTextureUsageShaderRead;
+            r->_splatOv1Tex = [r->_dev newTextureWithDescriptor:td];
+        }
+        if (r->_splatOv1Tex) {
+            [r->_splatOv1Tex replaceRegion:MTLRegionMake2D(0, 0, dim, dim) mipmapLevel:0 withBytes:(rgba + sliceBytes) bytesPerRow:bpr];
+        }
+    }
+}
+static void ed_cb_upload_scatter(void *u, const EdScatterInstGpu *insts, uint32_t count) {
+    (void)u; (void)insts; (void)count;
+}
+static void ed_cb_upload_props(void *u, const BowProp *props, uint32_t count) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_dev) return;
+    uint32_t n = MIN(count, ED_MAX_PROPS);
+    BowProp *buckets = (BowProp *)malloc(sizeof(BowProp) * (size_t)PROP_KIND_COUNT * (size_t)MAX(n, 1u));
+    if (!buckets) return;
+    uint32_t bcnt[PROP_KIND_COUNT] = {0};
+    for (uint32_t i = 0u; i < n && props; i++) {
+        uint32_t kd = props[i].kind;
+        if (kd < PROP_KIND_COUNT) {
+            buckets[(size_t)kd * (size_t)MAX(n, 1u) + bcnt[kd]++] = props[i];
+        }
+    }
+    id<MTLResource> oldRes[PROP_KIND_COUNT] = {nil};
+    uint32_t oldCnt = 0u;
+    for (uint32_t kd = 0u; kd < PROP_KIND_COUNT; kd++) {
+        if (r->_propInst[kd]) oldRes[oldCnt++] = r->_propInst[kd];
+        r->_propInstCount[kd] = bcnt[kd];
+        if (bcnt[kd] > 0u) {
+            r->_propInst[kd] = [r->_dev newBufferWithBytes:&buckets[(size_t)kd * (size_t)MAX(n, 1u)]
+                                                    length:sizeof(BowProp) * (size_t)bcnt[kd]
+                                                   options:MTLResourceStorageModeShared];
+        } else {
+            r->_propInst[kd] = nil;
+        }
+    }
+    if (oldCnt > 0u) (void)ed_retire_push(&r->_edRetire, r->_edFrameCounter, oldRes, oldCnt);
+    free(buckets);
+    r->_totalProps = n;
+    r->_lastStats.prop_count = n;
+    if (r->_world && props) {
+        (void)bow_ed_props_replace(r->_world, props, MIN(n, BOW_MAX_PROPS));
+    }
+}
+static void ed_cb_upload_platforms(void *u, const BowPlatform *plats, uint32_t count) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_dev) return;
+    uint32_t n = MIN(count, BOW_MAX_PLATFORMS);
+    if (n > 0u && plats) memcpy(r->_plats, plats, sizeof(BowPlatform) * (size_t)n);
+    r->_platCount = n;
+    PlatformMeshBank nb = {0};
+    if (platform_mesh_build(r->_dev, r->_plats, n, &nb)) {
+        id<MTLResource> oldRes[2] = { r->_platMesh.vb, r->_platMesh.ib };
+        (void)ed_retire_push(&r->_edRetire, r->_edFrameCounter, oldRes, 2u);
+        r->_platMesh = nb;
+    }
+    if (r->_world) {
+        (void)bow_ed_platforms_replace(r->_world, r->_plats, n);
+    }
+}
+static bool ed_cb_sample_depth_cpu(void *u, float uv_u, float uv_v, float *out_d) {
+    (void)u; (void)uv_u; (void)uv_v; (void)out_d;
+    return false;
+}
+static void ed_cb_push_horde_delta(void *u, const HordeDeltaCmd *cmd) {
+    BowRunner *r = ed_runner(u);
+    if (!cmd || r->_edPendingDeltaCount >= 256u) return;
+    r->_edPendingDeltas[r->_edPendingDeltaCount++] = *cmd;
+}
+static void ed_cb_upload_arch_specs(void *u, const HordeArchSpec *specs,
+                                    const HordeArchVisual *vis, uint32_t count) {
+    (void)vis;
+    BowRunner *r = ed_runner(u);
+    if (r->_horde && specs && count > 0u) {
+        horde_update_arch_specs(r->_horde, specs, count);
+    }
+}
+static bool ed_cb_horde_hot_patch_bat(void *u, uint32_t arch, uint32_t clip_idx,
+                                      const uint16_t *f16_mats, uint32_t mat_count) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_horde || !f16_mats || mat_count == 0u) return false;
+    if (!r->_edHasCreaturePack || arch >= HORDE_ARCH_COUNT || clip_idx >= BCR_CLIP_COUNT) return false;
+    uint32_t firstMat = r->_edCreaturePack.archMeta[arch].clips[clip_idx].first_mat;
+    return horde_hot_swap_bat(r->_horde, arch, f16_mats, (size_t)mat_count * BCR_BONE_MAT_BYTES, firstMat);
+}
+static bool ed_cb_horde_hot_swap_pack(void *u, const void *bcr_bytes, size_t bcr_len,
+                                      uint32_t dirty_arch_mask, bool rebake_impostors) {
+    (void)rebake_impostors;
+    BowRunner *r = ed_runner(u);
+    if (!r->_horde) return false;
+    const char *path = r->_edCreaturesC[0] ? r->_edCreaturesC : "build/creatures.bcr";
+    if (bcr_bytes && bcr_len > 0u) {
+        char err[128] = {0};
+        if (!ed_persist_write_atomic(path, bcr_bytes, bcr_len, false, NULL, err, sizeof(err))) {
+            ed_core_log(ED_CON_LVL_ERR, ED_CON_CAT_GEN, "BCR write failed: %s", err);
+            return false;
+        }
+    }
+    bool ok = horde_hot_swap_pack(r->_horde, path, dirty_arch_mask);
+    if (ok && r->_dev) {
+        CreaturePack np = {0};
+        if (creature_pack_load(r->_dev, path, &np)) {
+            if (r->_edHasCreaturePack) {
+                id<MTLResource> oldRes[4] = {
+                    r->_edCreaturePack.vb, r->_edCreaturePack.ib,
+                    r->_edCreaturePack.batBuf, r->_edCreaturePack.archMetaBuf
+                };
+                (void)ed_retire_push(&r->_edRetire, r->_edFrameCounter, oldRes, 4u);
+            }
+            r->_edCreaturePack = np;
+            r->_edHasCreaturePack = YES;
+        }
+    }
+    return ok;
+}
+static void ed_cb_set_lab_active(void *u, bool active, bool studio_mode,
+                                 const HordeLightEnv *env, const EdLabStageGpu *stage) {
+    BowRunner *r = ed_runner(u);
+    r->_edLabActive = active ? YES : NO;
+    r->_edLabStudio = studio_mode ? YES : NO;
+    if (env) r->_edLabEnv = *env;
+    if (stage) {
+        r->_edLabStage = *stage;
+        if (r->_horde) {
+            uint32_t fl = (stage->flags >> 8u) & 0x7u;
+            horde_set_force_lod(r->_horde, (active && fl >= 1u && fl <= 4u) ? (int32_t)(fl - 1u) : -1);
+        }
+    } else if (!active && r->_horde) {
+        horde_set_force_lod(r->_horde, -1);
+    }
+}
+static void ed_cb_fire_test_arrow(void *u, uint32_t arrow_kind, const float orig[4],
+                                  const float dir[4], bool aim_weakpoint) {
+    (void)aim_weakpoint;
+    BowRunner *r = ed_runner(u);
+    if (!orig || !dir || r->_edPendingArrowCount >= 16u) return;
+    HordeArrowSeg seg;
+    memset(&seg, 0, sizeof(seg));
+    seg.px = orig[0]; seg.py = orig[1]; seg.pz = orig[2];
+    seg.r_body_pad = 0.14f;
+    seg.dx = dir[0] * 48.0f; seg.dy = dir[1] * 48.0f; seg.dz = dir[2] * 48.0f;
+    seg.aoe_radius = (arrow_kind == 1u) ? 5.5f : 0.0f;
+    seg.arrow_id = 0x70000000u + (++r->_edTestArrowSeq);
+    seg.flags_pierce = (arrow_kind & 0xFu) | (4u << 4);
+    seg.damage = 120;
+    seg.knockback = 12.0f;
+    for (int i = 0; i < 4; i++) seg.recent_hits[i] = 0xFFFFFFFFu;
+    r->_edPendingArrows[r->_edPendingArrowCount++] = seg;
+}
+static uint64_t ed_cb_pie_create_world(void *u, uint32_t seed) {
+    BowRunner *r = ed_runner(u);
+    uint32_t initHorde = r->_cfg.no_horde ? 0u : MIN(r->_cfg.horde_count, HORDE_MAX_CAP);
+    uint32_t initVfx = r->_cfg.no_vfx ? 0u : 1u;
+    uint64_t h = bow_v3_create(seed ? seed : r->_cfg.seed, initHorde, initVfx);
+    if (h) {
+        (void)bow_v6_set_mode(h, BOW_MODE_SANDBOX);
+        (void)bow_v6_unlock_all(h);
+    }
+    return h;
+}
+static void ed_cb_pie_destroy_world(void *u, uint64_t handle) {
+    (void)u;
+    if (handle) bow_v3_destroy(handle);
+}
+static void ed_cb_pie_reset_gpu_pools(void *u) {
+    BowRunner *r = ed_runner(u);
+    r->_forceHordeClear = YES;
+    r->_forceVfxReset = YES;
+    r->_hasPrevCam = NO;
+}
+static void ed_cb_drain_gpu(void *u) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_queue) return;
+    id<MTLCommandBuffer> cb = [r->_queue commandBuffer];
+    [cb commit];
+    [cb waitUntilCompleted];
+}
+static void ed_cb_request_quit(void *u) {
+    BowRunner *r = ed_runner(u);
+    [r saveProgress];
+    [r stopLoop];
+}
+
+/* ---- EdConsoleHooks (all 30 built-in console commands) ---- */
+
+static uint32_t ed_parse_arch_name(const char *s) {
+    if (!s || !s[0]) return 0u;
+    if (s[0] >= '0' && s[0] <= '7' && s[1] == '\0') return (uint32_t)(s[0] - '0');
+    if (strcasestr(s, "wolf"))     return 0u;
+    if (strcasestr(s, "wendigo"))  return 1u;
+    if (strcasestr(s, "wyvern"))   return 2u;
+    if (strcasestr(s, "beetle"))   return 3u;
+    if (strcasestr(s, "behemoth")) return 4u;
+    if (strcasestr(s, "sentinel")) return 5u;
+    if (strcasestr(s, "stag"))     return 6u;
+    if (strcasestr(s, "archon"))   return 7u;
+    return 0u;
+}
+static bool ed_con_spawn(void *u, const char *arch_or_id, uint32_t count, float dist_m) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world) return false;
+    uint32_t arch = ed_parse_arch_name(arch_or_id);
+    uint32_t n = MIN(MAX(count, 1u), 128u);
+    float d = dist_m > 0.5f ? dist_m : 10.0f;
+    float cx = r->_edLastFrame.cam_x + sinf(r->_edLastFrame.yaw) * d;
+    float cz = r->_edLastFrame.cam_z - cosf(r->_edLastFrame.yaw) * d;
+    HordeEntityId nilId = { 0xFFFFFFFFu, 0u };
+    for (uint32_t i = 0u; i < n; i++) {
+        float ang = (float)i * 2.3999632f;
+        float rad = (n > 1u) ? sqrtf((float)i) * 1.4f : 0.0f;
+        float px = cx + cosf(ang) * rad;
+        float pz = cz + sinf(ang) * rad;
+        float py = bow_terrain_height(px, pz);
+        HordeTrs32 trs = { px, py, pz, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+        HordeEntityId outId = {0, 0};
+        (void)bow_ed_entity_spawn(r->_world, arch, 0u, nilId, &trs, &outId);
+    }
+    return true;
+}
+static bool ed_con_horde(void *u, uint32_t count) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world) return false;
+    return bow_v3_set_horde_target(r->_world, MIN(count, HORDE_MAX_CAP)) != 0u;
+}
+static bool ed_con_allies(void *u, uint32_t count) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world) return false;
+    return bow_v6_set_ally_target(r->_world, MIN(count, HORDE_MAX_CAP)) != 0u;
+}
+static bool ed_con_clash(void *u, int32_t toggle_or_count) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world) return false;
+    if (toggle_or_count < 0) r->_clashActive = !r->_clashActive;
+    else r->_clashActive = (toggle_or_count > 0);
+    if (r->_clashActive) {
+        uint32_t allies = toggle_or_count > 1 ? (uint32_t)toggle_or_count : 4000u;
+        (void)bow_v6_set_ally_target(r->_world, allies);
+        (void)bow_v3_set_horde_target(r->_world, MIN(allies * 4u, HORDE_MAX_CAP));
+    } else {
+        (void)bow_v6_set_ally_target(r->_world, 0u);
+    }
+    return true;
+}
+static bool ed_con_killall(void *u) {
+    BowRunner *r = ed_runner(u);
+    if (r->_world) {
+        (void)bow_v3_set_horde_target(r->_world, 0u);
+        (void)bow_v6_set_ally_target(r->_world, 0u);
+    }
+    r->_forceHordeClear = YES;
+    return true;
+}
+static bool ed_con_god(void *u, int32_t mode) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world) return false;
+    uint32_t cur = (r->_edLastFrame.flags & FLAG_GOD_MODE) ? 1u : 0u;
+    uint32_t next = (mode < 0) ? (cur ^ 1u) : (mode ? 1u : 0u);
+    (void)bow_v3_set_pose3(r->_world, r->_edLastFrame.player_x, r->_edLastFrame.player_y,
+                           r->_edLastFrame.player_z, r->_edLastFrame.yaw, r->_edLastFrame.pitch, next);
+    return true;
+}
+static bool ed_con_tp(void *u, float x, float y, float z, bool has_y) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world) return false;
+    float py = has_y ? y : bow_terrain_height(x, z);
+    uint32_t gm = (has_y || (r->_edLastFrame.flags & FLAG_GOD_MODE)) ? 1u : 0u;
+    (void)bow_v3_set_pose3(r->_world, x, py, z, r->_edLastFrame.yaw, r->_edLastFrame.pitch, gm);
+    r->_hasPrevCam = NO;
+    return true;
+}
+static bool ed_con_mood(void *u, int32_t mood_idx) {
+    BowRunner *r = ed_runner(u);
+    r->_edHasMoodOverride = NO;
+    if (!r->_world) return false;
+    return bow_v6_set_mood_override(r->_world, mood_idx) != 0u;
+}
+static bool ed_con_chapter(void *u, uint32_t ch) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world || ch < 1u || ch > 5u) return false;
+    return bow_v6_jump_chapter(r->_world, ch) != 0u;
+}
+static bool ed_con_purify(void *u, int32_t idx) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world) return false;
+    if (idx < 0) {
+        for (uint32_t i = 0u; i < BOW_MAX_SHRINES; i++) (void)bow_v6_purify_shrine(r->_world, i);
+        return true;
+    }
+    return (idx < (int32_t)BOW_MAX_SHRINES) && (bow_v6_purify_shrine(r->_world, (uint32_t)idx) != 0u);
+}
+static bool ed_con_unlock(void *u) {
+    BowRunner *r = ed_runner(u);
+    return r->_world && bow_v6_unlock_all(r->_world) != 0u;
+}
+static bool ed_con_boss(void *u, uint32_t ph) {
+    BowRunner *r = ed_runner(u);
+    return r->_world && ph >= 1u && ph <= 4u && bow_v6_trigger_boss_phase(r->_world, ph) != 0u;
+}
+static bool ed_con_dawn(void *u) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world) return false;
+    r->_edHasMoodOverride = NO;
+    (void)bow_v6_trigger_boss_phase(r->_world, 4u);
+    (void)bow_v6_set_mood_override(r->_world, (int32_t)BOW_MOOD_RADIANT_DAWN);
+    return true;
+}
+static bool ed_con_orrery(void *u, int32_t tier_or_core) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_world) return false;
+    return bow_v3_trigger_orrery_hit(r->_world, (tier_or_core < 0 || tier_or_core >= 2) ? 1u : 0u) != 0u;
+}
+static bool ed_con_timescale(void *u, float scale) {
+    BowRunner *r = ed_runner(u);
+    r->_edTimeScale = clampf_bow(scale, 0.0f, 4.0f);
+    if (r->_world) (void)bow_ed_set_ctrl(r->_world, 0xFFFFFFFFu, r->_edTimeScale, 0u);
+    return true;
+}
+static bool ed_con_debugview(void *u, uint32_t dv) {
+    ed_cb_set_debug_view(u, dv);
+    return true;
+}
+static bool ed_con_reload_shaders(void *u) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_sp) return false;
+    sp_trigger_reload(r->_sp, NULL);
+    return true;
+}
+static bool ed_con_reload_creatures(void *u) {
+    return ed_cb_horde_hot_swap_pack(u, NULL, 0u, 0u, true);
+}
+static bool ed_con_save(void *u, const char *path_or_null) {
+    (void)path_or_null;
+    BowRunner *r = ed_runner(u);
+    [r saveProgress];
+    EdDocument *doc = ed_core_get_doc();
+    return doc ? ed_persist_save_all(&r->_edBridge, doc, true) : true;
+}
+static bool ed_con_load(void *u, const char *path_or_null) {
+    (void)path_or_null;
+    BowRunner *r = ed_runner(u);
+    EdDocument *doc = ed_core_get_doc();
+    return doc ? ed_persist_load_all(&r->_edBridge, doc) : false;
+}
+static bool ed_con_shot(void *u, const char *path_or_null) {
+    BowRunner *r = ed_runner(u);
+    if (!r->_offTex) return false;
+    NSString *p = (path_or_null && path_or_null[0])
+        ? [NSString stringWithUTF8String:path_or_null]
+        : @"build/console_shot.png";
+    NSUInteger bpr = (((NSUInteger)r->_drawW * 4u) + 255u) & ~(NSUInteger)255u;
+    uint8_t *px = (uint8_t *)malloc(bpr * (NSUInteger)r->_drawH);
+    if (!px) return false;
+    [r->_offTex getBytes:px bytesPerRow:bpr fromRegion:MTLRegionMake2D(0, 0, r->_drawW, r->_drawH) mipmapLevel:0];
+    BOOL ok = write_bgra_png(p, px, r->_drawW, r->_drawH, bpr);
+    free(px);
+    return ok ? true : false;
+}
+static bool ed_con_record(void *u, const char *sub_or_path, uint32_t fps) {
+    BowRunner *r = ed_runner(u);
+    if (!sub_or_path || strcmp(sub_or_path, "stop") == 0) {
+        return ed_camseq_is_recording() ? ed_camseq_record_end() : false;
+    }
+    return ed_camseq_record_begin(sub_or_path, r->_drawW, r->_drawH, fps > 0u ? (float)fps : 60.0f);
+}
+static bool ed_con_replay(void *u, const char *sub, const char *arg) {
+    BowRunner *r = ed_runner(u);
+    EdReplay *rp = ed_ws_ecs_get_replay();
+    if (!rp) rp = &r->_edCliReplay;
+    if (!sub) return false;
+    char err[128] = {0};
+    if (strcmp(sub, "rec") == 0) {
+        EdReplayMeta m = {
+            .abi_version = bow_abi_version(), .seed = r->_cfg.seed,
+            .initial_horde = r->_cfg.horde_count, .flags = 0u,
+            .ckpt_interval = ED_REPLAY_CKPT_INTERVAL, .fixed_hz = 60u,
+            .initial_digest = r->_world ? bow_v3_digest(r->_world) : 0u,
+        };
+        return ed_replay_record_begin(rp, &m);
+    } else if (strcmp(sub, "stop") == 0) {
+        if (rp->mode == ED_REPLAY_RECORDING) ed_replay_record_end(rp, r->_world ? bow_v3_digest(r->_world) : 0u);
+        else ed_replay_play_stop(rp);
+        return true;
+    } else if (strcmp(sub, "play") == 0) {
+        if (arg && arg[0] && !ed_replay_load(rp, arg, err, sizeof(err))) return false;
+        return ed_replay_play_begin(rp, r->_world ? bow_v3_digest(r->_world) : 0u);
+    } else if (strcmp(sub, "load") == 0 && arg && arg[0]) {
+        return ed_replay_load(rp, arg, err, sizeof(err));
+    } else if (strcmp(sub, "save") == 0 && arg && arg[0]) {
+        return ed_replay_save(rp, arg, err, sizeof(err));
+    } else if (strcmp(sub, "pause") == 0) {
+        ed_replay_set_paused(rp, !rp->paused);
+        return true;
+    }
+    return false;
+}
+static bool ed_con_stats(void *u, EdConsole *con) {
+    BowRunner *r = ed_runner(u);
+    double vramMb = r->_dev ? ((double)r->_dev.currentAllocatedSize / (1024.0 * 1024.0)) : 0.0;
+    ed_console_log(con, ED_CON_LVL_INFO, ED_CON_CAT_GEN,
+                   "fps=%.1f cpu=%.2fms gpu=%.2fms vram=%.1fMB draw=%ux%u render=%ux%u alive=%u q=%.2f lod=%.2f",
+                   (double)r->_lastStats.fps, (double)r->_lastCpuMs, (double)r->_lastStats.gpu_ms,
+                   vramMb, r->_drawW, r->_drawH, r->_renderW, r->_renderH,
+                   r->_edLastFrame.horde_alive, (double)r->_vfxBudgetQ, (double)r->_hordeLodBias);
+    return true;
+}
+
+- (EdMetalCtx)makeEdMetalCtx {
+    EdMetalCtx mctx;
+    mctx.device = _dev;
+    mctx.ui_lib = _editorLib;
+    mctx.gizmo_lib = _editorLib;
+    mctx.anim_lib = _editorLib;
+    mctx.depth_tex = _depthTex ? _depthTex : _dummyDepthTex;
+    mctx.scratch_depth_tex = _edScratchDepthTex;
+    mctx.creature_pack = _edHasCreaturePack ? &_edCreaturePack : NULL;
+    mctx.mat_lib = _editorLib;
+    mctx.pbr_bank = &_pbr;
+    return mctx;
+}
+
+- (BOOL)setupEditor {
+    NSString *root = _edRootDir.length ? _edRootDir : @".";
+    NSString *assets = [root stringByAppendingPathComponent:@"assets"];
+    NSString *build = [root stringByAppendingPathComponent:@"build"];
+    NSString *creatures = _creaturesPath.length ? _creaturesPath : [build stringByAppendingPathComponent:@"creatures.bcr"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:creatures]) {
+        NSString *alt = [assets stringByAppendingPathComponent:@"creatures.bcr"];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:alt]) creatures = alt;
+    }
+    snprintf(_edRootC, sizeof(_edRootC), "%s", root.UTF8String);
+    snprintf(_edAssetsC, sizeof(_edAssetsC), "%s", assets.UTF8String);
+    snprintf(_edBuildC, sizeof(_edBuildC), "%s", build.UTF8String);
+    snprintf(_edCreaturesC, sizeof(_edCreaturesC), "%s", creatures.UTF8String);
+
+    _edCreaturePack = (CreaturePack){0};
+    _edHasCreaturePack = creature_pack_load(_dev, _creaturesPath ? _creaturesPath.UTF8String : NULL, &_edCreaturePack) ? YES : NO;
+    if (_edHasCreaturePack && _edCreaturePack.loadedPath[0]) {
+        snprintf(_edCreaturesC, sizeof(_edCreaturesC), "%s", _edCreaturePack.loadedPath);
+    }
+
+    BowAudioMix defMix = audio_mix_default();
+    _edBusSavedGain[ED_BUS_MASTER] = defMix.master;
+    _edBusSavedGain[ED_BUS_SFX]    = defMix.sfx;
+    _edBusSavedGain[ED_BUS_MUSIC]  = defMix.music;
+    _edBusSavedGain[ED_BUS_AMB]    = defMix.ambience;
+    _edBusSavedGain[ED_BUS_REVERB] = defMix.reverb;
+
+    void *u = (__bridge void *)self;
+    memset(&_edBridge, 0, sizeof(_edBridge));
+    _edBridge.user = u;
+    _edBridge.root_dir = _edRootC;
+    _edBridge.assets_dir = _edAssetsC;
+    _edBridge.build_dir = _edBuildC;
+    _edBridge.creatures_path = _edCreaturesC;
+    _edBridge.world_handle = _world;
+    _edBridge.frame_idx = 0u;
+    _edBridge.frame = &_edLastFrame;
+    _edBridge.stats = &_lastStats;
+    _edBridge.profiler = &_edProfSnap;
+    _edBridge.shaders = _sp;
+
+    _edBridge.story = (EdStoryHooks){
+        .user = u,
+        .get_act = ed_story_get_act,
+        .set_act = ed_story_set_act,
+        .get_shrine_mask = ed_story_get_shrine_mask,
+        .set_shrine_lit = ed_story_set_shrine_lit,
+        .get_relic_mask = ed_story_get_relic_mask,
+        .set_relic_found = ed_story_set_relic_found,
+        .trigger_cheat = ed_story_trigger_cheat,
+        .get_director = ed_story_get_director,
+        .set_director_intensity = ed_story_set_director_intensity,
+        .get_lore_text = ed_story_get_lore_text,
+        .preview_lore = ed_story_preview_lore,
+        .teleport_player = ed_story_teleport_player,
+    };
+    _edBridge.audio = (EdAudioHooks){
+        .user = u,
+        .get_bus_gain = ed_audio_get_gain,
+        .set_bus_gain = ed_audio_set_gain,
+        .get_bus_mute = ed_audio_get_mute,
+        .set_bus_mute = ed_audio_set_mute,
+        .get_bus_meters = ed_audio_get_meters,
+        .play_sfx = ed_audio_play_sfx,
+        .stop_all = ed_audio_stop_all,
+        .sfx_name = ed_audio_sfx_name,
+        .active_voices = ed_audio_active_voices,
+    };
+    _edBridge.set_cursor_locked = ed_cb_set_cursor_locked;
+    _edBridge.set_cursor_hint = ed_cb_set_cursor_hint;
+    _edBridge.set_debug_view = ed_cb_set_debug_view;
+    _edBridge.apply_mood = ed_cb_apply_mood;
+    _edBridge.set_orrery_preview = ed_cb_set_orrery_preview;
+    _edBridge.spawn_vfx_hero = ed_cb_spawn_vfx_hero;
+    _edBridge.upload_vfx_catalog = ed_cb_upload_vfx_catalog;
+    _edBridge.mark_terrain_dirty = ed_cb_mark_terrain_dirty;
+    _edBridge.upload_splat = ed_cb_upload_splat;
+    _edBridge.upload_scatter = ed_cb_upload_scatter;
+    _edBridge.upload_props = ed_cb_upload_props;
+    _edBridge.upload_platforms = ed_cb_upload_platforms;
+    _edBridge.sample_depth_cpu = ed_cb_sample_depth_cpu;
+    _edBridge.push_horde_delta = ed_cb_push_horde_delta;
+    _edBridge.upload_arch_specs = ed_cb_upload_arch_specs;
+    _edBridge.horde_hot_patch_bat = ed_cb_horde_hot_patch_bat;
+    _edBridge.horde_hot_swap_pack = ed_cb_horde_hot_swap_pack;
+    _edBridge.set_lab_active = ed_cb_set_lab_active;
+    _edBridge.fire_test_arrow = ed_cb_fire_test_arrow;
+    _edBridge.pie_create_world = ed_cb_pie_create_world;
+    _edBridge.pie_destroy_world = ed_cb_pie_destroy_world;
+    _edBridge.pie_reset_gpu_pools = ed_cb_pie_reset_gpu_pools;
+    _edBridge.drain_gpu = ed_cb_drain_gpu;
+    _edBridge.request_quit = ed_cb_request_quit;
+
+    if (!ed_core_init(&_edBridge)) {
+        fprintf(stderr, "bow: ed_core_init failed\n");
+        return NO;
+    }
+    _edReady = YES;
+
+    /* Seed initial document props/platforms/arch_specs if empty. */
+    EdDocument *doc = ed_core_get_doc();
+    if (doc) {
+        doc->base_seed = _cfg.seed;
+        if (doc->prop_count == 0u && _world) {
+            doc->prop_count = bow_v3_fill_props(_world, doc->props, BOW_MAX_PROPS);
+            for (uint32_t i = 0u; i < doc->prop_count; i++) {
+                if (doc->prop_uids[i] == 0u) doc->prop_uids[i] = ed_uid_alloc(doc);
+            }
+        }
+        if (doc->platform_count == 0u && _platCount > 0u) {
+            doc->platform_count = _platCount;
+            memcpy(doc->platforms, _plats, sizeof(BowPlatform) * (size_t)_platCount);
+            for (uint32_t i = 0u; i < _platCount; i++) {
+                if (doc->platform_uids[i] == 0u) doc->platform_uids[i] = ed_uid_alloc(doc);
+            }
+        }
+        if (_horde) {
+            horde_get_arch_specs(_horde, doc->arch_specs, ED_MAX_ARCHES);
+        }
+        if (_edHasCreaturePack) {
+            doc->arch_present_mask = _edCreaturePack.presentMask;
+        }
+    }
+
+    EdConsoleHooks ch = {
+        .user = u,
+        .spawn = ed_con_spawn,
+        .horde = ed_con_horde,
+        .allies = ed_con_allies,
+        .clash = ed_con_clash,
+        .killall = ed_con_killall,
+        .god = ed_con_god,
+        .tp = ed_con_tp,
+        .mood = ed_con_mood,
+        .chapter = ed_con_chapter,
+        .purify = ed_con_purify,
+        .unlock = ed_con_unlock,
+        .boss = ed_con_boss,
+        .dawn = ed_con_dawn,
+        .orrery = ed_con_orrery,
+        .timescale = ed_con_timescale,
+        .debugview = ed_con_debugview,
+        .reload_shaders = ed_con_reload_shaders,
+        .reload_creatures = ed_con_reload_creatures,
+        .save = ed_con_save,
+        .load = ed_con_load,
+        .shot = ed_con_shot,
+        .record = ed_con_record,
+        .replay = ed_con_replay,
+        .stats = ed_con_stats,
+        .on_unknown = NULL,
+    };
+    ed_console_set_hooks(ed_core_console(), &ch);
+
+    if (_editorLib) {
+        EdMetalCtx mctx = [self makeEdMetalCtx];
+        _edMetalReady = ed_core_init_metal(&mctx, _edLastDpr) ? YES : NO;
+        _edBrushReady = ed_terrain_brush_init_metal(_dev, _editorLib,
+                                                    MTLPixelFormatBGRA8Unorm_sRGB,
+                                                    MTLPixelFormatDepth32Float) ? YES : NO;
+        ed_profiler_set_metal_target(ed_core_profiler(), _dev, _queue);
+    }
+
+    /* Optional CLI --replay / --record-keys */
+    if (_replayPath || _recordKeysPath) {
+        NSString *rdir = [assets stringByAppendingPathComponent:@"replays"];
+        ed_replay_init(&_edCliReplay, rdir.UTF8String);
+        if (_replayPath) {
+            char err[128] = {0};
+            if (ed_replay_load(&_edCliReplay, _replayPath.UTF8String, err, sizeof(err)) &&
+                ed_replay_play_begin(&_edCliReplay, bow_v3_digest(_world))) {
+                _edCliReplayActive = YES;
+            } else {
+                fprintf(stderr, "bow: --replay failed (%s): %s\n", _replayPath.UTF8String, err);
+            }
+        } else if (_recordKeysPath) {
+            EdReplayMeta m = {
+                .abi_version = bow_abi_version(), .seed = _cfg.seed,
+                .initial_horde = _cfg.horde_count, .flags = 0u,
+                .ckpt_interval = ED_REPLAY_CKPT_INTERVAL, .fixed_hz = 60u,
+                .initial_digest = bow_v3_digest(_world),
+            };
+            _edCliRecordActive = ed_replay_record_begin(&_edCliReplay, &m) ? YES : NO;
+        }
+    }
+
+    if (_cfg.editor_mode != 0u) {
+        ed_core_set_mode(ED_MODE_EDIT);
+        _edPrevMode = ED_MODE_EDIT;
+        if (_cfg.editor_mode == 2u)      ed_core_set_workspace(ED_WS_ANIMATE);
+        else if (_cfg.editor_mode == 3u) ed_core_set_workspace(ED_WS_PLAYGROUND);
+        else                             ed_core_set_workspace(ED_WS_WORLD);
+    }
+    return (_editorLib == nil) ? YES : _edMetalReady;
+}
+
+- (void)syncEditorTerrainIfDirty {
+    ed_retire_drain(&_edRetire, _edFrameCounter);
+    if (!_edReady) return;
+    EdTerrain *et = ed_ws_world_get_terrain();
+    if (_edTerrDirty) {
+        _edTerrDirty = NO;
+        const uint32_t V = 221u;
+        const size_t vbBytes = sizeof(TerrainVert) * (size_t)V * (size_t)V;
+        id<MTLBuffer> newVB = nil;
+        if (et && et->initialized && et->verts) {
+            newVB = [_dev newBufferWithBytes:et->verts length:vbBytes options:MTLResourceStorageModeShared];
+        } else {
+            EdDocument *doc = ed_core_get_doc();
+            if (doc && doc->terrain_delta) {
+                TerrainVert *tv = (TerrainVert *)malloc(vbBytes);
+                if (tv) {
+                    const float half = 220.0f, step = (half * 2.0f) / 220.0f;
+                    for (uint32_t iz = 0u; iz < V; iz++) {
+                        float z = -half + (float)iz * step;
+                        for (uint32_t ix = 0u; ix < V; ix++) {
+                            float x = -half + (float)ix * step;
+                            float y = bow_terrain_height(x, z) + doc->terrain_delta[iz * V + ix];
+                            tv[iz * V + ix] = (TerrainVert){ x, y, z, 0, 1, 0, bow_path_factor(x, z), 0 };
+                        }
+                    }
+                    for (uint32_t iz = 0u; iz < V; iz++) {
+                        uint32_t zm = iz > 0u ? iz - 1u : 0u, zp = iz + 1u < V ? iz + 1u : V - 1u;
+                        for (uint32_t ix = 0u; ix < V; ix++) {
+                            uint32_t xm = ix > 0u ? ix - 1u : 0u, xp = ix + 1u < V ? ix + 1u : V - 1u;
+                            float hx = (tv[iz * V + xp].py - tv[iz * V + xm].py) / ((float)(xp - xm) * step);
+                            float hz = (tv[zp * V + ix].py - tv[zm * V + ix].py) / ((float)(zp - zm) * step);
+                            V3 n = v3_norm(v3(-hx, 1.0f, -hz));
+                            tv[iz * V + ix].nx = n.x; tv[iz * V + ix].ny = n.y; tv[iz * V + ix].nz = n.z;
+                        }
+                    }
+                    newVB = [_dev newBufferWithBytes:tv length:vbBytes options:MTLResourceStorageModeShared];
+                    free(tv);
+                }
+            }
+        }
+        if (newVB) {
+            if (_terrVB) {
+                id<MTLResource> old = _terrVB;
+                (void)ed_retire_push(&_edRetire, _edFrameCounter, &old, 1u);
+            }
+            _terrVB = newVB;
+        }
+    }
+    if (_edTerrStrokeEnded) {
+        _edTerrStrokeEnded = NO;
+        if (_vfx && et && et->initialized) {
+            float *h512 = (float *)malloc(sizeof(float) * (size_t)VFX_HEIGHT_RES * VFX_HEIGHT_RES);
+            if (h512) {
+                ed_terrain_bake_height_f32(et, h512, VFX_HEIGHT_RES);
+                vfx_update_heightfield(_vfx, h512);
+                free(h512);
+            }
+        }
+        if (_world) {
+            (void)bow_ed_rebuild_dirty(_world, ED_REBUILD_TERRAIN | ED_REBUILD_SDF | ED_REBUILD_FLOW);
+        }
+        if (_horde && _world) {
+            float *sdf = (float *)malloc(sizeof(float) * (size_t)HORDE_SDF_DIM * HORDE_SDF_DIM * 4u);
+            if (sdf) {
+                if (bow_v3_bake_terrain_sdf(_world, sdf, HORDE_SDF_DIM)) {
+                    horde_update_terrain_sdf(_horde, sdf);
+                }
+                free(sdf);
+            }
+        }
+    }
+    if (et && et->initialized) {
+        EdTerrRect sr = ed_terr_rect_empty();
+        uint32_t sf = ed_terrain_pop_staggered_sync(et, &sr);
+        if ((sf & ED_TERR_SYNC_FLOW_FIELD) && _horde && _flowBuf && _world) {
+            if (bow_v3_fill_flow(_world, _flowBuf, BOW_FLOW_BYTES) == BOW_FLOW_BYTES) {
+                horde_upload_flow(_horde, _flowBuf, HORDE_FLOW_DIM);
+            }
+        }
+    }
+}
+
+- (void)pushEditorProfilerWithCpuMs:(float)cpuMs {
+    if (!_edReady) return;
+    _lastCpuMs = cpuMs;
+    float gpuMs = _lastStats.gpu_ms;
+    uint64_t vramUsed = _dev ? (uint64_t)_dev.currentAllocatedSize : 0u;
+    uint64_t vramMax  = _dev ? (uint64_t)_dev.recommendedMaxWorkingSetSize : 0u;
+
+    EdProfMemory mem;
+    memset(&mem, 0, sizeof(mem));
+    uint64_t slcHot = ed_profiler_estimate_bow_slc(_renderW, _renderH,
+                                                   _edLastFrame.horde_alive,
+                                                   _vfx ? 65536u : 0u,
+                                                   true, &mem);
+    mem.device_allocated_bytes = vramUsed;
+    mem.device_recommended_max_bytes = vramMax;
+
+    EdProfiler *prof = ed_core_profiler();
+    if (prof) {
+        ed_profiler_set_memory(prof, &mem);
+        EdProfFrame pf;
+        memset(&pf, 0, sizeof(pf));
+        pf.frame_idx = _edFrameCounter;
+        pf.cpu_ms = cpuMs;
+        pf.gpu_ms = gpuMs;
+        pf.frame_ms = fmaxf(cpuMs, gpuMs);
+        pf.alive_entities = _edLastFrame.horde_alive;
+        ed_profiler_push_frame(prof, &pf);
+    }
+
+    uint32_t rh = _edProfSnap.ring_head % ED_PROF_RING;
+    _edProfSnap.frame_ms[rh] = fmaxf(cpuMs, gpuMs);
+    _edProfSnap.gpu_ms[rh] = gpuMs;
+    _edProfSnap.ring_head = (rh + 1u) % ED_PROF_RING;
+    _edProfSnap.cpu_wall_ms = cpuMs;
+    _edProfSnap.gpu_wall_ms = gpuMs;
+    _edProfSnap.vfx_budget_q = _vfxBudgetQ;
+    _edProfSnap.horde_lod_bias = _hordeLodBias;
+    _edProfSnap.vram_used_bytes = vramUsed;
+    _edProfSnap.vram_budget_bytes = vramMax;
+    _edProfSnap.slc_hot_bytes = slcHot;
 }
 
 - (void)feedGpuMs:(float)ms {
@@ -2619,8 +4089,12 @@ static MeshBuf build_viewmodel_mesh(void) {
     const HordeHitEvent *hits = NULL;
     uint32_t hitCount = 0u;
     bool hasCombat = false;
+    if (_edReady && _edBridge.world_handle != 0u && _edBridge.world_handle != _world) {
+        _world = _edBridge.world_handle;
+    }
+    bool skipRb = _edReady ? ed_core_consume_skip_rb() : false;
     uint32_t readSlot = _headless ? _lastDoneSlot : (_slotSubmitted[slot] ? slot : UINT32_MAX);
-    if (readSlot != UINT32_MAX) {
+    if (readSlot != UINT32_MAX && !skipRb) {
         if (_horde) {
             hasCombat = horde_read_combat(_horde, readSlot, &combat, &hits, &hitCount);
         }
@@ -2642,6 +4116,23 @@ static MeshBuf build_viewmodel_mesh(void) {
     }
 
     BowInput stepIn = *in;
+    if (_edCliReplayActive) {
+        BowInput repIn;
+        if (ed_replay_play_next(&_edCliReplay, &repIn)) {
+            repIn.width = stepIn.width;
+            repIn.height = stepIn.height;
+            stepIn = repIn;
+        } else {
+            _edCliReplayActive = NO;
+        }
+    }
+    if (_edPendingCancelDraw) {
+        stepIn.buttons = (stepIn.buttons & ~BTN_DRAW) | BTN_CANCEL;
+        _edPendingCancelDraw = NO;
+    }
+    if (_edTimeScale != 1.0f) {
+        stepIn.dt_raw *= _edTimeScale;
+    }
     if (_pendingReset) {
         stepIn.buttons |= BTN_RESET;
         _pendingReset = NO;
@@ -2687,6 +4178,84 @@ static MeshBuf build_viewmodel_mesh(void) {
             memcpy(frame->proj_mat, pm, sizeof(pm));
             memcpy(frame->view_proj, vp, sizeof(vp));
             memcpy(frame->inv_view_proj, ivp, sizeof(ivp));
+        }
+    }
+
+    if (_edCliRecordActive) {
+        (void)ed_replay_record_tick(&_edCliReplay, &stepIn, bow_v3_digest(_world));
+    } else if (_edCliReplayActive) {
+        (void)ed_replay_play_verify(&_edCliReplay, bow_v3_digest(_world));
+    }
+
+    /* In Playground 128 m studio mode, isolate the GPU horde from valley spawns & terrain SDF. */
+    const BOOL edLabStudioNow = _edReady && (ed_core_get_mode() != ED_MODE_PLAY) &&
+                                (ed_core_get_workspace() == ED_WS_PLAYGROUND) &&
+                                _edLabActive && _edLabStudio;
+    if (hordeBatch && edLabStudioNow) {
+        hordeBatch->header.delta_count = 0u;
+        hordeBatch->header.bulk_seed_count = 0u;
+        hordeBatch->header.bulk_ally_count = 0u;
+        hordeBatch->header.target_count = 0u;
+        hordeBatch->header.flags &= ~(HORDE_BATCH_BULK_SEED | HORDE_BATCH_SPAWN_ALLIES);
+        if (!ed_ws_lab_is_jump_in()) {
+            hordeBatch->header.flags |= HORDE_BATCH_PAUSE_SIM;
+        }
+        if (hordeBatch->header.active_cap < 256u) {
+            hordeBatch->header.active_cap = 256u;
+        }
+    }
+
+    /* Flush editor-queued horde deltas, test arrows, and hero VFX cmds. */
+    if (hordeBatch && _edPendingDeltaCount > 0u) {
+        for (uint32_t i = 0u; i < _edPendingDeltaCount && hordeBatch->header.delta_count < HORDE_MAX_DELTAS; i++) {
+            if (_edPendingDeltas[i].op == DELTA_OP_CLEAR_ALL) {
+                hordeBatch->header.flags |= HORDE_BATCH_CLEAR_ALL;
+            }
+            if (_edPendingDeltas[i].op == DELTA_OP_SPAWN &&
+                hordeBatch->header.active_cap <= _edPendingDeltas[i].slot) {
+                hordeBatch->header.active_cap = _edPendingDeltas[i].slot + 1u;
+            }
+            hordeBatch->deltas[hordeBatch->header.delta_count++] = _edPendingDeltas[i];
+        }
+        _edPendingDeltaCount = 0u;
+    }
+    if (hordeBatch && _edPendingArrowCount > 0u) {
+        for (uint32_t i = 0u; i < _edPendingArrowCount && hordeBatch->header.arrow_count < HORDE_MAX_ARROW_SEGS; i++) {
+            hordeBatch->arrows[hordeBatch->header.arrow_count++] = _edPendingArrows[i];
+        }
+        _edPendingArrowCount = 0u;
+    }
+    if (vfxBatch && _edPendingVfxCount > 0u) {
+        for (uint32_t i = 0u; i < _edPendingVfxCount && vfxBatch->header.cmd_count < VFX_MAX_CMDS; i++) {
+            vfxBatch->cmds[vfxBatch->header.cmd_count++] = _edPendingVfx[i];
+        }
+        _edPendingVfxCount = 0u;
+    }
+    if (vfxBatch && _edOrreryPreview && _edReady && ed_core_get_mode() != ED_MODE_PLAY) {
+        vfxBatch->orrery.tier_seed = (vfxBatch->orrery.tier_seed & ~0xFu) | (_edOrreryTier & 0xFu);
+        vfxBatch->orrery.hit_age = _edOrreryHitAge;
+    }
+
+    /* v7 Editor 3D camera override & Studio Stage detection. */
+    BOOL edInEdit = _edReady && (ed_core_get_mode() != ED_MODE_PLAY);
+    EdWorkspace edWs = _edReady ? ed_core_get_workspace() : ED_WS_WORLD;
+    BOOL edJumpIn = edInEdit && (edWs == ED_WS_PLAYGROUND) && ed_ws_lab_is_jump_in();
+    BOOL edStudio = edInEdit && _pLabSky && _pLabDisc &&
+                    ((edWs == ED_WS_PLAYGROUND && _edLabActive && _edLabStudio) || (edWs == ED_WS_ANIMATE));
+    _slotEdStudio[slot] = edStudio;
+    if (edInEdit && !edJumpIn) {
+        EdCam *ec = ed_core_get_cam();
+        if (ec) {
+            float aspect = (float)_renderW / (float)MAX(_renderH, 1u);
+            ed_gizmo_cam_build_matrices(ec, aspect, frame->view_mat, frame->proj_mat,
+                                        frame->view_proj, frame->inv_view_proj);
+            frame->cam_x = ec->pos[0];
+            frame->cam_y = ec->pos[1];
+            frame->cam_z = ec->pos[2];
+            frame->yaw = ec->yaw;
+            frame->pitch = ec->pitch;
+            frame->fov_rad = ec->fov_deg * (BOW_PI / 180.0f);
+            frame->aspect = aspect;
         }
     }
 
@@ -2738,9 +4307,34 @@ static MeshBuf build_viewmodel_mesh(void) {
     if (_audio && !_recording && !_headless) {
         audio_mac_submit(_audio, &_slotAudioFrame[slot], _slotAudioEvts[slot], nAe);
     }
+    if (edInEdit && _edHasMoodOverride) {
+        BowMood *bm = &_slotMood[slot];
+        const BowEdMood *em = &_edMoodOverride;
+        float ce = cosf(em->sun_el_rad);
+        bm->sun_dir_disc[0] = sinf(em->sun_az_rad) * ce;
+        bm->sun_dir_disc[1] = sinf(em->sun_el_rad);
+        bm->sun_dir_disc[2] = -cosf(em->sun_az_rad) * ce;
+        bm->sun_col_eclipse[0] = em->sun_r * em->sun_intensity;
+        bm->sun_col_eclipse[1] = em->sun_g * em->sun_intensity;
+        bm->sun_col_eclipse[2] = em->sun_b * em->sun_intensity;
+        bm->sky_zenith_star[0] = em->zenith_r; bm->sky_zenith_star[1] = em->zenith_g;
+        bm->sky_zenith_star[2] = em->zenith_b; bm->sky_zenith_star[3] = em->star_vis;
+        bm->sky_hor_warm_oz[0] = em->horizon_r; bm->sky_hor_warm_oz[1] = em->horizon_g;
+        bm->sky_hor_warm_oz[2] = em->horizon_b;
+        bm->fog_tint_start[0] = em->fog_r; bm->fog_tint_start[1] = em->fog_g; bm->fog_tint_start[2] = em->fog_b;
+        bm->fog_params[0] = em->fog_density;
+        bm->fog_params[1] = em->fog_height_falloff;
+        bm->vol_params[3] = em->vol_scatter;
+        bm->amb_sky_gtao[3] = em->gtao_str;
+        bm->post_params[0] = exp2f(em->exposure_ev);
+        bm->post_params[2] = em->bloom_str;
+        bm->wind_params[2] = em->wind_speed;
+        bm->wind_params[3] = em->wind_gust;
+    }
     _slotDt[slot] = stepIn.dt_raw;
-    _slotHideHud[slot] = _hideHud;
-    _slotHideBow[slot] = _hideBow || (_curMode == BOW_MODE_TITLE);
+    _slotHideHud[slot] = _hideHud || (edInEdit && !edJumpIn);
+    _slotHideBow[slot] = _hideBow || (_curMode == BOW_MODE_TITLE) ||
+                         (_edReady && ed_core_should_hide_viewmodel() && !edJumpIn);
 
     if (_forceHordeClear && hordeBatch) {
         hordeBatch->header.flags |= HORDE_BATCH_CLEAR_ALL;
@@ -2840,7 +4434,20 @@ static MeshBuf build_viewmodel_mesh(void) {
         _slotVfxFrame[slot] = vf;
     }
 
-    if (_horde) {
+    if (edStudio) {
+        if (edWs == ED_WS_ANIMATE || !_edLabActive) {
+            ed_default_studio_stage(frame->view_proj, &_edLabStage, &_edLabEnv);
+        } else {
+            memcpy(_edLabStage.view_proj, frame->view_proj, sizeof(_edLabStage.view_proj));
+        }
+        shadowHalf = 24.0f;
+        build_ground_light_vp(_edLabStage.sun_dir_int[0], _edLabStage.sun_dir_int[1],
+                              _edLabStage.sun_dir_int[2], 0.0f, 0.0f, 0.0f,
+                              shadowHalf, frame->light_view_proj);
+        memcpy(_slotVfxFrame[slot].light_view_proj, frame->light_view_proj, sizeof(frame->light_view_proj));
+    }
+
+    if (_horde || edStudio) {
         HordeFrameGpu hf;
         memset(&hf, 0, sizeof(hf));
         memcpy(hf.view_proj, frame->view_proj, sizeof(hf.view_proj));
@@ -2851,7 +4458,14 @@ static MeshBuf build_viewmodel_mesh(void) {
         extract_frustum_planes(frame->view_proj, hf.frustum_planes);
         extract_frustum_planes(frame->light_view_proj, hf.shadow_planes);
         hf.cam_x = frame->cam_x; hf.cam_y = frame->cam_y; hf.cam_z = frame->cam_z; hf.time = frame->time;
-        hf.sun_x = frame->sun_x; hf.sun_y = frame->sun_y; hf.sun_z = frame->sun_z; hf.dt = simDt;
+        if (edStudio) {
+            hf.sun_x = _edLabStage.sun_dir_int[0];
+            hf.sun_y = _edLabStage.sun_dir_int[1];
+            hf.sun_z = _edLabStage.sun_dir_int[2];
+        } else {
+            hf.sun_x = frame->sun_x; hf.sun_y = frame->sun_y; hf.sun_z = frame->sun_z;
+        }
+        hf.dt = simDt;
         hf.player_x = frame->player_x; hf.player_y = frame->player_y; hf.player_z = frame->player_z;
         hf.water_y = frame->water_y;
         float cp = cosf(frame->pitch);
@@ -2879,6 +4493,7 @@ static MeshBuf build_viewmodel_mesh(void) {
     _prevPitch = frame->pitch;
     _hasPrevCam = YES;
     _forceVfxReset = NO;
+    _edLastFrame = *frame;
     return frame;
 }
 
@@ -2920,6 +4535,19 @@ static MeshBuf build_viewmodel_mesh(void) {
     [enc setFragmentTexture:_pbr.skyIbl      atIndex:12];
     [enc setFragmentSamplerState:_pbr.anisoSampler atIndex:2];
     [enc setFragmentSamplerState:_pbr.clampSampler atIndex:3];
+
+    // v7 live PBR EdMatOverride[14] (448 B, buffer 13) & terrain splatOv0/1 (texture 13..14).
+    id<MTLBuffer> matOvBuf = _dummyMatOvBuf;
+    if (_edReady) {
+        EdMatStudio *ms = ed_ws_vfx_get_mat_studio();
+        if (ms) {
+            id<MTLBuffer> liveBuf = ed_mat_studio_override_buffer(ms);
+            if (liveBuf) matOvBuf = liveBuf;
+        }
+    }
+    [enc setFragmentBuffer:matOvBuf offset:0 atIndex:13];
+    [enc setFragmentTexture:(_splatOv0Tex ? _splatOv0Tex : _dummySplatTex) atIndex:13];
+    [enc setFragmentTexture:(_splatOv1Tex ? _splatOv1Tex : _dummySplatTex) atIndex:14];
 }
 
 - (void)encodeHeroProps:(id<MTLRenderCommandEncoder>)enc slot:(NSUInteger)slot shadow:(BOOL)shadow {
@@ -3228,31 +4856,38 @@ static MeshBuf build_viewmodel_mesh(void) {
         [enc setDepthBias:0.0012f slopeScale:2.2f clamp:0.01f];
         [enc setVertexBuffer:_frameRing offset:foff atIndex:0];
 
-        [enc setRenderPipelineState:_pTerrShadow];
-        [enc setVertexBuffer:_terrVB offset:0 atIndex:1];
-        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_terrIdxCount indexType:MTLIndexTypeUInt32 indexBuffer:_terrIB indexBufferOffset:0];
+        if (!_slotEdStudio[slot]) {
+            [enc setRenderPipelineState:_pTerrShadow];
+            [enc setVertexBuffer:_terrVB offset:0 atIndex:1];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_terrIdxCount indexType:MTLIndexTypeUInt32 indexBuffer:_terrIB indexBufferOffset:0];
 
-        if (_platMesh.indexCount > 0u) {
-            [enc setRenderPipelineState:_pPlatShadow];
-            [enc setVertexBuffer:_platMesh.vb offset:0 atIndex:1];
-            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_platMesh.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_platMesh.ib indexBufferOffset:0];
-        }
+            if (_platMesh.indexCount > 0u) {
+                [enc setRenderPipelineState:_pPlatShadow];
+                [enc setVertexBuffer:_platMesh.vb offset:0 atIndex:1];
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_platMesh.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_platMesh.ib indexBufferOffset:0];
+            }
 
-        // Opaque v5 props (backface-culled, depth-only).
-        [enc setRenderPipelineState:_pPropShadow];
-        [enc setVertexBuffer:_worldMesh.vb offset:0 atIndex:1];
-        for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
-            draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.opaque[kd], _propInst[kd], _propInstCount[kd]);
-        }
+            // Opaque v5 props (backface-culled, depth-only).
+            [enc setRenderPipelineState:_pPropShadow];
+            [enc setVertexBuffer:_worldMesh.vb offset:0 atIndex:1];
+            for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
+                draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.opaque[kd], _propInst[kd], _propInstCount[kd]);
+            }
 
-        // Alpha-cutout v5 foliage card shadows (double-sided).
-        [enc setCullMode:MTLCullModeNone];
-        [enc setRenderPipelineState:_pFolShadow];
-        [enc setFragmentTexture:_pbr.folAlbedoA atIndex:8];
-        [enc setFragmentSamplerState:_pbr.anisoSampler atIndex:2];
-        [enc setFragmentSamplerState:_pbr.clampSampler atIndex:3];
-        for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
-            draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.foliage[kd], _propInst[kd], _propInstCount[kd]);
+            // Alpha-cutout v5 foliage card shadows (double-sided).
+            [enc setCullMode:MTLCullModeNone];
+            [enc setRenderPipelineState:_pFolShadow];
+            [enc setFragmentTexture:_pbr.folAlbedoA atIndex:8];
+            [enc setFragmentSamplerState:_pbr.anisoSampler atIndex:2];
+            [enc setFragmentSamplerState:_pbr.clampSampler atIndex:3];
+            for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
+                draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.foliage[kd], _propInst[kd], _propInstCount[kd]);
+            }
+            [self encodeHeroProps:enc slot:slot shadow:YES];
+            [enc setVertexBuffer:_frameRing offset:foff atIndex:0];
+            if (vfxOn) {
+                vfx_encode_shadow(_vfx, enc, s32);
+            }
         }
         if (ac > 0u) {
             [enc setCullMode:MTLCullModeNone];
@@ -3261,12 +4896,7 @@ static MeshBuf build_viewmodel_mesh(void) {
             [enc setVertexBuffer:_arrowRing offset:aoff atIndex:2];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_arrowVertCount instanceCount:ac];
         }
-        [self encodeHeroProps:enc slot:slot shadow:YES];
-        [enc setVertexBuffer:_frameRing offset:foff atIndex:0];
-        if (vfxOn) {
-            vfx_encode_shadow(_vfx, enc, s32);
-        }
-        if (hordeOn) {
+        if (hordeOn && (!_slotEdStudio[slot] || ed_core_get_workspace() == ED_WS_PLAYGROUND)) {
             [enc setDepthClipMode:MTLDepthClipModeClamp];
             horde_encode_shadow(_horde, enc, s32, hf);
         }
@@ -3297,6 +4927,58 @@ static MeshBuf build_viewmodel_mesh(void) {
         [self bindSceneSlots:enc frameOffset:foff shade:&shade lightBuf:lightBuf lightOffset:lightOff
                   clusterBuf:clusterBuf orrery:&orrery mood:&_slotMood[slot] contactAoTex:aoTex rippleTex:rippleTex];
 
+        if (_slotEdStudio[slot]) {
+            /* v7 128 m lit AA-grid studio stage (Playground & Animate workspaces). */
+            [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setDepthStencilState:_dsWrite];
+            [enc setRenderPipelineState:_pLabDisc];
+            [enc setVertexBytes:&_edLabStage length:sizeof(_edLabStage) atIndex:0];
+            [enc setFragmentBytes:hf length:sizeof(*hf) atIndex:0];
+            [enc setFragmentBytes:&_edLabStage length:sizeof(_edLabStage) atIndex:1];
+            [enc setFragmentBytes:&_edLabEnv length:sizeof(_edLabEnv) atIndex:2];
+            [enc setFragmentTexture:_shadowTex atIndex:0];
+            [enc setFragmentTexture:aoTex atIndex:1];
+            [enc setFragmentSamplerState:_sampShadow atIndex:0];
+            [enc setFragmentSamplerState:_sampLinear atIndex:1];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:288];
+
+            if (_pLabSkirt) {
+                [enc setRenderPipelineState:_pLabSkirt];
+                [enc setVertexBytes:&_edLabStage length:sizeof(_edLabStage) atIndex:0];
+                [enc setFragmentBytes:&_edLabStage length:sizeof(_edLabStage) atIndex:0];
+                [enc setFragmentBytes:&_edLabEnv length:sizeof(_edLabEnv) atIndex:1];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:576];
+            }
+            if (_pLabLure && (_edLabStage.flags & (1u << 2)) != 0u && _edLabStage.lure_pos_r[3] > 0.0f) {
+                [enc setRenderPipelineState:_pLabLure];
+                [enc setVertexBytes:hf length:sizeof(*hf) atIndex:0];
+                [enc setVertexBytes:&_edLabStage length:sizeof(_edLabStage) atIndex:1];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:24];
+            }
+            if (hordeOn && ed_core_get_workspace() == ED_WS_PLAYGROUND) {
+                horde_encode_opaque(_horde, enc, s32, hf, _shadowTex);
+                [enc setViewport:(MTLViewport){0, 0, (double)_renderW, (double)_renderH, 0.04, 1.0}];
+            }
+            [enc setCullMode:MTLCullModeNone];
+            [enc setDepthStencilState:_dsSky];
+            [enc setRenderPipelineState:_pLabSky];
+            [enc setFragmentBytes:hf length:sizeof(*hf) atIndex:0];
+            [enc setFragmentBytes:&_edLabStage length:sizeof(_edLabStage) atIndex:1];
+            [enc setFragmentBytes:&_edLabEnv length:sizeof(_edLabEnv) atIndex:2];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+
+            if (!_slotHideBow[slot]) {
+                [self bindSceneSlots:enc frameOffset:foff shade:&shade lightBuf:lightBuf lightOffset:lightOff
+                          clusterBuf:clusterBuf orrery:&orrery mood:&_slotMood[slot] contactAoTex:aoTex rippleTex:rippleTex];
+                [enc setViewport:(MTLViewport){0, 0, (double)_renderW, (double)_renderH, 0.0, 0.04}];
+                [enc setDepthStencilState:_dsWrite];
+                [enc setCullMode:MTLCullModeNone];
+                [enc setRenderPipelineState:_pVm];
+                [enc setVertexBuffer:_vmVB offset:0 atIndex:1];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_vmVertCount];
+            }
+        } else {
         // Terrain
         [enc setCullMode:MTLCullModeBack];
         [enc setDepthStencilState:_dsWrite];
@@ -3415,6 +5097,7 @@ static MeshBuf build_viewmodel_mesh(void) {
 
         // v6 P2 transparents: shrine beams/tethers, guiding wind, allied volleys, 16k motes, orbs, boss seals.
         [self encodeWeatherAndBeams:enc slot:slot];
+        }
 
         [enc updateFence:_fScene afterStages:MTLRenderStageFragment];
         [enc endEncoding];
@@ -3422,7 +5105,7 @@ static MeshBuf build_viewmodel_mesh(void) {
 
     // P2b: Half-res GTAO + quarter-res volumetric sun shafts (post_gtao_vol.metal).
     const BOOL gtaoOn = (_cfg.no_gtao == 0u) && _pGtaoMain && _pGtaoBlur && _gtaoA && _gtaoB;
-    const BOOL volOn  = (_cfg.no_vol  == 0u) && _pVolSun   && _pVolBlur  && _volA  && _volB;
+    const BOOL volOn  = (_cfg.no_vol  == 0u) && !_slotEdStudio[slot] && _pVolSun && _pVolBlur && _volA && _volB;
     _slotGtaoOn[slot] = gtaoOn;
     _slotVolOn[slot]  = volOn;
     if (gtaoOn || volOn) {
@@ -3577,6 +5260,10 @@ static MeshBuf build_viewmodel_mesh(void) {
 }
 
 - (void)encodeComposite:(id<MTLCommandBuffer>)cb slot:(NSUInteger)slot target:(id<MTLTexture>)target {
+    if (_edReady && _edMetalReady) {
+        EdMetalCtx mctx = [self makeEdMetalCtx];
+        (void)ed_core_encode_previews(&mctx, cb, &_pbr);
+    }
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = target;
     rp.colorAttachments[0].loadAction = MTLLoadActionDontCare;
@@ -3638,20 +5325,80 @@ static MeshBuf build_viewmodel_mesh(void) {
         }
     }
     [enc endEncoding];
+
+    /* v7 P8b: full-native-Retina editor pass (terrain brush, anim overlay, gizmos, ed_ui, console). */
+    if (_edReady && _edMetalReady) {
+        BOOL needEdP8 = (ed_core_get_mode() != ED_MODE_PLAY) ||
+                        ed_console_is_visible(ed_core_console()) ||
+                        ed_core_get_capture().want_mouse ||
+                        ed_pie_is_active() ||
+                        (ed_core_get_audit().prim_count > 0u) ||
+                        (_editorShotTarget != nil);
+        if (needEdP8) {
+            uint32_t tw = (uint32_t)target.width, th = (uint32_t)target.height;
+            if (!_edScratchDepthTex || _edScratchDepthTex.width != tw || _edScratchDepthTex.height != th) {
+                MTLTextureDescriptor *ed = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:tw height:th mipmapped:NO];
+                ed.storageMode = MTLStorageModeMemoryless;
+                ed.usage = MTLTextureUsageRenderTarget;
+                _edScratchDepthTex = [_dev newTextureWithDescriptor:ed];
+            }
+            if (_edScratchDepthTex) {
+                MTLRenderPassDescriptor *erp = [MTLRenderPassDescriptor renderPassDescriptor];
+                erp.colorAttachments[0].texture = target;
+                erp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                erp.colorAttachments[0].storeAction = MTLStoreActionStore;
+                erp.depthAttachment.texture = _edScratchDepthTex;
+                erp.depthAttachment.loadAction = MTLLoadActionClear;
+                erp.depthAttachment.clearDepth = 1.0;
+                erp.depthAttachment.storeAction = MTLStoreActionDontCare;
+                id<MTLRenderCommandEncoder> eenc = [cb renderCommandEncoderWithDescriptor:erp];
+                eenc.label = @"bow.P8.editor";
+                [eenc setViewport:(MTLViewport){0, 0, (double)tw, (double)th, 0.0, 1.0}];
+                if (_edBrushReady && ed_core_get_mode() != ED_MODE_PLAY && ed_core_get_workspace() == ED_WS_WORLD) {
+                    EdTerrainBrushGpu bg;
+                    memset(&bg, 0, sizeof(bg));
+                    ed_ws_world_get_brush_gpu(&bg);
+                    if ((bg.flags & ED_TERR_BF_VISIBLE) != 0u) {
+                        const BowFrame *fr = (const BowFrame *)((const uint8_t *)_frameRing.contents + slot * BOW_FRAME_STRIDE);
+                        float dpr = _edLastDpr > 0.0f ? _edLastDpr : 1.0f;
+                        float cp = cosf(fr->pitch);
+                        float cpos[4] = { fr->cam_x, fr->cam_y, fr->cam_z, 1.0f };
+                        float cfwd[4] = { sinf(fr->yaw) * cp, sinf(fr->pitch), -cosf(fr->yaw) * cp, 0.0f };
+                        EdGizmoFrame gf = ed_gizmo_frame_make(fr->view_proj, fr->inv_view_proj, cpos, cfwd,
+                                                              (float)tw / dpr, (float)th / dpr, dpr, 0.0f,
+                                                              tw, th, _renderW, _renderH);
+                        ed_terrain_brush_encode(eenc, &gf, &bg, _depthTex ? _depthTex : _dummyDepthTex);
+                    }
+                }
+                EdMetalCtx mctx = [self makeEdMetalCtx];
+                ed_core_encode_p8(eenc, &mctx, (uint32_t)slot, tw, th);
+                [eenc endEncoding];
+            }
+        }
+    }
 }
 
 - (void)renderFrame:(float)dt {
     if (_quit) return;
+    const double cpuT0 = CACurrentMediaTime();
     CGFloat scale = _window.backingScaleFactor > 0.0 ? _window.backingScaleFactor : 1.0;
+    float dpr = (float)scale;
+    float wPt = (float)MAX(1.0, _view.bounds.size.width);
+    float hPt = (float)MAX(1.0, _view.bounds.size.height);
     uint32_t dw = (uint32_t)MAX(1.0, round(_view.bounds.size.width * scale));
     uint32_t dh = (uint32_t)MAX(1.0, round(_view.bounds.size.height * scale));
-    if (dw != _drawW || dh != _drawH) {
-        // Drain in-flight work before resizing shared VFX/horde targets.
+    BOOL dprChanged = fabsf(dpr - _edLastDpr) > 0.01f;
+    if (dw != _drawW || dh != _drawH || dprChanged) {
+        // Drain in-flight work before resizing shared VFX/horde targets or rebuilding SDF atlas.
         for (int i = 0; i < 3; i++) dispatch_semaphore_wait(_sem, DISPATCH_TIME_FOREVER);
         for (int i = 0; i < 3; i++) dispatch_semaphore_signal(_sem);
         _layer.contentsScale = scale;
         _layer.drawableSize = CGSizeMake(dw, dh);
         if (![self makeTargetsForDrawW:dw height:dh]) return;
+        if (dprChanged && _edReady && _edMetalReady) {
+            ed_core_rebuild_atlas(dpr);
+        }
+        _edLastDpr = dpr;
     }
 
     if (dispatch_semaphore_wait(_sem, DISPATCH_TIME_NOW) != 0) {
@@ -3674,6 +5421,51 @@ static MeshBuf build_viewmodel_mesh(void) {
                     st.reload_errors, (e && e[0]) ? e : "(unknown)");
         }
     }
+    /* v7 Editor per-frame tick & 4-tier input firewall. */
+    EdInputCapture edCap = {0};
+    BOOL edActive = NO;
+    if (_edReady) {
+        EdInput edIn;
+        [_view consumeEdInput:&edIn];
+        _edBridge.world_handle = _world;
+        _edBridge.frame_idx = _edFrameCounter++;
+        _edBridge.frame = &_edLastFrame;
+        _edBridge.stats = &_lastStats;
+        _edBridge.profiler = &_edProfSnap;
+        ed_core_tick(&_edBridge, &edIn, wPt, hPt, dpr, _drawW, _drawH, _renderW, _renderH, dt, cpuT0);
+        if (_edBridge.world_handle != 0u) _world = _edBridge.world_handle;
+        [self syncEditorTerrainIfDirty];
+
+        EdMode curEdMode = ed_core_get_mode();
+        BOOL conOpen = ed_console_is_open(ed_core_console()) ? YES : NO;
+        BOOL jumpIn = (curEdMode != ED_MODE_PLAY && ed_core_get_workspace() == ED_WS_PLAYGROUND && ed_ws_lab_is_jump_in());
+        edActive = (curEdMode != ED_MODE_PLAY && !jumpIn);
+        edCap = ed_core_get_capture();
+        [_view setEditorCapture:edCap active:edActive];
+
+        if ((curEdMode != ED_MODE_PLAY && _edPrevMode == ED_MODE_PLAY) || (conOpen && !_edPrevConOpen)) {
+            if (curEdMode != ED_MODE_PLAY && _curMode == BOW_MODE_TITLE) {
+                (void)bow_v6_set_mode(_world, BOW_MODE_SANDBOX);
+                (void)bow_v6_unlock_all(_world);
+                _curMode = BOW_MODE_SANDBOX;
+                [_view setMenuMode:NO];
+            }
+            [_view cancelBowDraw];
+            _edPendingCancelDraw = YES;
+            [_view setCursorLocked:NO];
+        } else if ((curEdMode == ED_MODE_PLAY && _edPrevMode != ED_MODE_PLAY) || (!conOpen && _edPrevConOpen)) {
+            if (curEdMode == ED_MODE_PLAY && !conOpen && !is_menu_mode(_curMode) && ed_core_should_lock_cursor()) {
+                [_view setCursorLocked:YES];
+            }
+        }
+        _edPrevMode = curEdMode;
+        _edPrevConOpen = conOpen;
+        if (_quit) {
+            dispatch_semaphore_signal(_sem);
+            return;
+        }
+    }
+
     if ([_view consumeDebugViewCycle]) {
         uint32_t nextDv = (_debugView + 1u) % BOW_DBG_CYCLE_COUNT;
         if ([self ensureDebugViewPSOs:nextDv]) {
@@ -3698,6 +5490,9 @@ static MeshBuf build_viewmodel_mesh(void) {
         BOOL navConfirm = NO, escPressed = NO;
         uint32_t quickKey = 0u;
         [_view consumeMenuNavDelta:&navDelta confirm:&navConfirm esc:&escPressed quickKey:&quickKey];
+        if (edActive || edCap.want_kbd || edCap.want_text) {
+            navDelta = 0; navConfirm = NO; escPressed = NO; quickKey = 0u;
+        }
         if (escPressed) {
             if (_curMode == BOW_MODE_STORY || _curMode == BOW_MODE_SANDBOX) {
                 (void)bow_v6_set_mode(_world, BOW_MODE_PAUSED);
@@ -3743,12 +5538,22 @@ static MeshBuf build_viewmodel_mesh(void) {
 
     BowInput in;
     [_view fillInput:&in width:_renderW height:_renderH dt:dt];
+    if (_edReady) {
+        ed_core_filter_game_input(&in);
+        if (edCap.want_mouse || edActive) {
+            in.look_dx = 0.0f; in.look_dy = 0.0f; in.reserved0 = 0.0f;
+            in.buttons &= ~(BTN_DRAW | BTN_CANCEL);
+        }
+        if (edCap.want_kbd || edCap.want_text || edActive) {
+            in.buttons &= BTN_QUIT;
+        }
+    }
     if (is_menu_mode(_curMode)) {
         in.look_dx = 0.0f; in.look_dy = 0.0f; in.reserved0 = 0.0f;
         in.buttons &= BTN_QUIT;
     }
     BowFrame *frame = [self stepWorldForSlot:slot input:&in];
-    [_view setMenuMode:is_menu_mode(_curMode)];
+    [_view setMenuMode:(is_menu_mode(_curMode) && !edActive)];
     if (frame->flags & FLAG_QUIT) {
         dispatch_semaphore_signal(_sem);
         [self saveProgress];
@@ -3756,6 +5561,7 @@ static MeshBuf build_viewmodel_mesh(void) {
         return;
     }
 
+    if (_edReady) ed_profiler_frame_begin(ed_core_profiler());
     id<MTLCommandBuffer> cb = [_queue commandBuffer];
     [self encodeOffscreen:cb slot:slot];
 
@@ -3781,8 +5587,10 @@ static MeshBuf build_viewmodel_mesh(void) {
         dispatch_semaphore_signal(sem);
     }];
     [cb commit];
+    if (_edReady) ed_profiler_frame_end(ed_core_profiler());
 
     double now = CACurrentMediaTime();
+    [self pushEditorProfilerWithCpuMs:(float)((now - cpuT0) * 1000.0)];
     _fpsAccum += dt; _fpsFrames++;
     if (now - _lastTitleTime >= 0.25) {
         if (_fpsAccum > 0.0) _fps = (float)((double)_fpsFrames / _fpsAccum);
@@ -3850,7 +5658,9 @@ static MeshBuf build_viewmodel_mesh(void) {
     (void)n;
     if (!_didInitialLock) {
         _didInitialLock = YES;
-        if (is_menu_mode(_curMode)) [_view setMenuMode:YES];
+        BOOL edHold = _edReady && (ed_core_get_mode() != ED_MODE_PLAY || ed_console_is_open(ed_core_console()));
+        if (edHold) [_view setCursorLocked:NO];
+        else if (is_menu_mode(_curMode)) [_view setMenuMode:YES];
         else [_view setCursorLocked:YES];
     }
 }
@@ -3869,6 +5679,30 @@ static MeshBuf build_viewmodel_mesh(void) {
         for (int i = 0; i < 3; i++) dispatch_semaphore_wait(_sem, DISPATCH_TIME_FOREVER);
         for (int i = 0; i < 3; i++) dispatch_semaphore_signal(_sem);
     }
+    if (_edCliRecordActive && _recordKeysPath) {
+        ed_replay_record_end(&_edCliReplay, _world ? bow_v3_digest(_world) : 0u);
+        char err[128] = {0};
+        if (!ed_replay_save(&_edCliReplay, _recordKeysPath.UTF8String, err, sizeof(err))) {
+            fprintf(stderr, "bow: --record-keys save failed (%s): %s\n", _recordKeysPath.UTF8String, err);
+        }
+        _edCliRecordActive = NO;
+    }
+    if (_replayPath || _recordKeysPath) {
+        ed_replay_shutdown(&_edCliReplay);
+    }
+    if (_edBrushReady) { ed_terrain_brush_shutdown_metal(); _edBrushReady = NO; }
+    if (_edReady) {
+        ed_core_shutdown();
+        if (_edBridge.world_handle != 0u) _world = _edBridge.world_handle;
+        _edReady = NO;
+        _edMetalReady = NO;
+    }
+    ed_retire_flush_all(&_edRetire);
+    _edCreaturePack.vb = nil; _edCreaturePack.ib = nil;
+    _edCreaturePack.batBuf = nil; _edCreaturePack.archMetaBuf = nil;
+    _edHasCreaturePack = NO;
+    _splatOv0Tex = nil; _splatOv1Tex = nil; _dummySplatTex = nil;
+    _dummyMatOvBuf = nil; _edScratchDepthTex = nil;
     [self saveProgress];
     for (int i = 0; i < 3; i++) { _slotBloomTex[i] = nil; _slotDistortTex[i] = nil; }
     if (_audio) { audio_mac_destroy(_audio); _audio = NULL; }
@@ -3913,6 +5747,10 @@ static MeshBuf build_viewmodel_mesh(void) {
     CGSize ds = CGSizeMake(MAX(1.0, round(_view.bounds.size.width * scale)), MAX(1.0, round(_view.bounds.size.height * scale)));
     _layer.drawableSize = ds;
     if (![self makeTargetsForDrawW:(uint32_t)ds.width height:(uint32_t)ds.height]) { [self shutdown]; return 2; }
+    if (_edReady && _edMetalReady && fabsf((float)scale - _edLastDpr) > 0.01f) {
+        ed_core_rebuild_atlas((float)scale);
+        _edLastDpr = (float)scale;
+    }
     [self startDisplayLink];
     [app run];
     [self shutdown];
@@ -4062,6 +5900,7 @@ static MeshBuf build_viewmodel_mesh(void) {
         uint32_t target = _horde ? tiers[t] : 0u;
         if (_world) { bow_v3_destroy(_world); _world = 0u; }
         _world = bow_v3_create(_cfg.seed, target, vfxFlag);
+        _edBridge.world_handle = _world;
         if (_world == 0u) { free(samples); fprintf(stderr, "bow: bow_v3_create failed in bench-horde\n"); return 3; }
         [self applyInitialWorldConfig];
         (void)bow_v3_set_horde_target(_world, target);
@@ -4208,12 +6047,131 @@ static MeshBuf build_viewmodel_mesh(void) {
     return _shotPath ? [self writeShot] : 0;
 }
 
+- (int32_t)runEditorShot {
+    if (!_edReady || !_edMetalReady || !_offTex) {
+        fprintf(stderr, "bow: --editor-shot requires initialized editor & editor.metallib\n");
+        return 2;
+    }
+    const char *tname = _editorShotTarget.UTF8String;
+    EdShotTarget tgt = ed_core_parse_shot_target(tname);
+    BOOL isConsole = (strcmp(tname, "console") == 0);
+    BOOL isMaterials = (strcmp(tname, "materials") == 0);
+    BOOL isQuestGraph = (strcmp(tname, "quest_graph") == 0);
+    if (tgt == ED_SHOT_NONE && !isConsole && !isMaterials && !isQuestGraph) {
+        fprintf(stderr, "bow: unknown --editor-shot target '%s'\n", tname);
+        return 2;
+    }
+
+    const float dpr = _shotDpr > 0.0f ? _shotDpr : 1.0f;
+    const float wPt = _shotWPt > 0u ? (float)_shotWPt : ((float)_drawW / dpr);
+    const float hPt = _shotHPt > 0u ? (float)_shotHPt : ((float)_drawH / dpr);
+    if (fabsf(dpr - _edLastDpr) > 0.01f) {
+        ed_core_rebuild_atlas(dpr);
+        _edLastDpr = dpr;
+    }
+
+    /* Seed _edLastFrame once so ed_core camera & world state are populated cleanly. */
+    {
+        BowInput seedIn = { 1.0f / 60.0f, 0.0f, 0.0f, 0.0f, 0u, _renderW, _renderH, 0u };
+        (void)[self stepWorldForSlot:0u input:&seedIn];
+    }
+
+    if (isConsole) {
+        ed_core_apply_shot_target(ED_SHOT_WORLD);
+        EdConsole *con = ed_core_console();
+        ed_console_set_open(con, true);
+        if (con) {
+            con->open_t = 1.0f;
+        }
+    } else if (isMaterials) {
+        ed_core_apply_shot_target(ED_SHOT_VFX);
+        ed_ws_vfx_open_materials();
+    } else if (isQuestGraph) {
+        ed_core_apply_shot_target(ED_SHOT_STORY);
+        ed_ws_story_open_graph();
+    } else {
+        ed_core_apply_shot_target(tgt);
+    }
+
+    /* 4 warmup frames + 1 final capture frame into BGRA8Unorm_sRGB _offTex. */
+    const float dt = 1.0f / 60.0f;
+    const uint32_t totalFrames = 5u;
+    for (uint32_t i = 0u; i < totalFrames; i++) {
+        @autoreleasepool {
+            double t0 = CACurrentMediaTime();
+            EdInput edIn;
+            memset(&edIn, 0, sizeof(edIn));
+            if (tgt == ED_SHOT_WORLD_BRUSH) {
+                edIn.mx = wPt * 0.50f;
+                edIn.my = hPt * 0.56f;
+            }
+            _edBridge.world_handle = _world;
+            _edBridge.frame_idx = _edFrameCounter++;
+            _edBridge.frame = &_edLastFrame;
+            _edBridge.stats = &_lastStats;
+            _edBridge.profiler = &_edProfSnap;
+            ed_core_tick(&_edBridge, &edIn, wPt, hPt, dpr, _drawW, _drawH, _renderW, _renderH, dt, (double)i * (double)dt);
+            if (isConsole) {
+                EdConsole *con = ed_core_console();
+                if (con) {
+                    con->open = true;
+                    con->open_t = 1.0f;
+                    if (i == 3u) (void)ed_console_exec(con, "stats");
+                }
+            }
+            [self syncEditorTerrainIfDirty];
+            uint32_t slot = i % 3u;
+            BowInput in = { dt, 0.0f, 0.0f, 0.0f, 0u, _renderW, _renderH, 0u };
+            ed_core_filter_game_input(&in);
+            (void)[self stepWorldForSlot:slot input:&in];
+            (void)[self renderHeadlessSlot:slot];
+            [self pushEditorProfilerWithCpuMs:(float)((CACurrentMediaTime() - t0) * 1000.0)];
+        }
+    }
+
+    NSString *outPath = nil;
+    if (_shotOutPath.length) {
+        if ([_shotOutPath.lowercaseString hasSuffix:@".png"]) {
+            outPath = _shotOutPath;
+        } else {
+            outPath = [_shotOutPath stringByAppendingPathComponent:[NSString stringWithFormat:@"%s.png", tname]];
+        }
+    } else if (_shotPath.length && [_shotPath.lowercaseString hasSuffix:@".png"]) {
+        outPath = _shotPath;
+    } else {
+        outPath = [NSString stringWithFormat:@"build/editor_shots/%s.png", tname];
+    }
+
+    NSUInteger bpr = (((NSUInteger)_drawW * 4u) + 255u) & ~(NSUInteger)255u;
+    uint8_t *px = (uint8_t *)malloc(bpr * (NSUInteger)_drawH);
+    if (!px) return 3;
+    [_offTex getBytes:px bytesPerRow:bpr fromRegion:MTLRegionMake2D(0, 0, _drawW, _drawH) mipmapLevel:0];
+    if (!write_bgra_png(outPath, px, _drawW, _drawH, bpr)) {
+        fprintf(stderr, "bow: failed writing editor shot PNG %s\n", outPath.UTF8String);
+        free(px);
+        return 4;
+    }
+    float meanLuma = 0.0f, darkLt10 = 0.0f;
+    compute_bgra_luma_stats(px, _drawW, _drawH, bpr, &meanLuma, &darkLt10);
+    free(px);
+
+    EdAudit audit = ed_core_get_audit();
+    char line[256];
+    ed_core_format_audit_line(&audit, tname, meanLuma, darkLt10, line, sizeof(line));
+    printf("%s\n", line);
+    fflush(stdout);
+    return 0;
+}
+
 - (int32_t)runHeadlessInner {
     if (_dumpPbrPath && !_shotPath && !_recordPath && !_cfg.bench && !_benchHordeCsv &&
         !_cfg.demo_orrery && !_cfg.demo_blast && !_cfg.demo_shoot && !_cfg.has_draw && _cfg.frames == 0u) {
         return 0;
     }
     if (![self makeTargetsForDrawW:_drawW height:_drawH]) return 2;
+    if (_editorShotTarget) {
+        return [self runEditorShot];
+    }
     if (_recordPath) {
         return [self runRecord];
     }
@@ -4403,7 +6361,8 @@ int32_t bow_mac_run(const BowConfig *cfg) {
                          (cfg->bench_horde_csv && cfg->bench_horde_csv[0]) ||
                          (cfg->dump_pbr_path && cfg->dump_pbr_path[0]) ||
                          (cfg->dump_wav_path && cfg->dump_wav_path[0]) ||
-                         (cfg->record_path && cfg->record_path[0])) ? YES : NO;
+                         (cfg->record_path && cfg->record_path[0]) ||
+                         (cfg->editor_shot && cfg->editor_shot[0])) ? YES : NO;
         return headless ? [r runHeadless] : [r runWindowed];
     }
 }
