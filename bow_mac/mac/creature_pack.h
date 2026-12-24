@@ -9,7 +9,7 @@
  *   - vb          : SkinnedVert32C[total_verts]   (32 B/vert)
  *   - ib          : uint16_t[total_indices]       (relative to slice.baseVertex)
  *   - batBuf      : half4[total_bone_mats * 3]    (24 B per (clip, frame, bone))
- *   - archMetaBuf : BcrArchMeta[HORDE_ARCH_COUNT] (5 * 192 B = 960 B)
+ *   - archMetaBuf : BcrArchMeta[HORDE_ARCH_COUNT] (8 * 192 B = 1536 B)
  *
  * Zero 3-lane vectors, exact 16 B-aligned sections, byte-for-byte match with
  * `SkinnedVert32`, `CreatureClipMeta`, and `CreatureArchMeta` in
@@ -31,8 +31,10 @@
 extern "C" {
 #endif
 
-#define BCR_MAGIC          0x31524342u /* "BCR1" little-endian */
-#define BCR_VERSION        1u
+#define BCR_MAGIC             0x31524342u /* "BCR1" little-endian */
+#define BCR_VERSION           1u
+#define BCR_ARCH_COUNT        HORDE_ARCH_COUNT /* 8 (v6); loader also accepts legacy 5 */
+#define BCR_ARCH_COUNT_LEGACY 5u
 #define BCR_MAX_BONES      28u
 #define BCR_LOD_COUNT      3u          /* LOD0..2 in file; LOD3 is billboard quad */
 #define BCR_CLIP_COUNT     4u          /* 0=idle, 1=run, 2=attack, 3=hit */
@@ -42,7 +44,7 @@ extern "C" {
 typedef struct BcrHeader { /* 64 B, align 4 */
     uint32_t magic;           /*  0..3 : BCR_MAGIC ("BCR1") */
     uint32_t version;         /*  4..7 : BCR_VERSION (1) */
-    uint32_t arch_count;      /*  8..11: HORDE_ARCH_COUNT (5) */
+    uint32_t arch_count;      /*  8..11: BCR_ARCH_COUNT (8) or legacy 5 */
     uint32_t total_verts;     /* 12..15: SkinnedVert32C count (incl. quad) */
     uint32_t total_indices;   /* 16..19: uint16_t count (incl. quad) */
     uint32_t total_bone_mats; /* 20..23: 3x4 FP16 matrices (24 B each) */

@@ -534,21 +534,21 @@ pub fn OrrerySim.emit_vfx(mut o: OrrerySim, mut batch: vfx_core.VfxBatch, dt_in:
 
     // 2. Reserved ProxyLight[0..3].
     let is_t3: bool = o.charge_tier >= ORRERY_MAX_TIER
-    let cr: f32 = if is_t3 { lerp(3.4f32, 18.0f32, o.flash_env) } else { lerp(3.4f32, 24.0f32, o.flash_env) }
-    let cg: f32 = if is_t3 { lerp(1.9f32, 22.0f32, o.flash_env) } else { lerp(1.9f32, 20.0f32, o.flash_env) }
-    let cb: f32 = if is_t3 { lerp(1.1f32, 30.0f32, o.flash_env) } else { lerp(0.85f32, 15.0f32, o.flash_env) }
+    let cr: f32 = if is_t3 { lerp(3.8f32, 28.0f32, o.flash_env) } else { lerp(3.6f32, 24.0f32, o.flash_env) }
+    let cg: f32 = if is_t3 { lerp(1.6f32, 18.0f32, o.flash_env) } else { lerp(1.9f32, 17.0f32, o.flash_env) }
+    let cb: f32 = if is_t3 { lerp(0.55f32, 7.5f32, o.flash_env) } else { lerp(0.65f32, 6.5f32, o.flash_env) }
     let li_scale: f32 = o.light_i / (1.0f32 + 5.0f32 * o.flash_env)
 
-    // Slot 0: Core (R = 200 m, r_s = 8 m).
+    // Slot 0: Core (R = 200 m, r_s = 8 m) — blazing blood-gold / molten amber.
     let _l0: bool = vfx_batch_set_light(mut batch, VFX_LIGHT_SLOT_ORRERY_CORE, vfx_core.VfxProxyLight {
         px: ORRERY_CX, py: ORRERY_CY, pz: ORRERY_CZ, inv_r: 1.0f32 / 200.0f32,
         r: cr * li_scale, g: cg * li_scale, b: cb * li_scale, src_radius: 8.0f32,
     })
-    // Slot 1: Outer ring violet-cyan accent.
+    // Slot 1: Outer ring smoldering blood-crimson & magma-ember accent (zero cyan/blue).
     let rp0: (f32, f32, f32) = orr_ring_point(ORRERY_R_RING + o.recoil_m, ORRERY_TILT0, o.theta0)
     let _l1: bool = vfx_batch_set_light(mut batch, VFX_LIGHT_SLOT_ORRERY_AUX, vfx_core.VfxProxyLight {
         px: rp0.0, py: rp0.1, pz: rp0.2, inv_r: 1.0f32 / 48.0f32,
-        r: 0.45f32 * li_scale, g: 2.2f32 * li_scale, b: 3.8f32 * li_scale, src_radius: 2.0f32,
+        r: 4.2f32 * li_scale, g: 0.85f32 * li_scale, b: 0.32f32 * li_scale, src_radius: 2.0f32,
     })
     // Slot 2: Mid ring amber-gold accent.
     let rp1: (f32, f32, f32) = orr_ring_point(ORRERY_R_RING1 + o.recoil_m * 0.7f32, ORRERY_TILT1, o.theta1)
@@ -556,11 +556,11 @@ pub fn OrrerySim.emit_vfx(mut o: OrrerySim, mut batch: vfx_core.VfxBatch, dt_in:
         px: rp1.0, py: rp1.1, pz: rp1.2, inv_r: 1.0f32 / 42.0f32,
         r: 3.6f32 * li_scale, g: 1.45f32 * li_scale, b: 0.28f32 * li_scale, src_radius: 1.6f32,
     })
-    // Slot 3: Arch-crown / knoll bounce light.
+    // Slot 3: Arch-crown / knoll warm crimson-gold bounce light.
     let bounce: f32 = 0.65f32 + 0.35f32 * o.light_i + 1.8f32 * o.shock_str
     let _l3: bool = vfx_batch_set_light(mut batch, VFX_LIGHT_SLOT_ORRERY_AUX + 2u32, vfx_core.VfxProxyLight {
         px: ORRERY_CX, py: ORRERY_ARCH_CROWN_Y + 0.6f32, pz: ORRERY_CZ, inv_r: 1.0f32 / 56.0f32,
-        r: 1.15f32 * bounce, g: 0.95f32 * bounce, b: 1.65f32 * bounce, src_radius: 4.5f32,
+        r: 1.85f32 * bounce, g: 0.92f32 * bounce, b: 0.45f32 * bounce, src_radius: 4.5f32,
     })
 
     // 3. Gravitational lensing distorter (R_E = 1.95 m, R_out = 5.2 m, ca = 0.12).

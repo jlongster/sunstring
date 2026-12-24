@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "autumn_grove",
+  "name": "Autumn Grove",
+  "category": "Nature",
+  "description": "Golden-amber birch clearing with alpine pine accents, mossy boulders, and twin cairn stones.",
+  "default_sink": 1.0,
+  "conform_terrain": true,
+  "props": [
+    { "kind": "autumn",  "dx": -5.4, "dy": -0.15, "dz": -3.2, "scale": 1.32, "yaw":  0.42, "tint": 0.82, "radius": 0.58 },
+    { "kind": "autumn",  "dx": -1.6, "dy": -0.15, "dz": -6.1, "scale": 1.14, "yaw": -1.10, "tint": 0.64, "radius": 0.52 },
+    { "kind": "autumn",  "dx":  3.8, "dy": -0.15, "dz": -5.0, "scale": 1.28, "yaw":  2.05, "tint": 0.76, "radius": 0.56 },
+    { "kind": "autumn",  "dx":  6.4, "dy": -0.15, "dz": -0.6, "scale": 0.96, "yaw": -0.35, "tint": 0.38, "radius": 0.46 },
+    { "kind": "autumn",  "dx":  4.9, "dy": -0.15, "dz":  4.4, "scale": 1.18, "yaw":  1.30, "tint": 0.70, "radius": 0.54 },
+    { "kind": "autumn",  "dx": -4.8, "dy": -0.15, "dz":  4.0, "scale": 1.08, "yaw": -2.20, "tint": 0.52, "radius": 0.50 },
+    { "kind": "autumn",  "dx": -6.8, "dy": -0.15, "dz":  0.8, "scale": 0.86, "yaw":  0.95, "tint": 0.86, "radius": 0.42 },
+    { "kind": "pine",    "dx":  1.2, "dy": -0.15, "dz": -7.8, "scale": 1.36, "yaw":  0.18, "tint": 0.42, "radius": 0.60 },
+    { "kind": "pine",    "dx": -7.9, "dy": -0.15, "dz": -4.8, "scale": 1.12, "yaw": -0.80, "tint": 0.50, "radius": 0.52 },
+    { "kind": "pine",    "dx":  7.8, "dy": -0.15, "dz":  2.8, "scale": 1.04, "yaw":  1.75, "tint": 0.46, "radius": 0.48 },
+    { "kind": "boulder", "dx": -3.1, "dy": -0.28, "dz": -1.8, "scale": 1.05, "yaw":  0.60, "tint": 0.48, "radius": 0.88 },
+    { "kind": "boulder", "dx":  3.4, "dy": -0.30, "dz": -1.4, "scale": 1.22, "yaw": -1.35, "tint": 0.54, "radius": 1.02 },
+    { "kind": "boulder", "dx":  2.6, "dy": -0.26, "dz":  2.9, "scale": 0.78, "yaw":  2.40, "tint": 0.44, "radius": 0.66 },
+    { "kind": "boulder", "dx": -2.8, "dy": -0.26, "dz":  2.4, "scale": 0.84, "yaw": -0.45, "tint": 0.58, "radius": 0.72 },
+    { "kind": "stone",   "dx": -1.5, "dy": -0.22, "dz":  5.6, "scale": 0.68, "yaw":  0.25, "tint": 0.52, "radius": 0.48 },
+    { "kind": "stone",   "dx":  1.5, "dy": -0.22, "dz":  5.6, "scale": 0.64, "yaw": -0.30, "tint": 0.46, "radius": 0.46 }
+  ],
+  "platforms": []
+}

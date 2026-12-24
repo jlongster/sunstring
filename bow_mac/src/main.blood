@@ -1,4 +1,4 @@
-/// macOS CLI wrapper for bow v5: parses flags and launches the pure-AppKit/Metal 3.2 host.
+/// macOS CLI wrapper for SUNSTRING (bow v6): parses flags and launches the pure-AppKit/Metal 3.2 host.
 namespace bow_mac;
 
 @repr(C) @derive(Copy)
@@ -38,6 +38,25 @@ pub struct BowConfig {
     pub no_vol: u32,
     pub no_hot_reload: u32,
     pub dump_pbr_path: std.ffi.Ptr<u8>,
+    pub story_mode: u32,
+    pub sandbox_mode: u32,
+    pub no_title: u32,
+    pub demo_title: u32,
+    pub mood_override: i32,
+    pub ally_count: u32,
+    pub has_allies: u32,
+    pub demo_clash: u32,
+    pub demo_shrine: i32,
+    pub demo_finale: u32,
+    pub no_audio: u32,
+    pub record_fps: u32,
+    pub trailer_intensity: f32,
+    pub hide_hud: u32,
+    pub hide_bow: u32,
+    pub reserved_v6: u32,
+    pub dump_wav_path: std.ffi.Ptr<u8>,
+    pub record_path: std.ffi.Ptr<u8>,
+    pub script_path: std.ffi.Ptr<u8>,
 }
 
 pub extern service BowHost {
@@ -79,10 +98,28 @@ struct CliOptions {
     no_vol: u32,
     no_hot_reload: u32,
     dump_pbr_path: Option<str>,
+    story_mode: u32,
+    sandbox_mode: u32,
+    no_title: u32,
+    demo_title: u32,
+    mood_override: i32,
+    ally_count: u32,
+    has_allies: u32,
+    demo_clash: u32,
+    demo_shrine: i32,
+    demo_finale: u32,
+    no_audio: u32,
+    record_fps: u32,
+    trailer_intensity: f32,
+    hide_hud: u32,
+    hide_bow: u32,
+    dump_wav_path: Option<str>,
+    record_path: Option<str>,
+    script_path: Option<str>,
 }
 
 fn usage() -> str {
-    "usage: bow_mac [--shot <path>] [--bench] [--bench-horde <csv>] [--frames <n>]\n               [--width <n>] [--height <n>] [--native-res]\n               [--horde <N|1k|5k|20k|50k|100k>] [--no-horde] [--no-vfx] [--vfx-showcase]\n               [--arrow <1..4>] [--cam <x> <z> <yaw_deg> <pitch_deg>]\n               [--cam3 <x> <y> <z> <yaw_deg> <pitch_deg>] [--god] [--draw <0..1>]\n               [--demo-shoot] [--demo-orrery] [--demo-blast]\n               [--debug-view <0..10>] [--no-gtao] [--no-vol] [--no-hot-reload] [--dump-pbr <path>]\n               [--seed <n>] [--shader <path>] [--creatures <path>]\n"
+    "usage: bow_mac [--story | --sandbox | --no-title] [--shot <path>] [--bench] [--bench-horde <csv>]\n               [--record <out.mp4>] [--record-fps <30|60>] [--script <path.json>] [--frames <n>]\n               [--width <n>] [--height <n>] [--native-res] [--hide-hud] [--hide-bow]\n               [--horde <N|1k|5k|20k|50k|100k>] [--allies <N|Nk>] [--no-horde] [--no-vfx] [--vfx-showcase]\n               [--mood <0..4>] [--arrow <1..6>] [--trailer-intensity <0..1>]\n               [--no-audio] [--dump-wav <path>]\n               [--cam <x> <z> <yaw_deg> <pitch_deg>] [--cam3 <x> <y> <z> <yaw_deg> <pitch_deg>]\n               [--god] [--draw <0..1>]\n               [--demo-title] [--demo-clash] [--demo-shrine <0..3>] [--demo-finale <1|2|3|4>]\n               [--demo-shoot] [--demo-orrery] [--demo-blast]\n               [--debug-view <0..10>] [--no-gtao] [--no-vol] [--no-hot-reload] [--dump-pbr <path>]\n               [--seed <n>] [--shader <path>] [--creatures <path>]\n"
 }
 
 fn parse_u32(s: str) -> Option<u32> {
@@ -179,7 +216,13 @@ fn parse_args(args: Vec<str>) -> Option<CliOptions> {
         god_mode: 0u32, has_cam3: 0u32, cam_y: 0.0f32, creatures_path: Option.None,
         debug_view: 0u32, no_gtao: 0u32, no_vol: 0u32, no_hot_reload: 0u32,
         dump_pbr_path: Option.None,
+        story_mode: 0u32, sandbox_mode: 0u32, no_title: 0u32, demo_title: 0u32,
+        mood_override: -1i32, ally_count: 0u32, has_allies: 0u32, demo_clash: 0u32,
+        demo_shrine: -1i32, demo_finale: 0u32, no_audio: 0u32, record_fps: 60u32,
+        trailer_intensity: -1.0f32, hide_hud: 0u32, hide_bow: 0u32,
+        dump_wav_path: Option.None, record_path: Option.None, script_path: Option.None,
     }
+    let has_horde: bool = false
     let i: u64 = 0u64
     while i < args.len() {
         let a: str = args[i]
@@ -222,6 +265,12 @@ fn parse_args(args: Vec<str>) -> Option<CliOptions> {
         } else if a == "--horde" {
             if i + 1u64 >= args.len() { return Option.None }
             o.horde_count = parse_horde_count(args[i + 1u64]) ?? return Option.None
+            has_horde = true
+            i += 2u64
+        } else if a == "--allies" {
+            if i + 1u64 >= args.len() { return Option.None }
+            o.ally_count = parse_horde_count(args[i + 1u64]) ?? return Option.None
+            o.has_allies = 1u32
             i += 2u64
         } else if a == "--no-vfx" {
             o.no_vfx = 1u32
@@ -238,7 +287,7 @@ fn parse_args(args: Vec<str>) -> Option<CliOptions> {
         } else if a == "--arrow" {
             if i + 1u64 >= args.len() { return Option.None }
             let ak: u32 = parse_u32(args[i + 1u64]) ?? return Option.None
-            if ak < 1u32 || ak > 4u32 { return Option.None }
+            if ak < 1u32 || ak > 6u32 { return Option.None }
             o.arrow_kind = ak - 1u32
             i += 2u64
         } else if a == "--cam" {
@@ -272,6 +321,73 @@ fn parse_args(args: Vec<str>) -> Option<CliOptions> {
             let dv: f32 = parse_f32(args[i + 1u64]) ?? return Option.None
             o.draw_hold = dv.clamp(0.0f32, 1.0f32)
             o.has_draw = 1u32
+            i += 2u64
+        } else if a == "--story" {
+            o.story_mode = 1u32
+            i += 1u64
+        } else if a == "--sandbox" {
+            o.sandbox_mode = 1u32
+            i += 1u64
+        } else if a == "--no-title" {
+            o.no_title = 1u32
+            i += 1u64
+        } else if a == "--demo-title" {
+            o.demo_title = 1u32
+            i += 1u64
+        } else if a == "--mood" {
+            if i + 1u64 >= args.len() { return Option.None }
+            let mv: u32 = parse_u32(args[i + 1u64]) ?? return Option.None
+            if mv > 4u32 { return Option.None }
+            o.mood_override = mv.to_i32()
+            i += 2u64
+        } else if a == "--demo-clash" {
+            o.demo_clash = 1u32
+            i += 1u64
+        } else if a == "--demo-shrine" {
+            if i + 1u64 >= args.len() { return Option.None }
+            let sv: u32 = parse_u32(args[i + 1u64]) ?? return Option.None
+            if sv > 3u32 { return Option.None }
+            o.demo_shrine = sv.to_i32()
+            i += 2u64
+        } else if a == "--demo-finale" {
+            if i + 1u64 >= args.len() { return Option.None }
+            let fv: u32 = parse_u32(args[i + 1u64]) ?? return Option.None
+            if fv < 1u32 || fv > 4u32 { return Option.None }
+            o.demo_finale = fv
+            i += 2u64
+        } else if a == "--no-audio" {
+            o.no_audio = 1u32
+            i += 1u64
+        } else if a == "--dump-wav" {
+            if i + 1u64 >= args.len() { return Option.None }
+            o.dump_wav_path = Option.Some(args[i + 1u64].clone())
+            o.headless = 1u32
+            i += 2u64
+        } else if a == "--record" {
+            if i + 1u64 >= args.len() { return Option.None }
+            o.record_path = Option.Some(args[i + 1u64].clone())
+            o.headless = 1u32
+            i += 2u64
+        } else if a == "--record-fps" {
+            if i + 1u64 >= args.len() { return Option.None }
+            let rfps: u32 = parse_u32(args[i + 1u64]) ?? return Option.None
+            if rfps != 30u32 && rfps != 60u32 { return Option.None }
+            o.record_fps = rfps
+            i += 2u64
+        } else if a == "--trailer-intensity" {
+            if i + 1u64 >= args.len() { return Option.None }
+            let ti: f32 = parse_f32(args[i + 1u64]) ?? return Option.None
+            o.trailer_intensity = ti.clamp(0.0f32, 1.0f32)
+            i += 2u64
+        } else if a == "--hide-hud" {
+            o.hide_hud = 1u32
+            i += 1u64
+        } else if a == "--hide-bow" {
+            o.hide_bow = 1u32
+            i += 1u64
+        } else if a == "--script" {
+            if i + 1u64 >= args.len() { return Option.None }
+            o.script_path = Option.Some(args[i + 1u64].clone())
             i += 2u64
         } else if a == "--demo-shoot" {
             o.demo_shoot = 1u32
@@ -312,7 +428,15 @@ fn parse_args(args: Vec<str>) -> Option<CliOptions> {
             return Option.None
         }
     }
-    if o.shot_path is Option.Some(_) && o.frames == 0u32 { o.frames = 8u32 }
+    if o.demo_clash != 0u32 {
+        if !has_horde { o.horde_count = 16000u32 }
+        if o.has_allies == 0u32 { o.ally_count = 4000u32; o.has_allies = 1u32 }
+    }
+    if o.shot_path is Option.Some(_) && o.frames == 0u32 {
+        if o.demo_clash != 0u32 || o.demo_finale != 0u32 { o.frames = 24u32 }
+        else if o.demo_title != 0u32 || o.demo_shrine >= 0i32 { o.frames = 16u32 }
+        else { o.frames = 8u32 }
+    }
     if o.bench_horde_csv is Option.Some(_) && o.frames == 0u32 { o.frames = 60u32 }
     if o.bench != 0u32 && o.frames == 0u32 { o.frames = 120u32 }
     Option.Some(o)
@@ -359,6 +483,18 @@ pub fn main() -> u8 {
                         Option.None => std.ffi.Ptr.null<u8>(),
                         Option.Some(p) => make_cstr_ptr(p),
                     }
+                    let dump_wav_ptr: std.ffi.Ptr<u8> = match o.dump_wav_path {
+                        Option.None => std.ffi.Ptr.null<u8>(),
+                        Option.Some(p) => make_cstr_ptr(p),
+                    }
+                    let record_ptr: std.ffi.Ptr<u8> = match o.record_path {
+                        Option.None => std.ffi.Ptr.null<u8>(),
+                        Option.Some(p) => make_cstr_ptr(p),
+                    }
+                    let script_ptr: std.ffi.Ptr<u8> = match o.script_path {
+                        Option.None => std.ffi.Ptr.null<u8>(),
+                        Option.Some(p) => make_cstr_ptr(p),
+                    }
                     let cfg: BowConfig = BowConfig {
                         width: o.width, height: o.height, seed: o.seed, frames: o.frames,
                         headless: o.headless, bench: o.bench, has_cam: o.has_cam, demo_shoot: o.demo_shoot,
@@ -377,6 +513,18 @@ pub fn main() -> u8 {
                         debug_view: o.debug_view, no_gtao: o.no_gtao,
                         no_vol: o.no_vol, no_hot_reload: o.no_hot_reload,
                         dump_pbr_path: dump_pbr_ptr,
+                        story_mode: o.story_mode, sandbox_mode: o.sandbox_mode,
+                        no_title: o.no_title, demo_title: o.demo_title,
+                        mood_override: o.mood_override, ally_count: o.ally_count,
+                        has_allies: o.has_allies, demo_clash: o.demo_clash,
+                        demo_shrine: o.demo_shrine, demo_finale: o.demo_finale,
+                        no_audio: o.no_audio, record_fps: o.record_fps,
+                        trailer_intensity: o.trailer_intensity,
+                        hide_hud: o.hide_hud, hide_bow: o.hide_bow,
+                        reserved_v6: 0u32,
+                        dump_wav_path: dump_wav_ptr,
+                        record_path: record_ptr,
+                        script_path: script_ptr,
                     }
                     let rc: i32 = BowHost.bow_mac_run(cfg)
                     if rc == 0i32 { 0u8 } else { 1u8 }

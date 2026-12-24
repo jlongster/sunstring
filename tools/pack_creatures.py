@@ -2,8 +2,8 @@
 """
 bow v3 — Creature Pack Compiler (.cjson -> creatures.bcr, BCR1)
 
-Pure Python 3 stdlib (no numpy required). Packs up to 5 Blender-exported
-.cjson skeletal creatures (arch 0..4) into a single 16 B-aligned little-endian
+Pure Python 3 stdlib (no numpy required). Packs up to 8 Blender-exported
+.cjson skeletal creatures (arch 0..7) into a single 16 B-aligned little-endian
 `creatures.bcr` binary consumed by `bow/bow_mac/mac/creature_pack.{h,m}` and
 the Metal 3.2 GPU BAT (Bone Animation Texture/Buffer) skinning shaders.
 
@@ -27,7 +27,7 @@ from typing import Any
 
 BCR_MAGIC = 0x31524342  # "BCR1" little-endian
 BCR_VERSION = 1
-BCR_ARCH_COUNT = 5
+BCR_ARCH_COUNT = 8
 BCR_MAX_BONES = 28
 BCR_LOD_COUNT = 3
 BCR_CLIP_COUNT = 4
@@ -68,6 +68,9 @@ CANONICAL_NAMES = (
     "wyvern",
     "blight_beetle",
     "behemoth",
+    "dawn_sentinel",
+    "dawn_stag",
+    "rift_archon",
 )
 
 EXPECTED_CLIP_NAMES = ("idle", "run", "attack", "hit")
@@ -198,27 +201,38 @@ def quantize_skin_weights(
     return out_j, out_w
 
 
-def discover_cjson_files(in_dir: Path) -> dict[int, tuple[Path, dict[str, Any]]]:
-    """Finds canonical <name>/<name>.cjson files, plus any *.cjson by `arch` 0..4."""
-    if not in_dir.is_dir():
-        raise PackError(f"input directory does not exist: {in_dir}")
+def discover_cjson_files(in_dirs: Path | list[Path]) -> dict[int, tuple[Path, dict[str, Any]]]:
+    """Finds canonical <name>/<name>.cjson files, plus any *.cjson by `arch` 0..7."""
+    dirs = [in_dirs] if isinstance(in_dirs, Path) else list(in_dirs)
+    if not dirs:
+        raise PackError("no input directories provided")
 
     candidates: list[Path] = []
     seen_paths: set[Path] = set()
+    seen_dirs: set[Path] = set()
 
-    for name in CANONICAL_NAMES:
-        p = in_dir / name / f"{name}.cjson"
-        if p.is_file():
-            rp = p.resolve()
-            candidates.append(p)
-            seen_paths.add(rp)
+    for in_dir in dirs:
+        if not in_dir.is_dir():
+            raise PackError(f"input directory does not exist: {in_dir}")
+        rd = in_dir.resolve()
+        if rd in seen_dirs:
+            continue
+        seen_dirs.add(rd)
 
-    for p in sorted(in_dir.rglob("*.cjson")):
-        if p.is_file():
-            rp = p.resolve()
-            if rp not in seen_paths:
-                candidates.append(p)
-                seen_paths.add(rp)
+        for name in CANONICAL_NAMES:
+            p = in_dir / name / f"{name}.cjson"
+            if p.is_file():
+                rp = p.resolve()
+                if rp not in seen_paths:
+                    candidates.append(p)
+                    seen_paths.add(rp)
+
+        for p in sorted(in_dir.rglob("*.cjson")):
+            if p.is_file():
+                rp = p.resolve()
+                if rp not in seen_paths:
+                    candidates.append(p)
+                    seen_paths.add(rp)
 
     by_arch: dict[int, tuple[Path, dict[str, Any]]] = {}
     for p in candidates:
@@ -531,7 +545,7 @@ def append_billboard_quad(
     return (idx_off, 6, base_vtx, 4)
 
 
-def pack_directory(in_dir: Path, out_path: Path, quiet: bool = False) -> dict[str, Any]:
+def pack_directory(in_dir: Path | list[Path], out_path: Path, quiet: bool = False) -> dict[str, Any]:
     by_arch = discover_cjson_files(in_dir)
     if not by_arch:
         raise PackError(f"no .cjson files found under {in_dir}")
@@ -769,7 +783,7 @@ def run_self_test() -> int:
         assert ver == BCR_VERSION
         assert arch_cnt == BCR_ARCH_COUNT
         assert (v_off % 16) == 0 and (i_off % 16) == 0 and (b_off % 16) == 0
-        assert v_off == 64 + 5 * 192 == 1024
+        assert v_off == 64 + 8 * 192 == 1600
         assert tot_v == 3 * 4 + 4 == 16  # 3 LODs * 4 verts + 4 quad verts
         assert tot_i == 3 * 12 + 6 == 42  # degen tri dropped! + 6 quad indices
         assert tot_bm == (24 + 24 + 24 + 16) * 2 == 176
@@ -852,7 +866,10 @@ def run_self_test() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Pack Blender .cjson creatures into creatures.bcr (BCR1).")
-    ap.add_argument("--in", dest="in_dir", default="assets/creatures", help="Input directory containing .cjson files")
+    ap.add_argument(
+        "--in", dest="in_dirs", action="append", default=None,
+        help="Input directory containing .cjson files (repeatable; defaults to assets/creatures + assets/creatures_extra if present)",
+    )
     ap.add_argument("--out", dest="out_path", default="assets/creatures.bcr", help="Output .bcr file path")
     ap.add_argument("--self-test", action="store_true", help="Run synthetic pack/round-trip self-test and exit")
     args = ap.parse_args(argv)
@@ -860,8 +877,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.self_test:
         return run_self_test()
 
+    raw_dirs = [Path(d) for d in (args.in_dirs or ["assets/creatures"])]
+    resolved = {d.resolve() for d in raw_dirs if d.exists()}
+    in_dirs = list(raw_dirs)
+    for d in raw_dirs:
+        if d.name == "creatures":
+            extra = d.parent / "creatures_extra"
+            if extra.is_dir() and extra.resolve() not in resolved:
+                in_dirs.append(extra)
+                resolved.add(extra.resolve())
+
     try:
-        pack_directory(Path(args.in_dir), Path(args.out_path), quiet=False)
+        pack_directory(in_dirs, Path(args.out_path), quiet=False)
     except PackError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

@@ -242,6 +242,10 @@ inline float3 apply_fog(float3 col, float3 wp, float3 cam_pos, float3 sun_dir) {
     return sky_v5_aerial_fog(col, wp, cam_pos, sun_dir);
 }
 
+inline float3 apply_fog_mood(float3 col, float3 wp, float3 cam_pos, float3 sun_dir, constant BowMood &mood) {
+    return sky_v6_aerial_fog(col, wp, cam_pos, sun_dir, mood);
+}
+
 // ---- Shadow Sampling (3x3 PCF & fast 1-tap HW bilinear PCF with smooth edge fade) ----
 
 inline float sample_shadow_fast(
@@ -315,16 +319,89 @@ constant float3 kSunRadiance = float3(3.25f * 2.95f, 1.98f * 2.95f, 0.92f * 2.95
 constant float  kIblIntensity = 1.05f;
 constant float  kClusterInvLog2Ratio = 1.0f / 8.78135971f; // 1 / log2(220.0 / 0.5)
 
+// ---- bow v6 BowMood helpers (exact identity for Mood 0 Golden Hour & zero-init fallback) ----
+
+inline float3 bow_mood_sun_dir(constant BowFrame &fr, constant BowMood &mood) {
+    if (wsv5_mood_valid(mood)) {
+        float3 sd = float3(mood.sun_dir_disc[0], mood.sun_dir_disc[1], mood.sun_dir_disc[2]);
+        if (dot(sd, sd) > 0.25f) return normalize(sd);
+    }
+    return pbr_safe_normalize(fr.sun_water.xyz, float3(0.0f, 0.25f, 0.968f));
+}
+
+inline float3 bow_mood_sun_color(constant BowMood &mood) {
+    if (!wsv5_mood_valid(mood)) return kSunColor;
+    float3 sc = max(float3(mood.sun_col_eclipse[0], mood.sun_col_eclipse[1], mood.sun_col_eclipse[2]), float3(0.0f));
+    float lf = saturate(mood.weather_fx[1]);
+    if (lf > 0.001f) {
+        sc += float3(1.85f, 1.38f, 0.92f) * (lf * 0.75f);
+    }
+    return sc;
+}
+
+inline float3 bow_mood_sun_radiance(constant BowMood &mood) {
+    return wsv5_mood_valid(mood) ? (bow_mood_sun_color(mood) * 2.95f) : kSunRadiance;
+}
+
+inline float3 bow_mood_hemi_ambient(float3 n, constant BowMood &mood) {
+    if (!wsv5_mood_valid(mood)) return hemi_ambient(n);
+    float3 sky_col = max(float3(mood.amb_sky_gtao[0], mood.amb_sky_gtao[1], mood.amb_sky_gtao[2]), float3(0.0f));
+    float3 gnd_col = max(float3(mood.amb_gnd_ibl[0],  mood.amb_gnd_ibl[1],  mood.amb_gnd_ibl[2]),  float3(0.0f));
+    return mix(gnd_col, sky_col, clamp(n.y * 0.5f + 0.5f, 0.0f, 1.0f));
+}
+
+// Per-normal IBL tint ratio relative to Golden Hour ([0.18,0.25,0.48] / [0.20,0.14,0.085], ibl=1.0).
+inline float3 bow_mood_ibl_tint(float3 n, constant BowMood &mood) {
+    if (wsv5_mood_non_golden_w(mood) <= 0.001f) return float3(1.0f);
+    float3 sky_r = clamp(float3(mood.amb_sky_gtao[0], mood.amb_sky_gtao[1], mood.amb_sky_gtao[2])
+                         / float3(0.18f, 0.25f, 0.48f), float3(0.06f), float3(2.4f));
+    float3 gnd_r = clamp(float3(mood.amb_gnd_ibl[0],  mood.amb_gnd_ibl[1],  mood.amb_gnd_ibl[2])
+                         / float3(0.20f, 0.14f, 0.085f), float3(0.06f), float3(2.4f));
+    float  ibl_s = clamp(mood.amb_gnd_ibl[3], 0.15f, 1.8f);
+    float3 tint  = mix(gnd_r, sky_r, saturate(n.y * 0.5f + 0.5f)) * ibl_s;
+    float  lf    = saturate(mood.weather_fx[1]);
+    if (lf > 0.001f) tint += float3(0.95f, 0.72f, 0.50f) * (lf * 0.55f);
+    return tint;
+}
+
+inline float3 bow_mood_foliage_tint(constant BowMood &mood) {
+    if (!wsv5_mood_valid(mood)) return float3(1.0f);
+    float3 ft = float3(mood.foliage_tint_swirl[0], mood.foliage_tint_swirl[1], mood.foliage_tint_swirl[2]);
+    return (dot(ft, ft) > 1e-4f) ? clamp(ft, float3(0.25f), float3(1.5f)) : float3(1.0f);
+}
+
+inline float4 bow_mood_wind(constant BowMood &mood) {
+    if (!wsv5_mood_valid(mood)) return float4(0.8412f, 0.5407f, 1.0f, 0.35f);
+    float2 wd = float2(mood.wind_params[0], mood.wind_params[1]);
+    float  wl = length(wd);
+    wd = (wl > 1e-3f) ? (wd / wl) : float2(0.8412f, 0.5407f);
+    float spd  = clamp(mood.wind_params[2] > 0.01f ? mood.wind_params[2] : 1.0f, 0.15f, 3.8f);
+    float gust = clamp(mood.wind_params[3], 0.0f, 1.8f);
+    return float4(wd.x, wd.y, spd, gust);
+}
+
+inline float bow_mood_wetness(constant BowMood &mood) {
+    return wsv5_mood_valid(mood) ? saturate(mood.world_fx[2]) : 0.0f;
+}
+
+inline float bow_mood_vfx_gain(constant BowMood &mood) {
+    return (wsv5_mood_valid(mood) && mood.grade_params[3] > 0.01f)
+        ? clamp(mood.grade_params[3], 0.45f, 2.2f) : 1.0f;
+}
+
+// 6 SUNSTRING arrow affinities (strictly NO neon cyan!).
 inline float3 bow_arrow_kind_color(uint kind) {
-    switch (kind & 3u) {
-        case 1u: return float3(1.00f, 0.36f, 0.04f); // Solar: molten magma-ember
-        case 2u: return float3(0.92f, 0.09f, 0.06f); // Vortex: smoldering blood-crimson
-        case 3u: return float3(0.96f, 0.68f, 0.16f); // Volley: warm antique amber-gold
-        default: return float3(1.00f, 0.91f, 0.68f); // Pierce: pale sunlight-ivory
+    switch (kind) {
+        case 1u: return float3(1.00f, 0.40f, 0.05f); // Solar: amber-fire
+        case 2u: return float3(0.76f, 0.10f, 0.28f); // Vortex: deep crimson-violet
+        case 3u: return float3(0.72f, 0.88f, 0.62f); // Gale: silver-emerald-gold
+        case 4u: return float3(1.00f, 0.72f, 0.44f); // Storm: white-gold / crimson
+        case 5u: return float3(0.84f, 0.86f, 0.90f); // Rime: pale frosted-silver
+        default: return float3(1.00f, 0.92f, 0.70f); // Starlight: ivory-gold
     }
 }
 
-// Explicit-gradient triplanar PBR sample (safe inside non-uniform branches like terrain rock mask).
+// Explicit-gradient triplanar PBR sample with dominant-axis 1-tap fast path (safe in non-uniform branches).
 inline PbrTriplanarSample bow_sample_triplanar_grad(
     texture2d_array<float> albedo_ao,
     texture2d_array<float> nrm_rh,
@@ -339,8 +416,7 @@ inline PbrTriplanarSample bow_sample_triplanar_grad(
     float                  normal_strength = 1.0f
 ) {
     float3 N  = pbr_safe_normalize(n_ws, float3(0.0f, 1.0f, 0.0f));
-    float3 bw = pow(max(abs(N), float3(1e-4f)), float3(max(sharpness, 0.5f)));
-    bw /= max(bw.x + bw.y + bw.z, 1e-5f);
+    float3 aN = abs(N);
 
     float3 p  = wp * scale;
     float3 dx = ddx_wp * scale;
@@ -350,41 +426,89 @@ inline PbrTriplanarSample bow_sample_triplanar_grad(
                         N.y < 0.0f ? -1.0f : 1.0f,
                         N.z < 0.0f ? -1.0f : 1.0f);
 
-    float2 uv_x = float2(p.z * sgn.x, p.y);
-    float2 uv_y = float2(p.x * sgn.y, p.z);
-    float2 uv_z = float2(-p.x * sgn.z, p.y);
+    if (max(aN.x, max(aN.y, aN.z)) > 0.82f) {
+        PbrSample s;
+        float3 n_out;
+        if (aN.y >= aN.x && aN.y >= aN.z) {
+            s = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                   float2(p.x * sgn.y, p.z),
+                                   float2(dx.x * sgn.y, dx.z), float2(dy.x * sgn.y, dy.z), layer);
+            float3 tn = pbr_scale_normal_ts(s.normal_ts, normal_strength);
+            tn.x *= sgn.y;
+            n_out = float3(tn.xy + N.xz, N.y).xzy;
+        } else if (aN.x >= aN.z) {
+            s = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                   float2(p.z * sgn.x, p.y),
+                                   float2(dx.z * sgn.x, dx.y), float2(dy.z * sgn.x, dy.y), layer);
+            float3 tn = pbr_scale_normal_ts(s.normal_ts, normal_strength);
+            tn.x *= sgn.x;
+            n_out = float3(tn.xy + N.zy, N.x).zyx;
+        } else {
+            s = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                   float2(-p.x * sgn.z, p.y),
+                                   float2(-dx.x * sgn.z, dx.y), float2(-dy.x * sgn.z, dy.y), layer);
+            float3 tn = pbr_scale_normal_ts(s.normal_ts, normal_strength);
+            tn.x *= -sgn.z;
+            n_out = float3(tn.xy + N.xy, N.z);
+        }
+        PbrTriplanarSample out;
+        out.albedo    = s.albedo;
+        out.ao        = saturate(s.ao);
+        out.roughness = clamp(s.roughness, kPbrMinRoughness, kPbrMaxRoughness);
+        out.height    = saturate(s.height);
+        out.normal_ws = pbr_safe_normalize(n_out, N);
+        return out;
+    }
 
-    float2 dx_x = float2(dx.z * sgn.x, dx.y),  dy_x = float2(dy.z * sgn.x, dy.y);
-    float2 dx_y = float2(dx.x * sgn.y, dx.z),  dy_y = float2(dy.x * sgn.y, dy.z);
-    float2 dx_z = float2(-dx.x * sgn.z, dx.y), dy_z = float2(-dy.x * sgn.z, dy.y);
+    float3 bw = pow(max(aN, float3(1e-4f)), float3(max(sharpness, 0.5f)));
+    bw = select(float3(0.0f), bw, bw > float3(0.02f * (bw.x + bw.y + bw.z)));
+    bw /= max(bw.x + bw.y + bw.z, 1e-5f);
 
-    PbrSample sx = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp, uv_x, dx_x, dy_x, layer);
-    PbrSample sy = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp, uv_y, dx_y, dy_y, layer);
-    PbrSample sz = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp, uv_z, dx_z, dy_z, layer);
+    float3 acc_alb = float3(0.0f);
+    float  acc_ao  = 0.0f, acc_r = 0.0f, acc_h = 0.0f;
+    float3 acc_n   = float3(0.0f);
 
-    float3 tnx = pbr_scale_normal_ts(sx.normal_ts, normal_strength);
-    float3 tny = pbr_scale_normal_ts(sy.normal_ts, normal_strength);
-    float3 tnz = pbr_scale_normal_ts(sz.normal_ts, normal_strength);
-
-    tnx.x *= sgn.x;
-    tny.x *= sgn.y;
-    tnz.x *= -sgn.z;
-
-    tnx = float3(tnx.xy + N.zy, N.x);
-    tny = float3(tny.xy + N.xz, N.y);
-    tnz = float3(tnz.xy + N.xy, N.z);
+    if (bw.x > 0.0f) {
+        PbrSample sx = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                          float2(p.z * sgn.x, p.y),
+                                          float2(dx.z * sgn.x, dx.y), float2(dy.z * sgn.x, dy.y), layer);
+        float3 tnx = pbr_scale_normal_ts(sx.normal_ts, normal_strength);
+        tnx.x *= sgn.x;
+        acc_alb += sx.albedo * bw.x; acc_ao += sx.ao * bw.x;
+        acc_r   += sx.roughness * bw.x; acc_h += sx.height * bw.x;
+        acc_n   += float3(tnx.xy + N.zy, N.x).zyx * bw.x;
+    }
+    if (bw.y > 0.0f) {
+        PbrSample sy = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                          float2(p.x * sgn.y, p.z),
+                                          float2(dx.x * sgn.y, dx.z), float2(dy.x * sgn.y, dy.z), layer);
+        float3 tny = pbr_scale_normal_ts(sy.normal_ts, normal_strength);
+        tny.x *= sgn.y;
+        acc_alb += sy.albedo * bw.y; acc_ao += sy.ao * bw.y;
+        acc_r   += sy.roughness * bw.y; acc_h += sy.height * bw.y;
+        acc_n   += float3(tny.xy + N.xz, N.y).xzy * bw.y;
+    }
+    if (bw.z > 0.0f) {
+        PbrSample sz = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                          float2(-p.x * sgn.z, p.y),
+                                          float2(-dx.x * sgn.z, dx.y), float2(-dy.x * sgn.z, dy.y), layer);
+        float3 tnz = pbr_scale_normal_ts(sz.normal_ts, normal_strength);
+        tnz.x *= -sgn.z;
+        acc_alb += sz.albedo * bw.z; acc_ao += sz.ao * bw.z;
+        acc_r   += sz.roughness * bw.z; acc_h += sz.height * bw.z;
+        acc_n   += float3(tnz.xy + N.xy, N.z) * bw.z;
+    }
 
     PbrTriplanarSample out;
-    out.albedo    = sx.albedo * bw.x + sy.albedo * bw.y + sz.albedo * bw.z;
-    out.ao        = saturate(sx.ao * bw.x + sy.ao * bw.y + sz.ao * bw.z);
-    out.roughness = clamp(sx.roughness * bw.x + sy.roughness * bw.y + sz.roughness * bw.z,
-                          kPbrMinRoughness, kPbrMaxRoughness);
-    out.height    = saturate(sx.height * bw.x + sy.height * bw.y + sz.height * bw.z);
-    out.normal_ws = pbr_safe_normalize(tnx.zyx * bw.x + tny.xzy * bw.y + tnz.xyz * bw.z, N);
+    out.albedo    = acc_alb;
+    out.ao        = saturate(acc_ao);
+    out.roughness = clamp(acc_r, kPbrMinRoughness, kPbrMaxRoughness);
+    out.height    = saturate(acc_h);
+    out.normal_ws = pbr_safe_normalize(acc_n, N);
     return out;
 }
 
-// Stochastic hex-tiling near/mid (< 85 m) smoothly blending to fast 1-tap rotated macro beyond 85 m.
+// Stochastic hex-tiling near (< 38 m) smoothly blending to fast 1-tap rotated macro over 28..38 m.
 inline PbrSample bow_terrain_sample_layer(
     texture2d_array<float> albedo_ao,
     texture2d_array<float> nrm_rh,
@@ -717,12 +841,14 @@ fragment float4 sky_fs(
     SkyOut in [[stage_in]],
     constant BowFrame &fr [[buffer(0)]],
     constant BowV3ShadeParams &v3 [[buffer(8)]],
-    constant VfxOrreryState &orrery [[buffer(11)]]
+    constant VfxOrreryState &orrery [[buffer(11)]],
+    constant BowMood &mood [[buffer(12)]]
 ) {
     float3 rd = normalize(in.ray_dir);
-    float3 col = sky_v5_eval(rd, pbr_safe_normalize(fr.sun_water.xyz, float3(0.0f, 0.25f, 0.968f)), fr.cam_time.w, true, 0.50f, 1.0f);
+    float3 sun_dir = bow_mood_sun_dir(fr, mood);
+    float3 col = sky_v6_eval(rd, sun_dir, fr.cam_time.w, mood, true);
 
-    // Soft atmospheric eclipse darkening veil behind the Helion Orrery so its core & plasma pop.
+    // Soft atmospheric eclipse darkening veil behind the Helion Orrery (lifts in Radiant Dawn).
     if (v3.vfx_on != 0u) {
         float3 orr_c = bow_orrery_center(orrery);
         float3 to_o = orr_c - fr.cam_time.xyz;
@@ -732,7 +858,8 @@ fragment float4 sky_fs(
             float r_scale = (orrery.core_scale > 0.05f) ? clamp(orrery.core_scale, 0.5f, 1.8f) : 1.0f;
             float r_veil = VFX_ORRERY_R_RING * 1.5f * r_scale;
             float u = 1.0f - smoothstep(r_veil * 0.12f, r_veil * 1.35f, d_perp);
-            float veil = u * u;
+            float dawn_w = wsv5_mood_valid(mood) ? saturate(mood.ambient_motes[3]) : 0.0f;
+            float veil = u * u * (1.0f - 0.85f * dawn_w);
             float tier_f = clamp(float(orrery.tier_seed & 0xFu) * (1.0f / 3.0f), 0.0f, 1.0f);
             float min_t = mix(0.50f, 0.36f, tier_f);
             float3 tint = mix(float3(1.0f), float3(min_t * 1.04f, min_t * 0.82f, min_t * 0.78f), veil);
@@ -832,6 +959,7 @@ fragment float4 terrain_fs(
     const device VfxProxyLight *lights [[buffer(9)]],
     const device uint2 *clusters [[buffer(10)]],
     constant VfxOrreryState &orrery [[buffer(11)]],
+    constant BowMood &mood [[buffer(12)]],
     depth2d<float> shadow_tex [[texture(0)]],
     texture2d<float> contact_ao_tex [[texture(4)]],
     texture2d_array<float> pbr_albedo_ao [[texture(6)]],
@@ -844,7 +972,7 @@ fragment float4 terrain_fs(
     sampler clamp_samp [[sampler(3)]]
 ) {
     float3 geom_n = pbr_safe_normalize(in.wn, float3(0.0f, 1.0f, 0.0f));
-    float3 sun_dir = pbr_safe_normalize(fr.sun_water.xyz, float3(0.0f, 0.25f, 0.968f));
+    float3 sun_dir = bow_mood_sun_dir(fr, mood);
     float water_y = fr.sun_water.w;
     float2 xz = in.wp.xz;
 
@@ -858,8 +986,8 @@ fragment float4 terrain_fs(
     float3 ddx_wp = dfdx(in.wp);
     float3 ddy_wp = dfdy(in.wp);
 
-    // Smoothly transition stochastic hex-tiling (< 85 m) to fast 1-tap rotated macro beyond 85 m.
-    float hex_w = 1.0f - smoothstep(60.0f, 85.0f, cam_dist);
+    // Smoothly transition 3-tap stochastic hex-tiling (< 38 m) to fast 1-tap + macro FBM over 28..38 m.
+    float hex_w = 1.0f - smoothstep(28.0f, 38.0f, cam_dist);
 
     // Macro / medium / fine organic noise for biome masks & meadow color variation.
     float n_macro = fbm3(xz * 0.028f + float2(2.3f, -4.1f));
@@ -892,8 +1020,13 @@ fragment float4 terrain_fs(
     PbrSample s_moss  = kEmpty;
     PbrSample s_sand  = kEmpty;
 
-    if (w_rock < 0.995f) {
-        if (splat4.x > 0.005f) {
+    // Branch-skip inactive PBR layers (<= 0.025) so flat meadow/path/cliff pixels fetch only 1-2 layers.
+    splat4 = select(float4(0.0f), splat4, splat4 > float4(0.025f));
+    float3 fol_tint = bow_mood_foliage_tint(mood);
+    float  far_var  = mix(1.0f, 0.85f + 0.30f * (n_macro * 0.55f + n_fine * 0.45f), 1.0f - hex_w);
+
+    if (w_rock < 0.975f) {
+        if (splat4.x > 0.025f) {
             s_grass = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
                                                xz, ddx_xz, ddy_xz, 0.34f, PBR_MAT_MEADOW_GRASS, hex_w, 1.0f);
             // Ghost-of-Tsushima macro meadow variation: deep emerald hollows vs warm sunlit golden-sage.
@@ -902,37 +1035,36 @@ fragment float4 terrain_fs(
             float3 gold_tint    = float3(1.34f, 1.08f, 0.62f);
             float3 m_tint = mix(emerald_tint, sage_tint, smoothstep(0.24f, 0.74f, n_macro));
             m_tint = mix(m_tint, gold_tint, smoothstep(0.56f, 0.88f, n_med) * 0.46f);
-            // Extra subtle distant tonal breakup when hex-tiling fades out.
-            float far_var = mix(1.0f, 0.86f + 0.28f * n_fine, 1.0f - hex_w);
-            s_grass.albedo = saturate(s_grass.albedo * m_tint * far_var);
+            s_grass.albedo = saturate(s_grass.albedo * m_tint * far_var * fol_tint);
         }
-        if (splat4.y > 0.005f) {
+        if (splat4.y > 0.025f) {
             s_dirt = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
                                               xz, ddx_xz, ddy_xz, 0.38f, PBR_MAT_DIRT_PATH, hex_w, 1.0f);
             float3 dirt_tint = mix(float3(0.88f, 0.82f, 0.76f), float3(1.14f, 1.04f, 0.90f), n_med);
-            s_dirt.albedo = saturate(s_dirt.albedo * dirt_tint);
+            s_dirt.albedo = saturate(s_dirt.albedo * dirt_tint * mix(1.0f, far_var, 0.6f));
             // Slightly smoother packed center of the trail.
             s_dirt.roughness = clamp(s_dirt.roughness - smoothstep(0.55f, 0.95f, in.path) * 0.08f,
                                      kPbrMinRoughness, kPbrMaxRoughness);
         }
-        if (splat4.z > 0.005f) {
-            float moss_hex = (splat4.z > 0.32f && cam_dist < 42.0f) ? hex_w : 0.0f;
+        if (splat4.z > 0.025f) {
+            float moss_hex = (splat4.z > 0.32f && cam_dist < 38.0f) ? hex_w : 0.0f;
             s_moss = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
                                               xz, ddx_xz, ddy_xz, 0.44f, PBR_MAT_MOSS, moss_hex, 1.0f);
-            s_moss.albedo = saturate(s_moss.albedo * mix(float3(0.86f, 0.96f, 0.82f), float3(1.10f, 1.06f, 0.84f), n_macro));
+            s_moss.albedo = saturate(s_moss.albedo * mix(float3(0.86f, 0.96f, 0.82f), float3(1.10f, 1.06f, 0.84f), n_macro) * fol_tint);
         }
-        if (splat4.w > 0.005f) {
+        if (splat4.w > 0.025f) {
             s_sand = bow_terrain_sample_layer(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
                                               xz, ddx_xz, ddy_xz, 0.42f, PBR_MAT_POND_SAND, hex_w, 1.0f);
+            s_sand.albedo = saturate(s_sand.albedo * mix(1.0f, far_var, 0.45f));
         }
     }
 
     float4 bw4 = float4(1.0f, 0.0f, 0.0f, 0.0f);
     PbrSample planar = pbr_height_blend4(s_grass, s_dirt, s_moss, s_sand, splat4, bw4, 0.20f);
 
-    // Close-up micro-detail RNM normal (faded cleanly past 20 m).
-    float detail_w = 1.0f - smoothstep(8.0f, 20.0f, cam_dist);
-    if (detail_w > 0.01f && w_rock < 0.995f) {
+    // Close-up micro-detail RNM normal (skipped beyond 16 m).
+    if (cam_dist < 16.0f && w_rock < 0.975f) {
+        float detail_w = 1.0f - smoothstep(6.0f, 16.0f, cam_dist);
         const float d_scale = 2.4f;
         float4 det = detail_nrm.sample(aniso_samp, xz * d_scale,
                                        gradient2d(ddx_xz * d_scale, ddy_xz * d_scale));
@@ -946,22 +1078,38 @@ fragment float4 terrain_fs(
     float  surf_h    = planar.height;
     float3 n_ws      = pbr_apply_tbn(planar.normal_ts, tbn);
 
-    // Triplanar PBR_MAT_CLIFF_ROCK on steep slopes and high alpine ridges (height-blended).
+    // PBR_MAT_CLIFF_ROCK: 3-axis triplanar only when w_rock > 0.04 && N.y < 0.85, else fast 1-tap.
     float rock_t = 0.0f;
-    if (w_rock > 0.005f) {
+    if (w_rock > 0.025f) {
         const float rock_scale = 0.22f;
-        PbrTriplanarSample sr = bow_sample_triplanar_grad(
-            pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-            in.wp, ddx_wp, ddy_wp, geom_n, rock_scale, PBR_MAT_CLIFF_ROCK, 4.5f, 1.12f);
+        PbrTriplanarSample sr;
+        if (w_rock > 0.04f && geom_n.y < 0.85f) {
+            sr = bow_sample_triplanar_grad(
+                pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
+                in.wp, ddx_wp, ddy_wp, geom_n, rock_scale, PBR_MAT_CLIFF_ROCK, 4.5f, 1.12f);
+        } else {
+            PbrSample s1 = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
+                                              xz * rock_scale, ddx_xz * rock_scale, ddy_xz * rock_scale,
+                                              PBR_MAT_CLIFF_ROCK);
+            sr.albedo    = s1.albedo;
+            sr.ao        = s1.ao;
+            sr.roughness = s1.roughness;
+            sr.height    = s1.height;
+            sr.normal_ws = pbr_apply_tbn(pbr_scale_normal_ts(s1.normal_ts, 1.12f), tbn);
+        }
         // Subtle geological strata & cool-slate/warm-limestone macro variation.
         float strata = 0.5f + 0.5f * sin(in.wp.y * 0.52f + n_macro * 4.2f);
         float3 r_tint = mix(float3(0.80f, 0.84f, 0.94f), float3(1.14f, 1.07f, 0.98f),
                             strata * 0.55f + n_med * 0.45f);
         sr.albedo = saturate(sr.albedo * r_tint);
 
-        float4 rw = pbr_height_weights4(float4(1.0f - w_rock, w_rock, 0.0f, 0.0f),
-                                        float4(surf_h, sr.height, 0.0f, 0.0f), 0.22f);
-        rock_t    = rw.y;
+        if (w_rock >= 0.975f) {
+            rock_t = 1.0f;
+        } else {
+            float4 rw = pbr_height_weights4(float4(1.0f - w_rock, w_rock, 0.0f, 0.0f),
+                                            float4(surf_h, sr.height, 0.0f, 0.0f), 0.22f);
+            rock_t = rw.y;
+        }
         albedo    = mix(albedo, sr.albedo, rock_t);
         ao        = mix(ao, sr.ao, rock_t);
         roughness = mix(roughness, sr.roughness, rock_t);
@@ -972,7 +1120,7 @@ fragment float4 terrain_fs(
     // High alpine ridge snow (PBR_MAT_SNOW), height-blended onto exposed upward-facing peaks.
     float snow_t = 0.0f;
     float w_snow = pbr_ridge_snow_weight(surf_h, geom_n.y, in.wp.y + (n_macro - 0.5f) * 7.5f, 42.0f, 12.0f);
-    if (w_snow > 0.005f) {
+    if (w_snow > 0.025f) {
         const float sn_scale = 0.26f;
         PbrSample s_snow = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
                                               xz * sn_scale, ddx_xz * sn_scale, ddy_xz * sn_scale, PBR_MAT_SNOW);
@@ -991,8 +1139,13 @@ fragment float4 terrain_fs(
     float grass_sss = saturate((bw4.x + bw4.z * 0.7f) * (1.0f - rock_t) * (1.0f - snow_t)) * 0.14f;
     PbrSurface surf = pbr_make_surface(albedo, n_ws, roughness, 0.0f, ao, 0.036f, grass_sss);
 
-    // Shoreline wetness & recessed puddles near WATER_Y.
+    // Shoreline wetness + BowMood rain/storm wetness (0 in Golden Hour).
     float2 wet = pbr_shore_wetness(in.wp.y, water_y, surf_h, 0.52f);
+    float m_wet = bow_mood_wetness(mood);
+    if (m_wet > 0.001f) {
+        wet.x = max(wet.x, m_wet * 0.72f * (1.0f - snow_t));
+        wet.y = max(wet.y, m_wet * smoothstep(0.55f, 0.22f, surf_h) * saturate(geom_n.y - 0.65f) * 0.85f);
+    }
     surf = pbr_apply_wetness_surface(surf, geom_n, wet.x, wet.y);
 
     // Geometric specular AA (uniform quad control flow).
@@ -1022,9 +1175,14 @@ fragment float4 terrain_fs(
     }
     float sh_eff = sh * mix(1.0f, contact_ao, 0.55f);
 
-    // Cook-Torrance GGX + Burley diffuse + split-sum skyIbl/brdfLut + multi-bounce AO.
-    PbrLightResult dir = pbr_eval_direct_split(surf, V, sun_dir, kSunRadiance, true);
+    // Cook-Torrance GGX + Burley diffuse + split-sum skyIbl/brdfLut + multi-bounce AO (BowMood-driven).
+    float3 sun_rad  = bow_mood_sun_radiance(mood);
+    float3 ibl_tint = bow_mood_ibl_tint(surf.normal_ws, mood);
+    PbrLightResult dir = pbr_eval_direct_split(surf, V, sun_dir, sun_rad, true);
     PbrLightResult ibl = pbr_eval_ibl_split(surf, V, sky_ibl, brdf_lut, clamp_samp, clamp_samp, kIblIntensity);
+    ibl.diffuse  *= ibl_tint;
+    ibl.specular *= ibl_tint;
+    ibl.sss      *= ibl_tint;
     float3 lit = (dir.diffuse + dir.specular) * sh_eff
                + dir.sss * mix(0.22f, 1.0f, sh_eff)
                + pbr_light_sum(ibl);
@@ -1041,7 +1199,7 @@ fragment float4 terrain_fs(
     if (kBowDebugViewMode != BOW_DBG_OFF) {
         float3 inv_a = 1.0f / max(surf.albedo, float3(0.04f));
         float3 lit_no_a = (dir.diffuse * sh_eff + ibl.diffuse) * inv_a + dir.specular * sh_eff + ibl.specular;
-        uint lod_id = (cam_dist < 60.0f) ? 0u : ((cam_dist < 85.0f) ? 1u : 2u);
+        uint lod_id = (cam_dist < 28.0f) ? 0u : ((cam_dist < 38.0f) ? 1u : 2u);
         return float4(bow_pbr_debug_out(surf, in.wp, V, sun_dir, sh, contact_ao, lit_no_a, cluster_cnt, lod_id), 0.0f);
     }
 
@@ -1056,7 +1214,7 @@ fragment float4 terrain_fs(
         lit += ring_col * ((band * band * 0.46f + core_b * core_b * 0.90f) * s_str * crust);
     }
 
-    lit = apply_fog(lit, in.wp, fr.cam_time.xyz, sun_dir);
+    lit = apply_fog_mood(lit, in.wp, fr.cam_time.xyz, sun_dir, mood);
     return float4(lit, 0.0f);
 }
 
@@ -1100,11 +1258,12 @@ fragment float4 prop_fs(
     constant BowV3ShadeParams &v3 [[buffer(8)]],
     const device VfxProxyLight *lights [[buffer(9)]],
     const device uint2 *clusters [[buffer(10)]],
+    constant BowMood &mood [[buffer(12)]],
     depth2d<float> shadow_tex [[texture(0)]],
     sampler shadow_samp [[sampler(0)]]
 ) {
     float3 n = normalize(in.wn);
-    float3 sun_dir = normalize(fr.sun_water.xyz);
+    float3 sun_dir = bow_mood_sun_dir(fr, mood);
     float3 v = normalize(fr.cam_time.xyz - in.wp);
     float sh = sample_shadow(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, n, sun_dir);
     if (v3.vfx_on != 0u) {
@@ -1193,16 +1352,17 @@ fragment float4 prop_fs(
     // Soft golden rim light on silhouettes facing the low sun.
     float rim = pow(1.0f - max(dot(n, v), 0.0f), 3.2f) * max(dot(v, -sun_dir) * 0.5f + 0.5f, 0.0f) * 0.18f;
 
-    float3 amb = hemi_ambient(n) * 0.85f * ao;
-    float3 direct = kSunColor * (diff * mix(0.08f, 1.0f, sh) + back * mix(0.25f, 1.0f, sh));
-    float3 col = albedo * (amb + direct) + kSunColor * (spec * sh + rim * mix(0.25f, 1.0f, sh));
+    float3 sun_col = bow_mood_sun_color(mood);
+    float3 amb = bow_mood_hemi_ambient(n, mood) * 0.85f * ao;
+    float3 direct = sun_col * (diff * mix(0.08f, 1.0f, sh) + back * mix(0.25f, 1.0f, sh));
+    float3 col = albedo * (amb + direct) + sun_col * (spec * sh + rim * mix(0.25f, 1.0f, sh));
     if (v3.vfx_on != 0u && v3.light_count > 0u && fr.width > 0u && fr.height > 0u) {
         float2 suv = in.pos.xy / float2(float(fr.width), float(fr.height));
         float view_z = -(fr.view_mat * float4(in.wp, 1.0f)).z;
         col += bow_eval_clustered_lights(v3, lights, clusters, suv, view_z,
                                          in.wp, n, v, albedo, spec_k, spec_pow, wrap_k, 3.0f);
     }
-    col = apply_fog(col, in.wp, fr.cam_time.xyz, sun_dir);
+    col = apply_fog_mood(col, in.wp, fr.cam_time.xyz, sun_dir, mood);
     return float4(col, 0.0f);
 }
 
@@ -1215,7 +1375,8 @@ inline float3 transform_wv5_pos(
     bool is_foliage,
     thread float3 &out_n,
     thread float3 &out_t,
-    thread float &out_bsign
+    thread float &out_bsign,
+    float4 wind_p = float4(0.8412f, 0.5407f, 1.0f, 0.35f)
 ) {
     uint mat_id = v.meta & 0xFFu;
     float wind_w = float((v.meta >> 16u) & 0xFFu) * (1.0f / 255.0f);
@@ -1227,30 +1388,33 @@ inline float3 transform_wv5_pos(
     float3 wp = float3(lp.x * cy + lp.z * sy, lp.y, -lp.x * sy + lp.z * cy) + float3(p.x, p.y, p.z);
 
     if (wind_w > 0.002f) {
-        // Shared low-frequency trunk/branch sway so foliage cards stay anchored to limbs.
-        float phase = time * 1.42f + p.x * 0.13f + p.z * 0.11f;
-        float gust = sin(phase) * 0.16f + sin(phase * 2.13f + 1.3f) * 0.055f;
+        // Shared low-frequency trunk/branch sway (BowMood wind; exact 1.0x in Golden Hour).
+        float w_spd = wind_p.z;
+        float w_amp = clamp(0.65f + wind_p.w, 0.45f, 2.2f);
+        float wt    = time * w_spd;
+        float phase = wt * 1.42f + p.x * 0.13f + p.z * 0.11f;
+        float gust = (sin(phase) * 0.16f + sin(phase * 2.13f + 1.3f) * 0.055f) * w_amp;
         float sway_s = wind_w * p.scale * 0.85f;
         if (is_foliage && (mat_id == FOL_WILDFLOWER || mat_id == FOL_GRASS_REED)) {
-            float wave = sin(p.x * 0.11f + p.z * 0.07f + time * 1.95f)
-                       + 0.42f * sin(p.x * 0.27f - p.z * 0.19f + time * 3.1f);
-            float bend = wave * 0.14f * wind_w * p.scale;
-            wp.x += bend * 0.84f;
-            wp.z += bend * 0.54f;
+            float wave = sin(p.x * 0.11f + p.z * 0.07f + wt * 1.95f)
+                       + 0.42f * sin(p.x * 0.27f - p.z * 0.19f + wt * 3.1f);
+            float bend = wave * 0.14f * wind_w * p.scale * w_amp;
+            wp.x += bend * wind_p.x;
+            wp.z += bend * wind_p.y;
             wp.y -= abs(bend) * 0.16f;
         } else {
-            wp.x += gust * sway_s;
-            wp.z += gust * 0.54f * sway_s;
+            wp.x += gust * sway_s * (wind_p.x * (1.0f / 0.8412f));
+            wp.z += gust * sway_s * wind_p.y;
         }
         if (is_foliage) {
             // Crisp high-frequency organic leaf/bough flutter.
-            float fph = time * 4.1f + wp.x * 1.65f + wp.y * 1.35f + wp.z * 1.85f;
+            float fph = wt * 4.1f + wp.x * 1.65f + wp.y * 1.35f + wp.z * 1.85f;
             float3 fl = float3(
                 sin(fph) * 0.042f + cos(fph * 1.73f) * 0.020f,
                 sin(fph * 1.37f + 0.9f) * 0.028f,
                 cos(fph * 1.19f + 2.1f) * 0.038f
             );
-            wp += fl * (wind_w * clamp(p.scale, 0.5f, 1.8f));
+            wp += fl * (wind_w * clamp(p.scale, 0.5f, 1.8f) * w_amp);
         }
     }
 
@@ -1295,13 +1459,14 @@ vertex PropV5Out prop_v5_vs(
     uint iid [[instance_id]],
     constant BowFrame &fr [[buffer(0)]],
     const device WorldVertV5 *verts [[buffer(1)]],
-    const device BowProp *props [[buffer(2)]]
+    const device BowProp *props [[buffer(2)]],
+    constant BowMood &mood [[buffer(12)]]
 ) {
     WorldVertV5 v = verts[vid];
     BowProp p = props[iid];
     float3 wn, wt;
     float bsign;
-    float3 wp = transform_wv5_pos(v, p, fr.cam_time.w, false, wn, wt, bsign);
+    float3 wp = transform_wv5_pos(v, p, fr.cam_time.w, false, wn, wt, bsign, bow_mood_wind(mood));
 
     PropV5Out o;
     o.pos       = fr.view_proj * float4(wp, 1.0f);
@@ -1324,6 +1489,7 @@ fragment float4 prop_v5_fs(
     constant BowV3ShadeParams &v3 [[buffer(8)]],
     const device VfxProxyLight *lights [[buffer(9)]],
     const device uint2 *clusters [[buffer(10)]],
+    constant BowMood &mood [[buffer(12)]],
     depth2d<float> shadow_tex [[texture(0)]],
     texture2d_array<float> pbr_albedo_ao [[texture(6)]],
     texture2d_array<float> pbr_nrm_rh [[texture(7)]],
@@ -1340,7 +1506,7 @@ fragment float4 prop_v5_fs(
     uint flags     = (in.meta_kind >> 24u) & 0xFFu;
 
     float3 geom_n  = pbr_safe_normalize(in.wn, float3(0.0f, 1.0f, 0.0f));
-    float3 sun_dir = pbr_safe_normalize(fr.sun_water.xyz, float3(0.0f, 0.25f, 0.968f));
+    float3 sun_dir = bow_mood_sun_dir(fr, mood);
     float3 to_cam  = fr.cam_time.xyz - in.wp;
     float cam_dist = length(to_cam);
     float3 V       = to_cam / max(cam_dist, 1e-4f);
@@ -1373,8 +1539,8 @@ fragment float4 prop_v5_fs(
         surf_h    = ts.height;
         n_ws      = ts.normal_ws;
 
-        float detail_w = 1.0f - smoothstep(7.0f, 18.0f, cam_dist);
-        if (detail_w > 0.01f) {
+        if (cam_dist < 16.0f) {
+            float detail_w = 1.0f - smoothstep(6.0f, 16.0f, cam_dist);
             const float ds = 2.6f;
             float4 det = detail_nrm.sample(aniso_samp, in.wp.xz * ds + in.wp.y * 1.1f,
                                            gradient2d(ddx_xz * ds, ddy_xz * ds));
@@ -1388,9 +1554,9 @@ fragment float4 prop_v5_fs(
         float3x3 tbn = pbr_build_tbn(geom_n, in.wt_sign.xyz, in.wt_sign.w);
         float2 uv = in.uv;
 
-        // 1-step parallax bump offset on close ashlar stone (archway blocks).
-        if (mat_id == PBR_MAT_ASHLAR_STONE && cam_dist < 28.0f) {
-            float p_fade = 1.0f - smoothstep(14.0f, 28.0f, cam_dist);
+        // 1-step parallax bump offset on close ashlar stone (skipped beyond 14 m).
+        if (mat_id == PBR_MAT_ASHLAR_STONE && cam_dist < 14.0f) {
+            float p_fade = 1.0f - smoothstep(7.0f, 14.0f, cam_dist);
             float3 v_ts = pbr_world_to_tangent(V, tbn);
             float h0 = pbr_nrm_rh.sample(aniso_samp, uv, mat_id, gradient2d(ddx_uv, ddy_uv)).a;
             uv = pbr_parallax_uv(uv, v_ts, h0, 0.026f * p_fade, 0.5f);
@@ -1398,8 +1564,8 @@ fragment float4 prop_v5_fs(
 
         PbrSample s = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp, uv, ddx_uv, ddy_uv, mat_id);
 
-        float detail_w = 1.0f - smoothstep(7.0f, 18.0f, cam_dist);
-        if (detail_w > 0.01f) {
+        if (cam_dist < 16.0f) {
+            float detail_w = 1.0f - smoothstep(6.0f, 16.0f, cam_dist);
             float d_str = (sub_kind == WV5_SUB_TARGET_FACE) ? 0.22f : 0.45f;
             const float ds = 4.2f;
             float4 det = detail_nrm.sample(aniso_samp, uv * ds, gradient2d(ddx_uv * ds, ddy_uv * ds));
@@ -1468,7 +1634,7 @@ fragment float4 prop_v5_fs(
         float n_up = geom_n.y + (mn - 0.5f) * 0.26f;
         float mw = pbr_crevice_moss_weight(surf_h, ao, n_up, moss_amt);
         mw = max(mw, smoothstep(0.62f, 0.88f, n_up) * moss_amt * 0.82f);
-        if (mw > 0.01f) {
+        if (mw > 0.025f) {
             const float ms = 0.52f;
             PbrSample sm = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
                                               in.wp.xz * ms, ddx_xz * ms, ddy_xz * ms, PBR_MAT_MOSS);
@@ -1476,7 +1642,7 @@ fragment float4 prop_v5_fs(
                                              float4(surf_h, sm.height, 0.0f, 0.0f), 0.20f);
             float mt = mbw.y;
             float3 mn_ws = pbr_apply_tbn(sm.normal_ts, pbr_terrain_tbn(geom_n));
-            albedo    = mix(albedo, sm.albedo, mt);
+            albedo    = mix(albedo, sm.albedo * bow_mood_foliage_tint(mood), mt);
             ao        = mix(ao, sm.ao, mt);
             roughness = mix(roughness, sm.roughness, mt);
             surf_h    = mix(surf_h, sm.height, mt);
@@ -1500,13 +1666,14 @@ fragment float4 prop_v5_fs(
         float vein = 0.68f + 0.32f * vnoise2(in.wp.xz * 4.2f + float2(in.wp.y * 3.1f, 0.0f));
         float tier_boost = 1.0f + float(min(fr.orrery_tier, 3u)) * 0.22f;
         float3 rune_col = mix(float3(2.25f, 1.28f, 0.26f), float3(3.10f, 2.40f, 1.15f), smoothstep(0.72f, 0.98f, vein));
-        emissive = rune_col * (pulse * vein * tier_boost * 0.68f);
+        emissive = rune_col * (pulse * vein * tier_boost * 0.68f * bow_mood_vfx_gain(mood));
     }
 
     PbrSurface surf = pbr_make_surface(albedo, n_ws, roughness, metallic, ao, 0.04f, 0.0f);
 
-    // Shoreline wetness on boulders/props near the pond.
+    // Shoreline + BowMood rain wetness on boulders/props.
     float2 wet = pbr_shore_wetness(in.wp.y, fr.sun_water.w, surf_h, 0.45f);
+    wet.x = max(wet.x, bow_mood_wetness(mood) * 0.68f);
     surf = pbr_apply_wetness_surface(surf, geom_n, wet.x, wet.y);
     surf.roughness = pbr_geometric_specular_aa(surf.normal_ws, surf.roughness);
 
@@ -1515,8 +1682,11 @@ fragment float4 prop_v5_fs(
         sh *= bow_orrery_umbra(in.wp, sun_dir, float3(VFX_ORRERY_CX, VFX_ORRERY_CY, VFX_ORRERY_CZ), 1.0f);
     }
 
-    PbrLightResult dir = pbr_eval_direct_split(surf, V, sun_dir, kSunRadiance, true);
+    float3 ibl_tint = bow_mood_ibl_tint(surf.normal_ws, mood);
+    PbrLightResult dir = pbr_eval_direct_split(surf, V, sun_dir, bow_mood_sun_radiance(mood), true);
     PbrLightResult ibl = pbr_eval_ibl_split(surf, V, sky_ibl, brdf_lut, clamp_samp, clamp_samp, kIblIntensity);
+    ibl.diffuse  *= ibl_tint;
+    ibl.specular *= ibl_tint;
     float3 col = (dir.diffuse + dir.specular) * sh + pbr_light_sum(ibl) + emissive;
 
     uint cluster_cnt = 0u;
@@ -1533,7 +1703,7 @@ fragment float4 prop_v5_fs(
         return float4(bow_pbr_debug_out(surf, in.wp, V, sun_dir, sh, 1.0f, lit_no_a, cluster_cnt, 0u), 0.0f);
     }
 
-    col = apply_fog(col, in.wp, fr.cam_time.xyz, sun_dir);
+    col = apply_fog_mood(col, in.wp, fr.cam_time.xyz, sun_dir, mood);
     return float4(col, 0.0f);
 }
 
@@ -1569,8 +1739,10 @@ fragment void foliage_v5_shadow_fs(
     sampler aniso_samp [[sampler(2)]]
 ) {
     float a = fol_albedo_a.sample(aniso_samp, in.uv, in.layer, bias(-0.25f)).a;
-    a = pbr_foliage_alpha_coverage(a, in.uv, 512.0f, 0.20f);
-    if (a < 0.42f) discard_fragment();
+    float cov_boost = (in.layer == FOL_PINE_BOUGH) ? 0.48f : 0.20f;
+    float alpha_cut = (in.layer == FOL_PINE_BOUGH) ? 0.24f : 0.42f;
+    a = pbr_foliage_alpha_coverage(a, in.uv, 512.0f, cov_boost);
+    if (a < alpha_cut) discard_fragment();
 }
 
 struct FolV5Out {
@@ -1590,13 +1762,14 @@ vertex FolV5Out foliage_v5_vs(
     uint iid [[instance_id]],
     constant BowFrame &fr [[buffer(0)]],
     const device WorldVertV5 *verts [[buffer(1)]],
-    const device BowProp *props [[buffer(2)]]
+    const device BowProp *props [[buffer(2)]],
+    constant BowMood &mood [[buffer(12)]]
 ) {
     WorldVertV5 v = verts[vid];
     BowProp p = props[iid];
     float3 wn, wt;
     float bsign;
-    float3 wp = transform_wv5_pos(v, p, fr.cam_time.w, true, wn, wt, bsign);
+    float3 wp = transform_wv5_pos(v, p, fr.cam_time.w, true, wn, wt, bsign, bow_mood_wind(mood));
 
     // Smooth upward-spherical canopy normal so crossed cards shade as lush 3D volume.
     uint layer = min(v.meta & 0xFFu, FOL_CARD_COUNT - 1u);
@@ -1632,6 +1805,7 @@ fragment float4 foliage_v5_fs(
     constant BowV3ShadeParams &v3 [[buffer(8)]],
     const device VfxProxyLight *lights [[buffer(9)]],
     const device uint2 *clusters [[buffer(10)]],
+    constant BowMood &mood [[buffer(12)]],
     depth2d<float> shadow_tex [[texture(0)]],
     texture2d_array<float> fol_albedo_a [[texture(8)]],
     texture2d_array<float> fol_nrm_rt [[texture(9)]],
@@ -1644,14 +1818,28 @@ fragment float4 foliage_v5_fs(
     uint layer    = min(in.meta & 0xFFu, FOL_CARD_COUNT - 1u);
     uint sub_kind = (in.meta >> 8u) & 0xFFu;
 
-    // Sample & compute mip-preserving alpha boost in uniform quad flow before discard.
-    PbrFoliageSample fs = pbr_sample_foliage(fol_albedo_a, fol_nrm_rt, aniso_samp, in.uv, layer, -0.35f);
-    float cov_boost = (layer == FOL_PINE_BOUGH) ? 0.42f : 0.24f;
-    float alpha_cut = (layer == FOL_PINE_BOUGH) ? 0.28f : 0.40f;
-    float alpha = pbr_foliage_alpha_coverage(fs.alpha, in.uv, 512.0f, cov_boost);
+    // Sample folAlbedoA FIRST + compute explicit UV grads in uniform quad flow, then discard
+    // BEFORE fetching folNrmRt, shadow map, IBL, or clustered lights!
+    float2 ddx_uv = dfdx(in.uv);
+    float2 ddy_uv = dfdy(in.uv);
+    float4 aa = fol_albedo_a.sample(aniso_samp, in.uv, layer, bias(-0.35f));
+    float cov_boost = (layer == FOL_PINE_BOUGH) ? 0.48f : 0.24f;
+    float alpha_cut = (layer == FOL_PINE_BOUGH) ? 0.24f : 0.40f;
+    float rho2 = max(dot(ddx_uv, ddx_uv), dot(ddy_uv, ddy_uv)) * (512.0f * 512.0f);
+    float mip  = max(0.5f * log2(max(rho2, 1.0f)), 0.0f);
+    float alpha = saturate(saturate(aa.a) * (1.0f + mip * cov_boost));
     if (alpha < alpha_cut) discard_fragment();
 
-    float3 sun_dir = pbr_safe_normalize(fr.sun_water.xyz, float3(0.0f, 0.25f, 0.968f));
+    // 2^-0.35 ~= 0.784584 matches bias(-0.35f) safely after discard_fragment().
+    float4 nr = fol_nrm_rt.sample(aniso_samp, in.uv, layer, gradient2d(ddx_uv * 0.784584f, ddy_uv * 0.784584f));
+    PbrFoliageSample fs;
+    fs.albedo       = max(aa.rgb, float3(0.0f));
+    fs.alpha        = saturate(aa.a);
+    fs.normal_ts    = pbr_unpack_normal_rg(nr.rg);
+    fs.roughness    = clamp(nr.b, kPbrMinRoughness, kPbrMaxRoughness);
+    fs.translucency = saturate(nr.a);
+
+    float3 sun_dir = bow_mood_sun_dir(fr, mood);
     float3 V = pbr_safe_normalize(fr.cam_time.xyz - in.wp, float3(0.0f, 0.0f, 1.0f));
 
     // Two-sided card normal blended with smooth spherical canopy normal for painterly 3D volume.
@@ -1687,7 +1875,7 @@ fragment float4 foliage_v5_fs(
         tint_shift = mix(float3(0.86f, 1.04f, 0.84f), float3(1.24f, 1.08f, 0.72f), t);
     }
 
-    float3 albedo = fs.albedo * tint_shift * in.tint_ao.rgb;
+    float3 albedo = fs.albedo * tint_shift * in.tint_ao.rgb * bow_mood_foliage_tint(mood);
     if (sub_kind == WV5_SUB_CANOPY_TIP) {
         albedo *= float3(1.15f, 1.12f, 1.02f);
     }
@@ -1714,8 +1902,12 @@ fragment float4 foliage_v5_fs(
         sh *= bow_orrery_umbra(in.wp, sun_dir, float3(VFX_ORRERY_CX, VFX_ORRERY_CY, VFX_ORRERY_CZ), 1.0f);
     }
 
-    float3 col = pbr_shade(surf, V, sun_dir, kSunRadiance, sh,
-                           sky_ibl, brdf_lut, clamp_samp, clamp_samp, 1.02f, false);
+    PbrLightResult dir = pbr_eval_direct_split(surf, V, sun_dir, bow_mood_sun_radiance(mood), false);
+    PbrLightResult ibl = pbr_eval_ibl_split(surf, V, sky_ibl, brdf_lut, clamp_samp, clamp_samp, 1.02f);
+    float3 ibl_tint = bow_mood_ibl_tint(surf.normal_ws, mood);
+    float3 col = (dir.diffuse + dir.specular) * sh
+               + dir.sss * mix(0.22f, 1.0f, sh)
+               + pbr_light_sum(ibl) * ibl_tint;
     col = bow_soft_cap(col, 2.35f);
 
     if (v3.vfx_on != 0u && v3.light_count > 0u && fr.width > 0u && fr.height > 0u) {
@@ -1726,7 +1918,7 @@ fragment float4 foliage_v5_fs(
                                              in.wp, V, surf, 2.8f, dummy_cnt);
     }
 
-    col = apply_fog(col, in.wp, fr.cam_time.xyz, sun_dir);
+    col = apply_fog_mood(col, in.wp, fr.cam_time.xyz, sun_dir, mood);
     return float4(col, 0.0f);
 }
 
@@ -1762,6 +1954,7 @@ fragment float4 platform_fs(
     constant BowV3ShadeParams &v3 [[buffer(8)]],
     const device VfxProxyLight *lights [[buffer(9)]],
     const device uint2 *clusters [[buffer(10)]],
+    constant BowMood &mood [[buffer(12)]],
     depth2d<float> shadow_tex [[texture(0)]],
     texture2d_array<float> pbr_albedo_ao [[texture(6)]],
     texture2d_array<float> pbr_nrm_rh [[texture(7)]],
@@ -1773,7 +1966,7 @@ fragment float4 platform_fs(
     sampler clamp_samp [[sampler(3)]]
 ) {
     float3 geom_n  = pbr_safe_normalize(in.wn, float3(0.0f, 1.0f, 0.0f));
-    float3 sun_dir = pbr_safe_normalize(fr.sun_water.xyz, float3(0.0f, 0.25f, 0.968f));
+    float3 sun_dir = bow_mood_sun_dir(fr, mood);
     float3 to_cam  = fr.cam_time.xyz - in.wp;
     float cam_dist = length(to_cam);
     float3 V       = to_cam / max(cam_dist, 1e-4f);
@@ -1786,7 +1979,7 @@ fragment float4 platform_fs(
     float3 ddy_wp = dfdy(in.wp);
 
     float n_macro = vnoise2(in.wp.xz * 0.42f + float2(in.wp.y * 0.35f, -in.wp.y * 0.24f));
-    float detail_w = 1.0f - smoothstep(8.0f, 20.0f, cam_dist);
+    float detail_w = 1.0f - smoothstep(6.0f, 16.0f, cam_dist);
 
     float3 albedo    = float3(0.42f, 0.38f, 0.32f);
     float3 emissive  = float3(0.0f);
@@ -1798,10 +1991,10 @@ fragment float4 platform_fs(
     float  ao        = baked_ao;
 
     if (in.mat == 0u) {
-        // Weathered ancient limestone masonry (1024^2 PBR_MAT_ASHLAR_STONE triplanar).
+        // Weathered ancient limestone masonry (dominant-axis fast-path triplanar, ~15% softer normal).
         PbrTriplanarSample ts = pbr_sample_triplanar(
             pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-            in.wp, geom_n, 0.38f, PBR_MAT_ASHLAR_STONE, 5.0f, 1.08f, false);
+            in.wp, geom_n, 0.38f, PBR_MAT_ASHLAR_STONE, 5.0f, 0.92f, false);
         float3 tone = mix(float3(0.86f, 0.84f, 0.80f), float3(1.14f, 1.10f, 1.02f), n_macro);
         // Subtle warm-ivory/gold readability cue on jump-step cap edges (ao == 1.0).
         float step_rim = smoothstep(0.985f, 1.0f, in.ao);
@@ -1820,7 +2013,7 @@ fragment float4 platform_fs(
         float n_up = geom_n.y + (n_macro - 0.5f) * 0.28f;
         float mw = pbr_crevice_moss_weight(surf_h, ts.ao, n_up, 0.44f);
         mw = max(mw, smoothstep(0.62f, 0.90f, n_up) * 0.50f) * (1.0f - step_rim * 0.75f);
-        if (mw > 0.01f) {
+        if (mw > 0.025f) {
             const float ms = 0.50f;
             PbrSample sm = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
                                               in.wp.xz * ms, ddx_xz * ms, ddy_xz * ms, PBR_MAT_MOSS);
@@ -1839,7 +2032,7 @@ fragment float4 platform_fs(
         // Darkened/chiseled ashlar trim & forged-iron brazier hardware.
         PbrTriplanarSample ts = pbr_sample_triplanar(
             pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-            in.wp, geom_n, 0.52f, PBR_MAT_ASHLAR_STONE, 5.0f, 1.0f, false);
+            in.wp, geom_n, 0.52f, PBR_MAT_ASHLAR_STONE, 5.0f, 0.85f, false);
         PbrTriplanarSample tm = pbr_sample_triplanar(
             pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
             in.wp, geom_n, 0.65f, PBR_MAT_FORGED_METAL, 5.0f, 0.85f, false);
@@ -1859,13 +2052,14 @@ fragment float4 platform_fs(
             float2 uv = in.wp.xz * fs_scale;
             float2 dx = ddx_xz * fs_scale;
             float2 dy = ddy_xz * fs_scale;
-            if (cam_dist < 28.0f) {
-                float p_fade = 1.0f - smoothstep(14.0f, 28.0f, cam_dist);
+            if (cam_dist < 14.0f) {
+                float p_fade = 1.0f - smoothstep(7.0f, 14.0f, cam_dist);
                 float3 v_ts = pbr_world_to_tangent(V, tbn);
                 float h0 = pbr_nrm_rh.sample(aniso_samp, uv, PBR_MAT_FLAGSTONE, gradient2d(dx, dy)).a;
                 uv = pbr_parallax_uv(uv, v_ts, h0, 0.028f * p_fade, 0.5f);
             }
             PbrSample sf = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp, uv, dx, dy, PBR_MAT_FLAGSTONE);
+            sf.normal_ts = pbr_scale_normal_ts(sf.normal_ts, 0.85f);
             // Subtle foot-worn polish on raised flagstone slab centers.
             float worn = smoothstep(0.52f, 0.84f, sf.height) * smoothstep(0.25f, 0.75f, n_macro);
             sf.roughness = clamp(sf.roughness - worn * 0.18f, 0.28f, kPbrMaxRoughness);
@@ -1881,7 +2075,7 @@ fragment float4 platform_fs(
             float joint_moss = pbr_crevice_moss_weight(sf.height, sf.ao, geom_n.y, 0.78f);
             float patch_moss = smoothstep(0.56f, 0.86f, n_macro) * (1.0f - smoothstep(0.35f, 0.72f, sf.height)) * 0.55f;
             float mw = saturate(max(joint_moss, patch_moss));
-            if (mw > 0.01f) {
+            if (mw > 0.025f) {
                 const float ms = 0.56f;
                 PbrSample sm = pbr_sample_uv_grad(pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
                                                   in.wp.xz * ms, ddx_xz * ms, ddy_xz * ms, PBR_MAT_MOSS);
@@ -1895,7 +2089,7 @@ fragment float4 platform_fs(
         } else {
             PbrTriplanarSample ts = bow_sample_triplanar_grad(
                 pbr_albedo_ao, pbr_nrm_rh, aniso_samp,
-                in.wp, ddx_wp, ddy_wp, geom_n, 0.44f, PBR_MAT_FLAGSTONE, 5.0f, 1.05f);
+                in.wp, ddx_wp, ddy_wp, geom_n, 0.44f, PBR_MAT_FLAGSTONE, 5.0f, 0.89f);
             albedo    = ts.albedo;
             roughness = ts.roughness;
             ao        = saturate(baked_ao * ts.ao);
@@ -1925,7 +2119,9 @@ fragment float4 platform_fs(
         roughness = 0.90f;
         float3 c_lo = float3(2.8f, 0.22f, 0.03f);
         float3 c_hi = float3(9.8f, 3.40f, 0.48f);
-        emissive  = mix(c_lo, c_hi, crack) * (flicker * (0.38f + 0.82f * heat));
+        float br_gain = (wsv5_mood_valid(mood) && mood.world_fx[3] > 0.01f)
+            ? clamp(mood.world_fx[3], 0.4f, 4.0f) : 1.0f;
+        emissive  = mix(c_lo, c_hi, crack) * (flicker * (0.38f + 0.82f * heat) * br_gain);
     } else {
         // Inlaid ancient jump-pad rune ring: pale sunlight-ivory & warm antique amber-gold (no cyan).
         float gold_w = 1.0f - smoothstep(0.68f, 0.88f, in.ao);
@@ -1939,12 +2135,17 @@ fragment float4 platform_fs(
         metallic  = 0.84f;
         roughness = 0.30f;
         ao        = 1.0f;
-        emissive  = mix(ivory_col, amber_col, gold_w) * (pulse * shimmer);
+        emissive  = mix(ivory_col, amber_col, gold_w) * (pulse * shimmer * bow_mood_vfx_gain(mood));
     }
 
     PbrSurface surf = pbr_make_surface(albedo, n_ws, roughness, metallic, ao, 0.04f, 0.0f);
     if (in.mat <= 3u) {
         float2 wet = pbr_shore_wetness(in.wp.y, fr.sun_water.w, surf_h, 0.48f);
+        float m_wet = bow_mood_wetness(mood);
+        if (m_wet > 0.001f) {
+            wet.x = max(wet.x, m_wet * 0.72f);
+            wet.y = max(wet.y, m_wet * smoothstep(0.55f, 0.25f, surf_h) * saturate(geom_n.y - 0.70f) * 0.9f);
+        }
         surf = pbr_apply_wetness_surface(surf, geom_n, wet.x, wet.y);
     }
     surf.roughness = pbr_geometric_specular_aa(surf.normal_ws, surf.roughness);
@@ -1954,8 +2155,11 @@ fragment float4 platform_fs(
         sh *= bow_orrery_umbra(in.wp, sun_dir, float3(VFX_ORRERY_CX, VFX_ORRERY_CY, VFX_ORRERY_CZ), 1.0f);
     }
 
-    PbrLightResult dir = pbr_eval_direct_split(surf, V, sun_dir, kSunRadiance, true);
+    float3 ibl_tint = bow_mood_ibl_tint(surf.normal_ws, mood);
+    PbrLightResult dir = pbr_eval_direct_split(surf, V, sun_dir, bow_mood_sun_radiance(mood), true);
     PbrLightResult ibl = pbr_eval_ibl_split(surf, V, sky_ibl, brdf_lut, clamp_samp, clamp_samp, kIblIntensity);
+    ibl.diffuse  *= ibl_tint;
+    ibl.specular *= ibl_tint;
     float3 col = (dir.diffuse + dir.specular) * sh + pbr_light_sum(ibl) + emissive;
 
     uint cluster_cnt = 0u;
@@ -1972,7 +2176,7 @@ fragment float4 platform_fs(
         return float4(bow_pbr_debug_out(surf, in.wp, V, sun_dir, sh, 1.0f, lit_no_a, cluster_cnt, 0u), 0.0f);
     }
 
-    col = apply_fog(col, in.wp, fr.cam_time.xyz, sun_dir);
+    col = apply_fog_mood(col, in.wp, fr.cam_time.xyz, sun_dir, mood);
     return float4(col, 0.0f);
 }
 
@@ -1993,7 +2197,8 @@ vertex GrassOut grass_vs(
     const device GrassInst *insts [[buffer(1)]],
     constant BowV3ShadeParams &v3 [[buffer(8)]],
     const device VfxProxyLight *lights [[buffer(9)]],
-    const device uint2 *clusters [[buffer(10)]]
+    const device uint2 *clusters [[buffer(10)]],
+    constant BowMood &mood [[buffer(12)]]
 ) {
     GrassInst g = insts[iid];
     // vid 0,1 -> base; 2,3 -> mid; 4 -> tip
@@ -2006,12 +2211,24 @@ vertex GrassOut grass_vs(
     float2 right = float2(cy, sy);
     float2 fwd = float2(-sy, cy);
 
-    // Traveling wind waves across the meadow.
-    float time = fr.cam_time.w;
-    float wave = sin(g.x * 0.11f + g.z * 0.07f + time * 1.95f)
-               + 0.45f * sin(g.x * 0.27f - g.z * 0.19f + time * 3.1f);
-    float bend = (g.lean + wave * 0.24f) * (t * t) * g.height;
-    float2 wind_dir = float2(0.84f, 0.54f);
+    // Traveling BowMood wind waves across the meadow (exact 1.0x in Golden Hour).
+    float4 wind_p = bow_mood_wind(mood);
+    float  w_amp  = clamp(0.65f + wind_p.w, 0.45f, 2.25f);
+    float  time   = fr.cam_time.w * wind_p.z;
+    float  wave   = sin(g.x * 0.11f + g.z * 0.07f + time * 1.95f)
+                  + 0.45f * sin(g.x * 0.27f - g.z * 0.19f + time * 3.1f);
+    float  bend   = (g.lean + wave * 0.24f * w_amp) * (t * t) * g.height;
+    float2 wind_dir = wind_p.xy;
+    float  swirl  = wsv5_mood_valid(mood) ? saturate(mood.foliage_tint_swirl[3]) : 0.0f;
+    if (swirl > 0.01f) {
+        float2 to_o = float2(VFX_ORRERY_CX - g.x, VFX_ORRERY_CZ - g.z);
+        float  ol   = length(to_o);
+        if (ol > 1e-2f) {
+            float2 d_o = to_o / ol;
+            float2 tang = float2(-d_o.y, d_o.x);
+            wind_dir = normalize(mix(wind_dir, normalize(d_o * 0.55f + tang * 0.83f), swirl * 0.65f));
+        }
+    }
 
     float3 wp = float3(g.x, g.y, g.z);
     wp.xz += right * (side * half_w) + fwd * (g.lean * t * t * g.height * 0.55f) + wind_dir * bend;
@@ -2058,26 +2275,28 @@ vertex GrassOut grass_vs(
 fragment float4 grass_fs(
     GrassOut in [[stage_in]],
     constant BowFrame &fr [[buffer(0)]],
+    constant BowMood &mood [[buffer(12)]],
     depth2d<float> shadow_tex [[texture(0)]],
     sampler shadow_samp [[sampler(0)]]
 ) {
-    float3 sun_dir = normalize(fr.sun_water.xyz);
+    float3 sun_dir = bow_mood_sun_dir(fr, mood);
     float3 v = normalize(fr.cam_time.xyz - in.wp);
     float3 n = float3(0.0f, 1.0f, 0.0f);
-    float sh = sample_shadow(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, n, sun_dir);
+    // Fast 1-tap HW bilinear PCF shadow on grass blades.
+    float sh = sample_shadow_fast(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, n, sun_dir, 1.0f);
 
     float3 root_col = float3(0.042f, 0.10f, 0.032f);
     float3 tip_a = float3(0.17f, 0.29f, 0.065f);
     float3 tip_b = float3(0.39f, 0.30f, 0.072f);
     float3 tip_col = mix(tip_a, tip_b, in.tint);
-    float3 albedo = mix(root_col, tip_col, pow(in.t, 0.85f));
+    float3 albedo = mix(root_col, tip_col, pow(in.t, 0.85f)) * bow_mood_foliage_tint(mood);
 
     float ao = mix(0.48f, 1.08f, in.t);
     float back = pow(clamp(dot(v, -sun_dir), 0.0f, 1.0f), 2.8f) * 0.65f * in.t;
-    float3 amb = hemi_ambient(n) * 0.92f * ao;
-    float3 direct = kSunColor * (0.48f + back) * mix(0.22f, 1.0f, sh);
+    float3 amb = bow_mood_hemi_ambient(n, mood) * 0.92f * ao;
+    float3 direct = bow_mood_sun_color(mood) * (0.48f + back) * mix(0.22f, 1.0f, sh);
     float3 col = albedo * (amb + direct + in.vfx_irr * mix(0.45f, 1.0f, in.t));
-    col = apply_fog(col, in.wp, fr.cam_time.xyz, sun_dir);
+    col = apply_fog_mood(col, in.wp, fr.cam_time.xyz, sun_dir, mood);
     return float4(col, 0.0f);
 }
 
@@ -2110,6 +2329,7 @@ fragment float4 water_fs(
     constant BowV3ShadeParams &v3 [[buffer(8)]],
     const device VfxProxyLight *lights [[buffer(9)]],
     constant VfxOrreryState &orrery [[buffer(11)]],
+    constant BowMood &mood [[buffer(12)]],
     depth2d<float> shadow_tex [[texture(0)]],
     texture2d<float> ripple_tex [[texture(5)]],
     texture2d_array<float> pbr_albedo_ao [[texture(6)]],
@@ -2139,7 +2359,8 @@ fragment float4 water_fs(
         }
     }
 
-    float3 sun_dir = pbr_safe_normalize(fr.sun_water.xyz, float3(0.0f, 0.25f, 0.968f));
+    float3 sun_dir = bow_mood_sun_dir(fr, mood);
+    float3 sun_col = bow_mood_sun_color(mood);
     float3 v = pbr_safe_normalize(fr.cam_time.xyz - in.wp, float3(0.0f, 1.0f, 0.0f));
 
     float sh = sample_shadow_fast(shadow_tex, shadow_samp, fr.light_view_proj,
@@ -2150,12 +2371,11 @@ fragment float4 water_fs(
         sh *= bow_orrery_umbra(in.wp, sun_dir, orr_c, r_scale);
     }
 
-    // AAA v5 pond water: 4-octave Gerstner+FBM ripples, Voronoi caustics over POND_SAND,
-    // Beer-Lambert absorption, organic FBM shoreline foam, skyIbl Fresnel & GGX sun sparkles.
-    WaterV5Result wr = water_v5_shade_textured(
-        in.wp, fr.cam_time.xyz, sun_dir, kSunColor, depth, t, sh, ripple_grad,
+    // AAA v6 Mirror Tarn pond water (exact v5 in Golden Hour + subtle starry night-sky reflection when mood < 4).
+    WaterV5Result wr = water_v6_shade_textured(
+        in.wp, fr.cam_time.xyz, sun_dir, sun_col, depth, t, sh, ripple_grad,
         pbr_albedo_ao, aniso_samp, sky_ibl, clamp_samp,
-        0.42f, PBR_MAT_POND_SAND, 0.50f);
+        mood, 0.42f, PBR_MAT_POND_SAND);
 
     float3 col = wr.color;
     float3 n   = wr.normal;
@@ -2189,7 +2409,7 @@ fragment float4 water_fs(
         col += bow_soft_cap(vfx_spec, 4.5f) * (1.0f - wr.foam * 0.5f);
     }
 
-    col = apply_fog(col, in.wp, fr.cam_time.xyz, sun_dir);
+    col = apply_fog_mood(col, in.wp, fr.cam_time.xyz, sun_dir, mood);
     return float4(col, wr.alpha);
 }
 
@@ -2313,13 +2533,15 @@ vertex ArrowOut arrow_vs(
 fragment float4 arrow_fs(
     ArrowOut in [[stage_in]],
     constant BowFrame &fr [[buffer(0)]],
+    constant BowMood &mood [[buffer(12)]],
     depth2d<float> shadow_tex [[texture(0)]],
     sampler shadow_samp [[sampler(0)]]
 ) {
     float3 n = normalize(in.wn);
-    float3 sun_dir = normalize(fr.sun_water.xyz);
+    float3 sun_dir = bow_mood_sun_dir(fr, mood);
+    float3 sun_col = bow_mood_sun_color(mood);
     float3 v = normalize(fr.cam_time.xyz - in.wp);
-    float sh = sample_shadow(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, n, sun_dir);
+    float sh = sample_shadow_fast(shadow_tex, shadow_samp, fr.light_view_proj, in.wp, n, sun_dir, 1.0f);
 
     float3 albedo = float3(0.48f, 0.31f, 0.15f);
     float spec_k = 0.20f;
@@ -2334,9 +2556,9 @@ fragment float4 arrow_fs(
     float ndl = max(dot(n, sun_dir), 0.0f);
     float3 h = normalize(sun_dir + v);
     float spec = pow(max(dot(n, h), 0.0f), spec_pow) * spec_k;
-    float3 amb = hemi_ambient(n) * 0.95f;
-    float3 col = albedo * (amb + kSunColor * (ndl * mix(0.25f, 1.0f, sh) + 0.10f)) + kSunColor * spec * sh;
-    col = apply_fog(col, in.wp, fr.cam_time.xyz, sun_dir);
+    float3 amb = bow_mood_hemi_ambient(n, mood) * 0.95f;
+    float3 col = albedo * (amb + sun_col * (ndl * mix(0.25f, 1.0f, sh) + 0.10f)) + sun_col * spec * sh;
+    col = apply_fog_mood(col, in.wp, fr.cam_time.xyz, sun_dir, mood);
     return float4(col, 0.0f);
 }
 
@@ -2673,6 +2895,7 @@ fragment float4 viewmodel_fs(
     constant BowV3ShadeParams &v3 [[buffer(8)]],
     const device VfxProxyLight *lights [[buffer(9)]],
     const device uint2 *clusters [[buffer(10)]],
+    constant BowMood &mood [[buffer(12)]],
     texture2d_array<float> pbr_albedo_ao [[texture(6)]],
     texture2d_array<float> pbr_nrm_rh [[texture(7)]],
     texture2d<float> detail_nrm [[texture(10)]],
@@ -2686,7 +2909,7 @@ fragment float4 viewmodel_fs(
     float3 wp = fr.cam_time.xyz + inv_r * in.vp;
     float3 geom_n = pbr_safe_normalize(inv_r * in.vn, float3(0.0f, 1.0f, 0.0f));
     float3 V = pbr_safe_normalize(inv_r * (-in.vp), float3(0.0f, 0.0f, 1.0f));
-    float3 sun_dir = pbr_safe_normalize(fr.sun_water.xyz, float3(0.0f, 0.25f, 0.968f));
+    float3 sun_dir = bow_mood_sun_dir(fr, mood);
 
     float draw = fr.bow_state.x;
     float charge = (draw > 0.05f) ? smoothstep(0.05f, 0.95f, draw) : 0.0f;
@@ -2776,11 +2999,18 @@ fragment float4 viewmodel_fs(
     PbrSurface surf = pbr_make_surface(albedo, n_ws, roughness, metallic, ao, 0.045f, sss);
     surf.roughness = pbr_geometric_specular_aa(surf.normal_ws, surf.roughness);
 
-    // Slightly lifted IBL & soft golden-hour rim so the first-person bow reads heroically at all angles.
-    float3 col = pbr_shade(surf, V, sun_dir, kSunRadiance * 0.88f, 1.0f,
-                           sky_ibl, brdf_lut, clamp_samp, clamp_samp, 1.28f, true);
+    // Slightly lifted IBL & soft BowMood rim so the first-person bow reads heroically at all angles.
+    float3 sun_col = bow_mood_sun_color(mood);
+    PbrLightResult dir = pbr_eval_direct_split(surf, V, sun_dir, sun_col * (2.95f * 0.88f), true);
+    PbrLightResult ibl = pbr_eval_ibl_split(surf, V, sky_ibl, brdf_lut, clamp_samp, clamp_samp, 1.28f);
+    float3 ibl_tint = max(bow_mood_ibl_tint(surf.normal_ws, mood), float3(0.22f));
+    float3 col = pbr_light_sum(dir) + pbr_light_sum(ibl) * ibl_tint;
+    float3 rim_col = wsv5_mood_valid(mood)
+        ? mix(sun_col, float3(mood.rim_col_str[0], mood.rim_col_str[1], mood.rim_col_str[2]) * 2.2f,
+              wsv5_mood_non_golden_w(mood) * 0.65f)
+        : sun_col;
     float rim = pow(1.0f - saturate(dot(surf.normal_ws, V)), 3.2f) * 0.14f;
-    col += kSunColor * rim * (1.0f - metallic * 0.5f) + emissive;
+    col += rim_col * rim * (1.0f - metallic * 0.5f) + emissive;
 
     if (v3.vfx_on != 0u && v3.light_count > 0u && fr.width > 0u && fr.height > 0u) {
         float2 suv = in.pos.xy / float2(float(fr.width), float(fr.height));
@@ -2951,6 +3181,7 @@ fragment float4 composite_fs(
     FsOut in [[stage_in]],
     constant BowFrame &fr [[buffer(0)]],
     constant BowV3ShadeParams &v3 [[buffer(8)]],
+    constant BowMood &mood [[buffer(12)]],
     texture2d<float> hdr_tex [[texture(0)]],
     texture2d<float> bloom_tex [[texture(1)]],
     texture2d<float> distort_tex [[texture(2)]],
@@ -3002,10 +3233,19 @@ fragment float4 composite_fs(
         }
     }
 
-    // Depth-aware GTAO & volumetric golden-hour sun shafts (never bleed onto viewmodel or sky).
+    bool  m_ok     = wsv5_mood_valid(mood);
+    float gtao_k   = m_ok ? clamp(0.62f * (mood.amb_sky_gtao[3] * (1.0f / 0.82f)), 0.0f, 0.90f) : 0.62f;
+    float vol_k    = (m_ok && mood.vol_params[3] >= 0.0f) ? clamp(0.55f * mood.vol_params[3], 0.0f, 1.25f) : 0.55f;
+    float exposure = (m_ok && mood.post_params[0] > 0.01f) ? clamp(mood.post_params[0] * (0.90f / 0.88f), 0.25f, 3.0f) : 0.90f;
+    float bloom_wt = (m_ok && mood.post_params[2] >= 0.0f) ? clamp(mood.post_params[2], 0.0f, 0.75f) : 0.20f;
+    float vig_k    = m_ok ? clamp(mood.grade_params[0], 0.0f, 0.45f) : 0.13f;
+    float sat_k    = (m_ok && mood.grade_params[1] > 0.01f) ? clamp(mood.grade_params[1], 0.2f, 1.6f) : 1.0f;
+    float con_k    = (m_ok && mood.grade_params[2] > 0.01f) ? clamp(1.05f * mood.grade_params[2], 0.75f, 1.45f) : 1.05f;
+
+    // Depth-aware GTAO & volumetric sun shafts (never bleed onto viewmodel or sky).
     if (!is_vm && z_eff < 0.9999f) {
         float ao = bow_upsample_gtao(gtao_tex, uv_eff, z_lin_eff);
-        float ao_eff = mix(1.0f, ao, 0.62f);
+        float ao_eff = mix(1.0f, ao, gtao_k);
         float luma = dot(hdr, float3(0.2126f, 0.7152f, 0.0722f));
         float3 chroma = clamp(hdr / max(luma, 0.08f), float3(0.18f), float3(0.92f)) * 0.48f;
         float3 ao_col = gtao_multibounce(ao_eff, chroma);
@@ -3016,18 +3256,32 @@ fragment float4 composite_fs(
         hdr *= mix(ao_col, float3(1.0f), emit_protect);
 
         float3 vol = bow_upsample_vol_sun(vol_sun_tex, depth_tex, uv_eff, z_lin_eff);
-        hdr += min(vol, float3(3.0f)) * 0.55f;
+        hdr += min(vol, float3(3.0f)) * vol_k;
     }
 
     float3 bloom = bloom_tex.sample(samp, in.uv).rgb;
-    float3 col = vfx_agx_tonemap((hdr + bloom * 0.20f) * 0.90f);
-    // Subtle crisp mid-grey-pivoted (0.18 linear) contrast punch.
-    col = clamp(pow(max(col, float3(0.0f)) * (1.0f / 0.18f), float3(1.05f)) * 0.18f, 0.0f, 1.0f);
+    float3 col = vfx_agx_tonemap((hdr + bloom * bloom_wt) * exposure);
+    // Subtle crisp mid-grey-pivoted (0.18 linear) contrast punch + BowMood saturation.
+    col = clamp(pow(max(col, float3(0.0f)) * (1.0f / 0.18f), float3(con_k)) * 0.18f, 0.0f, 1.0f);
+    if (abs(sat_k - 1.0f) > 0.002f) {
+        float cl = dot(col, float3(0.2126f, 0.7152f, 0.0722f));
+        col = clamp(mix(float3(cl), col, sat_k), 0.0f, 1.0f);
+    }
 
-    // Gentle cinematic vignette.
+    // Gentle cinematic vignette (BowMood-driven) + subtle Focus-Time edge vignette when drawing/airborne.
+    // (Note: 4-slot directional crimson damage arcs live in BowHudState.dmg_dir/dmg_alpha, rendered by hud.metal.)
     float2 q = in.uv * 2.0f - 1.0f;
-    float vig = 1.0f - dot(q, q) * 0.13f;
-    col *= clamp(vig, 0.72f, 1.0f);
+    float q2 = dot(q, q);
+    float vig = 1.0f - q2 * vig_k;
+    col *= clamp(vig, 0.58f, 1.0f);
+
+    float aim_b = saturate(fr.aim_blend);
+    if (aim_b > 0.01f) {
+        bool airborne = (fr.flags & 1u) == 0u;
+        float ft_w = aim_b * (airborne ? 0.24f : 0.08f);
+        float edge = smoothstep(0.45f, 1.85f, q2);
+        col = mix(col, col * float3(0.76f, 0.68f, 0.58f), edge * ft_w);
+    }
 
     // Dynamic reticle: crisp center dot + 4 contracting draw ticks + Perfect Draw ring + pips + hitmarker.
     float2 res = float2(float(max(fr.width, 1u)), float(max(fr.height, 1u)));
@@ -3074,18 +3328,19 @@ fragment float4 composite_fs(
         }
     }
 
-    // 4 minimal diegetic arrow-type pips 22 px below the reticle (dimmed on cooldown / 0 charges).
-    if (abs(dp.y - 22.0f) < 5.0f && abs(dp.x) < 18.0f) {
-        uint active_kind = fr.arrow_kind & 3u;
-        for (uint i = 0u; i < 4u; ++i) {
+    // 6 minimal diegetic arrow-type pips 22 px below the reticle (0=Starlight..5=Rime, NO neon cyan).
+    if (abs(dp.y - 22.0f) < 5.0f && abs(dp.x) < 26.0f) {
+        uint active_kind = min(fr.arrow_kind, 5u);
+        for (uint i = 0u; i < 6u; ++i) {
             bool ready = (i == 0u)
                       || (i == 1u && fr.solar_charges > 0u)
                       || (i == 2u && fr.vortex_cd <= 0.001f)
-                      || (i == 3u && fr.volley_cd <= 0.001f);
+                      || (i == 3u && fr.volley_cd <= 0.001f)
+                      || (i >= 4u);
             bool active = (i == active_kind);
-            float2 pc = float2((float(i) - 1.5f) * 8.5f, 22.0f);
+            float2 pc = float2((float(i) - 2.5f) * 7.8f, 22.0f);
             float pd = length(dp - pc);
-            float pr = active ? 2.05f : 1.25f;
+            float pr = active ? 2.05f : 1.20f;
             float phalo = (1.0f - smoothstep(pr, pr + 1.35f, pd)) * (active ? 0.48f : 0.28f);
             float pa = (1.0f - smoothstep(pr * 0.45f, pr, pd))
                      * (active ? (ready ? 0.90f : 0.36f) : (ready ? 0.42f : 0.14f));

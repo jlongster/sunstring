@@ -17,6 +17,7 @@
  */
 
 #include "vfx_common.h"
+#include "game_abi.h"
 
 constant float3 kOrrSunColor = float3(3.25f, 1.98f, 0.92f);
 constant float3 kOrrSkyColor = float3(0.22f, 0.13f, 0.20f);
@@ -166,15 +167,31 @@ inline float orr_ggx_d(float ndh, float rough) {
     return a2 / max(M_PI_F * d * d, 1e-5f);
 }
 
-inline float4 orr_eval_fog(float3 wp, float3 cam_pos, float3 sun_dir) {
+inline bool orr_mood_valid(constant BowMood& mood) {
+    float3 sc = float3(mood.sun_col_eclipse[0], mood.sun_col_eclipse[1], mood.sun_col_eclipse[2]);
+    return (mood.post_params[0] > 0.01f) || (dot(sc, sc) > 1e-6f);
+}
+
+inline float4 orr_eval_fog(float3 wp, float3 cam_pos, float3 sun_dir, constant BowMood& mood) {
     float3 to_p = wp - cam_pos;
     float dist = length(to_p);
     float3 rd = to_p / max(dist, 1e-4f);
-    float d_fog = 1.0f - exp(-pow(max(dist - 20.0f, 0.0f) * 0.0038f, 1.35f));
-    float fog = clamp(d_fog * 0.65f, 0.0f, 0.72f);
+    bool m_ok = orr_mood_valid(mood);
+    float dens   = (m_ok && mood.fog_params[0] > 0.0f) ? mood.fog_params[0] : 0.0038f;
+    float fstart = m_ok ? max(mood.fog_tint_start[3], 0.0f) : 20.0f;
+    float fcap   = (m_ok && mood.fog_params[3] > 0.0f) ? min(mood.fog_params[3] * 0.84f, 0.78f) : 0.72f;
+    float d_fog = 1.0f - exp(-pow(max(dist - fstart, 0.0f) * dens, 1.35f));
+    float fog = clamp(d_fog * 0.65f, 0.0f, fcap);
     float sun_amt = max(dot(rd, sun_dir), 0.0f);
-    float3 fog_col = mix(float3(0.26f, 0.16f, 0.22f), float3(1.18f, 0.60f, 0.24f),
-                         pow(sun_amt, 2.2f) * 0.78f + 0.14f);
+    float3 c_cool = float3(0.26f, 0.16f, 0.22f);
+    float3 c_warm = float3(1.18f, 0.60f, 0.24f);
+    if (m_ok) {
+        float3 mt = float3(mood.fog_tint_start[0], mood.fog_tint_start[1], mood.fog_tint_start[2]);
+        float3 mw = float3(mood.sky_hor_warm_oz[0], mood.sky_hor_warm_oz[1], mood.sky_hor_warm_oz[2]);
+        if (dot(mt, mt) > 1e-6f) c_cool = mt * 0.82f;
+        if (dot(mw, mw) > 1e-6f) c_warm = mw * 0.90f;
+    }
+    float3 fog_col = mix(c_cool, c_warm, pow(sun_amt, 2.2f) * 0.78f + 0.14f);
     return float4(fog_col, fog);
 }
 
@@ -233,6 +250,7 @@ fragment half4 vfx_orrery_opaque_fs(
     OrreryOpaqueOut in                      [[stage_in]],
     constant VfxFrameGpu& frame             [[buffer(VFX_B_FRAME)]],
     device const VfxBatch* batch            [[buffer(VFX_B_BATCH)]],
+    constant BowMood& mood                  [[buffer(12)]],
     constant VfxOrreryDrawParams& params    [[buffer(VFX_B_PARAMS)]],
     depth2d<float> shadow_tex               [[texture(VFX_T_SHADOW)]],
     texture2d<half> detail_tex              [[texture(VFX_T_DETAIL)]],
@@ -244,7 +262,17 @@ fragment half4 vfx_orrery_opaque_fs(
     VfxOrreryState o = batch->orrery;
     float3 C = orr_center(o, frame);
     float3 cam_pos = float3(frame.cam_x, frame.cam_y, frame.cam_z);
-    float3 sun_dir = normalize(float3(frame.sun_x, frame.sun_y, frame.sun_z) + float3(1e-6f));
+    bool   m_ok    = orr_mood_valid(mood);
+    float3 m_sd    = float3(mood.sun_dir_disc[0], mood.sun_dir_disc[1], mood.sun_dir_disc[2]);
+    float3 sun_dir = (m_ok && dot(m_sd, m_sd) > 0.25f)
+        ? normalize(m_sd)
+        : normalize(float3(frame.sun_x, frame.sun_y, frame.sun_z) + float3(1e-6f));
+    float3 sun_col  = m_ok ? max(float3(mood.sun_col_eclipse[0], mood.sun_col_eclipse[1], mood.sun_col_eclipse[2]), float3(0.0f)) : kOrrSunColor;
+    float3 sky_col  = m_ok ? max(float3(mood.amb_sky_gtao[0], mood.amb_sky_gtao[1], mood.amb_sky_gtao[2]), float3(0.0f)) : kOrrSkyColor;
+    float3 gnd_col  = m_ok ? max(float3(mood.amb_gnd_ibl[0], mood.amb_gnd_ibl[1], mood.amb_gnd_ibl[2]), float3(0.0f)) : kOrrGndColor;
+    float  eclipse  = m_ok ? saturate(mood.sun_col_eclipse[3]) : 0.0f;
+    float  dawn_w   = m_ok ? saturate(mood.ambient_motes[3]) : 0.0f;
+    float  vfx_gain = (m_ok && mood.grade_params[3] > 0.01f) ? clamp(mood.grade_params[3], 0.45f, 2.2f) : 1.0f;
     float3 n = normalize(in.wn + float3(1e-6f));
     float3 v = normalize(cam_pos - in.wp + float3(1e-6f));
     float ndv = saturate(dot(n, v));
@@ -289,13 +317,18 @@ fragment half4 vfx_orrery_opaque_fs(
             ? mix(float3(30.0f, 2.8f, 0.7f), float3(36.0f, 26.0f, 15.0f), rim_razor)
             : flash_col;
 
-        float3 col = void_col
-            + mix(kOrrCrimson, energy_col, 0.45f) * (rim_soft * 1.15f * pulse)
-            + ph_col * (rim_razor * 2.9f * doppler * (1.0f + 0.45f * tier_f))
+        float3 rim_energy = mix(mix(kOrrCrimson, energy_col, 0.45f), float3(4.2f, 3.1f, 1.45f), dawn_w * 0.85f);
+        float3 ph_mood = mix(ph_col, float3(13.5f, 3.2f, 0.75f), eclipse * 0.55f);
+        ph_mood = mix(ph_mood, float3(12.0f, 9.6f, 5.4f), dawn_w * 0.80f);
+        float3 core_base = mix(void_col, float3(0.45f, 0.34f, 0.18f), dawn_w * 0.75f);
+        float  ecl_boost = (1.0f + 0.65f * eclipse) * vfx_gain;
+        float3 col = core_base
+            + rim_energy * (rim_soft * 1.15f * pulse * ecl_boost)
+            + ph_mood * (rim_razor * 2.9f * doppler * (1.0f + 0.45f * tier_f) * ecl_boost)
             + rim_flash * (flash * (0.003f + 0.98f * pow(f, 4.8f)));
 
-        /* Minimal fog so the abyssal eclipse hole cuts starkly through the sunset sky */
-        float4 fog = orr_eval_fog(in.wp, cam_pos, sun_dir);
+        /* Minimal fog so the abyssal eclipse hole cuts starkly through the sky */
+        float4 fog = orr_eval_fog(in.wp, cam_pos, sun_dir, mood);
         col = mix(col, fog.rgb, fog.a * 0.05f);
         return half4(half3(clamp(col, 0.0f, 48.0f)), 0.0h);
     }
@@ -384,7 +417,7 @@ fragment half4 vfx_orrery_opaque_fs(
     float D_s = orr_ggx_d(ndh_s, rough);
     float3 spec_sun = F_s * (D_s * ndl_s * 0.32f);
     float3 diff_sun = kd * albedo * ndl_s;
-    float3 lit_sun = kOrrSunColor * (diff_sun + spec_sun) * mix(0.10f, 1.0f, sh);
+    float3 lit_sun = sun_col * (diff_sun + spec_sun) * mix(0.10f, 1.0f, sh);
 
     /* Core GGX + diffuse */
     float3 h_c = normalize(l_core + v + float3(1e-6f));
@@ -392,17 +425,23 @@ fragment half4 vfx_orrery_opaque_fs(
     float ndh_c = saturate(dot(nb, h_c));
     float3 F_c = f0 + (1.0f - f0) * pow(1.0f - saturate(dot(v, h_c)), 5.0f);
     float D_c = orr_ggx_d(ndh_c, rough);
-    float3 lit_core = core_irr * (kd * albedo * ndl_c + F_c * (D_c * ndl_c * 0.30f));
+    float3 core_irr_m = mix(core_irr * (1.0f + 0.45f * eclipse), float3(4.5f, 3.6f, 2.0f) * (core_att * pulse), dawn_w * 0.75f);
+    float3 lit_core = core_irr_m * (kd * albedo * ndl_c + F_c * (D_c * ndl_c * 0.30f));
 
-    /* Hemisphere ambient + metallic sky reflection */
-    float3 hemi = mix(kOrrGndColor, kOrrSkyColor, saturate(nb.y * 0.5f + 0.5f));
+    /* Hemisphere ambient + metallic sky reflection (BowMood-driven) */
+    float3 hemi = mix(gnd_col, sky_col, saturate(nb.y * 0.5f + 0.5f));
     float3 r_vec = reflect(-v, nb);
-    float3 env_col = mix(float3(0.24f, 0.11f, 0.07f), float3(0.42f, 0.22f, 0.20f), saturate(r_vec.y * 0.5f + 0.5f));
-    env_col += kOrrSunColor * (pow(saturate(dot(r_vec, sun_dir)), 10.0f) * 0.45f);
+    float3 env_lo = m_ok ? (gnd_col * 1.25f) : float3(0.24f, 0.11f, 0.07f);
+    float3 env_hi = m_ok ? (sky_col * 1.65f) : float3(0.42f, 0.22f, 0.20f);
+    float3 env_col = mix(env_lo, env_hi, saturate(r_vec.y * 0.5f + 0.5f));
+    env_col += sun_col * (pow(saturate(dot(r_vec, sun_dir)), 10.0f) * 0.45f);
     float3 amb = (kd * albedo * hemi * 1.1f + F_v * env_col * (0.45f + 0.55f * (1.0f - rough))) * in.ao;
 
-    float3 col = amb + lit_sun + lit_core + emit;
-    float4 fog = orr_eval_fog(in.wp, cam_pos, sun_dir);
+    float3 emit_m = mix(emit * (1.0f + 0.55f * eclipse),
+                        float3(dot(emit, float3(0.35f, 0.50f, 0.15f))) * float3(1.55f, 1.25f, 0.68f),
+                        dawn_w * 0.80f) * vfx_gain;
+    float3 col = amb + lit_sun + lit_core + emit_m;
+    float4 fog = orr_eval_fog(in.wp, cam_pos, sun_dir, mood);
     col = mix(col, fog.rgb, fog.a * 0.55f);
 
     /* World opaque: MUST write _hdrTex.a = 0.0h */
@@ -453,6 +492,7 @@ fragment half4 vfx_orrery_shell_fs(
     OrreryShellOut in                       [[stage_in]],
     constant VfxFrameGpu& frame             [[buffer(VFX_B_FRAME)]],
     device const VfxBatch* batch            [[buffer(VFX_B_BATCH)]],
+    constant BowMood& mood                  [[buffer(12)]],
     constant VfxOrreryDrawParams& params    [[buffer(VFX_B_PARAMS)]],
     texture2d<half> detail_tex              [[texture(VFX_T_DETAIL)]],
     texture2d<half> ramp_tex                [[texture(VFX_T_RAMP)]],
@@ -465,13 +505,17 @@ fragment half4 vfx_orrery_shell_fs(
     float3 v = normalize(cam_pos - in.wp + float3(1e-6f));
     float ndv = saturate(fabs(dot(n, v)));
     float t = frame.time;
+    bool  m_ok     = orr_mood_valid(mood);
+    float eclipse  = m_ok ? saturate(mood.sun_col_eclipse[3]) : 0.0f;
+    float dawn_w   = m_ok ? saturate(mood.ambient_motes[3]) : 0.0f;
+    float vfx_gain = (m_ok && mood.grade_params[3] > 0.01f) ? clamp(mood.grade_params[3], 0.45f, 2.2f) : 1.0f;
 
-    /* Deep eclipse-veil sky darkening pass (T ≈ 0.16 behind the core) */
+    /* Deep eclipse-veil sky darkening pass (T ≈ 0.16 behind the core; lifts in Radiant Dawn) */
     if ((params.flags & 1u) != 0u) {
-        float veil = pow(ndv, 1.45f) * 0.84f; /* 1 - 0.84 = 0.16 transmittance */
+        float veil = pow(ndv, 1.45f) * mix(0.84f, 0.94f, eclipse) * (1.0f - 0.85f * dawn_w);
         float n_soft = float(detail_tex.sample(lin_repeat, in.lp.xy * 0.75f + float2(t * 0.02f, 0.0f)).r);
         veil *= (0.90f + 0.16f * n_soft);
-        veil = clamp(veil, 0.0f, 0.88f);
+        veil = clamp(veil, 0.0f, 0.94f);
         float3 tint = mix(float3(0.024f, 0.002f, 0.006f), float3(0.002f, 0.0004f, 0.0015f), ndv) * veil;
         return half4(half3(tint), half(veil));
     }
@@ -498,8 +542,14 @@ fragment half4 vfx_orrery_shell_fs(
     float3 ph_col = mix(kOrrPhoton, float3(12.0f, 4.4f, 1.5f), tier_f * 0.60f);
     float3 halo_col = mix(mix(kOrrCrimson, kOrrAmber, 0.45f), kOrrCrimson * 1.35f, tier_f) * (0.65f + 0.65f * rc);
 
+    if (m_ok) {
+        float3 cor_c = float3(mood.corona_col_gain[0], mood.corona_col_gain[1], mood.corona_col_gain[2]);
+        halo_col = mix(halo_col, cor_c * 1.65f, eclipse * 0.55f);
+        ph_col   = mix(ph_col, float3(12.5f, 9.8f, 5.6f), dawn_w * 0.80f);
+        halo_col = mix(halo_col, float3(4.2f, 3.1f, 1.5f), dawn_w * 0.80f);
+    }
     float3 rgb = (ph_col * (ring * 1.25f) + halo_col * (corona * 0.90f))
-               * (doppler * pulse * (1.0f + 2.2f * flash));
+               * (doppler * pulse * (1.0f + 2.2f * flash) * (1.0f + 0.55f * eclipse) * vfx_gain);
     return half4(half3(clamp(rgb, 0.0f, 48.0f)), 0.0h);
 }
 

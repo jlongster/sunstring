@@ -38,7 +38,8 @@ constant float kMaxSpeedClamp = 120.0f;
 /* v5: Blight Beetle (HORDE_ARCH_BEARER = 3) is a 6-legged ground scuttler, not the
  * old v3 hovering Rift Bearer; keep all non-flying archetypes flush on ground_h. */
 inline float horde_effective_hover_y(uint arch, HordeArchSpec spec) {
-    return (spec.is_flying != 0u && arch == HORDE_ARCH_MANTA) ? spec.hover_y : 0.0f;
+    (void)arch;
+    return (spec.is_flying != 0u) ? spec.hover_y : 0.0f;
 }
 
 /* Colossus breakable crystal part_ids (5, 6, 7 -> mask 0xE0). */
@@ -51,6 +52,10 @@ constant uint kAiFlagStimDirty = 1u << 0u;
 constant uint kAiFlagFuseArmed = 1u << 2u;
 constant uint kAiFlagBlastDone = 1u << 3u;
 constant uint kAiFlagCoreOpen  = 1u << 4u;
+/* Astral-Rime chill/freeze timer in spare ai_flags bits [5..7]: 0..7 * 0.5s = 3.5s. */
+constant uint kAiChillShift    = 5u;
+constant uint kAiChillMask     = 0x7u << 5u;
+constant uint kAiChillMax      = 7u;
 
 /* Priority-ordered 16-bit FSM events (lowest set bit wins via ctz). */
 enum : uint {
@@ -189,8 +194,11 @@ inline float horde_arch_death_weight(uint arch) {
         case HORDE_ARCH_SKITTERER: return 1.0f;
         case HORDE_ARCH_STALKER:   return 1.4f;
         case HORDE_ARCH_MANTA:     return 1.6f;
-        case HORDE_ARCH_BEARER:    return 2.2f;
-        default:                   return 4.0f; /* COLOSSUS */
+        case HORDE_ARCH_BEARER:        return 2.2f;
+        case HORDE_ARCH_DAWN_SENTINEL: return 1.5f;
+        case HORDE_ARCH_DAWN_STAG:     return 1.7f;
+        case HORDE_ARCH_RIFT_ARCHON:   return 2.0f;
+        default:                       return 4.0f; /* COLOSSUS */
     }
 }
 
@@ -276,8 +284,8 @@ inline void horde_emit_death_one(
     device HordeDeathCountHeader &death_cnt,
     device HordeCombatReadback &readback
 ) {
+    (void)readback;
     uint dst = atomic_fetch_add_explicit(&death_cnt.raw_count, 1u, memory_order_relaxed);
-    atomic_fetch_add_explicit(&readback.death_event_count, 1u, memory_order_relaxed);
     if (dst < BOW_MAX_DEATH_EVENTS) {
         death_events[dst] = ev;
     }
@@ -432,11 +440,11 @@ kernel void horde_prepare_frame(
         atomic_store_explicit(&readback.alive_count,       0u, memory_order_relaxed);
         atomic_store_explicit(&readback.best_magnet_key,   HORDE_MAGNET_KEY_NONE, memory_order_relaxed);
         atomic_store_explicit(&readback.hit_flags,         0u, memory_order_relaxed);
-        atomic_store_explicit(&readback.blasts_fired,      total, memory_order_relaxed);
+        atomic_store_explicit(&readback.player_dmg_u32,    0u, memory_order_relaxed);
         atomic_store_explicit(&readback.hit_event_count,   0u, memory_order_relaxed);
-        atomic_store_explicit(&readback.death_event_count, 0u, memory_order_relaxed);
+        atomic_store_explicit(&readback.player_hit_dir_q,  0u, memory_order_relaxed);
+        atomic_store_explicit(&readback.ally_alive,        0u, memory_order_relaxed);
         readback.frame_tick = batch_hdr.tick;
-        readback.pad0       = 0u;
     }
 
     if (tid < HORDE_TOTAL_BUCKETS) {
@@ -532,12 +540,14 @@ inline void horde_seed_one_enemy(
     uint arch = HORDE_ARCH_SKITTERER;
     if (is_col) {
         arch = HORDE_ARCH_COLOSSUS;
-    } else if (u_arch >= 0.982f) {
-        arch = HORDE_ARCH_BEARER;
-    } else if (u_arch >= 0.944f) {
-        arch = HORDE_ARCH_MANTA;
-    } else if (u_arch >= 0.824f) {
-        arch = HORDE_ARCH_STALKER;
+    } else if (u_arch >= 0.985f) {
+        arch = HORDE_ARCH_RIFT_ARCHON; /* ~1.5% ominous hovering caster */
+    } else if (u_arch >= 0.967f) {
+        arch = HORDE_ARCH_BEARER;      /* ~1.8% grounded volatile beetle */
+    } else if (u_arch >= 0.929f) {
+        arch = HORDE_ARCH_MANTA;       /* ~3.8% flying wyvern */
+    } else if (u_arch >= 0.810f) {
+        arch = HORDE_ARCH_STALKER;     /* ~11.9% wendigo */
     }
 
     HordeArchSpec spec = arch_specs[arch];
@@ -735,7 +745,9 @@ inline void horde_seed_one_enemy(
             final_h = ts_f.x;
         }
 
-        y = final_h + horde_effective_hover_y(arch, spec);
+        y = (arch == HORDE_ARCH_RIFT_ARCHON)
+          ? (final_h + mix(2.4f, 6.2f, u_scale))
+          : (final_h + horde_effective_hover_y(arch, spec));
         if (init_state == AI_STATE_SPAWN_DROP) {
             y = final_h + 14.0f + u_b * 14.0f;
             init_vel = float3(0.0f, -2.0f, 0.0f);
@@ -780,6 +792,121 @@ inline void horde_seed_one_enemy(
     gen[slot] = (forced_gen != 0u) ? forced_gen : horde_next_gen(gen[slot]);
 }
 
+inline void horde_seed_one_ally(
+    uint slot,
+    uint ally_idx,
+    uint ally_count,
+    uint base_seed,
+    constant HordeFrameGpu &frame,
+    constant HordeArchSpec *arch_specs,
+    texture2d<float> terrain_sdf,
+    sampler linear_clamp,
+    device EnemyCull16 *cull,
+    device EnemyVis16 *vis,
+    device EnemyVel16 *vel,
+    device atomic_int *hp,
+    device uint *gen
+) {
+    uint h0 = horde_pcg_hash((ally_idx + 0x517CC1B7u) ^ base_seed);
+    uint h1 = horde_pcg_hash(h0 + 0x9E3779B9u);
+    uint h2 = horde_pcg_hash(h1 + 0x85EBCA6Bu);
+    uint h3 = horde_pcg_hash(h2 + 0xC2B2AE35u);
+
+    float u_arch  = horde_u01(h0);
+    float u_x     = horde_u01(h1);
+    float u_z     = horde_u01(h2);
+    float u_scale = horde_u01(h3);
+
+    /* ~68% Dawn Sentinel (5), ~32% Dawn Stag (6). */
+    uint arch = (u_arch < 0.68f) ? HORDE_ARCH_DAWN_SENTINEL : HORDE_ARCH_DAWN_STAG;
+    HordeArchSpec spec = arch_specs[arch];
+    float scale = 0.92f + 0.16f * u_scale;
+    float r = spec.radius * scale;
+
+    /* Heroic sweeping crescent battle-line in southern/mid meadow (z in [4, 28]),
+     * flanking the player and facing north (-Z) toward the surging Rift horde. */
+    float span_t = clamp(float(ally_count) / 2400.0f, 0.0f, 1.0f);
+    float half_w = mix(18.0f, 54.0f, sqrt(span_t));
+    float2 player_xz = float2(frame.player_x, frame.player_z);
+
+    float s = u_x * 2.0f - 1.0f; /* [-1, 1] */
+    /* Stags slightly favor the sweeping cavalry flanks; Sentinels anchor the center. */
+    if (arch == HORDE_ARCH_DAWN_STAG) {
+        s = (s >= 0.0f ? 1.0f : -1.0f) * mix(0.28f, 1.0f, abs(s));
+    }
+    float x = s * half_w;
+    float arc_z = (1.0f - s * s) * 4.5f;
+    float z = clamp(mix(4.0f, 23.5f, u_z) + arc_z, 4.0f, 28.0f);
+    float2 xz = float2(x, z);
+
+    /* Keep a comfortable clear bubble immediately around the player. */
+    float2 dp = xz - player_xz;
+    float  dl = length(dp);
+    float  min_p = 4.5f + r;
+    if (dl < min_p) {
+        float2 side_dir = (dp.x >= 0.0f) ? float2(1.0f, 0.0f) : float2(-1.0f, 0.0f);
+        xz = player_xz + horde_safe_norm2(dp, side_dir) * min_p;
+        xz.y = clamp(xz.y, 4.0f, 28.0f);
+    }
+
+    /* Push clear of pond & terrain_sdf platforms/obstacles. */
+    float need_sdf = r + 0.85f;
+    float4 ts = terrain_sdf.sample(linear_clamp, horde_world_to_uv(xz), level(0.0f));
+    for (uint it = 0u; it < 4u; ++it) {
+        bool moved = false;
+        if (ts.y < need_sdf) {
+            float2 g = float2(ts.z, ts.w);
+            float2 gn = (dot(g, g) > 1e-6f) ? normalize(g) : float2((xz.x >= 0.0f) ? 1.0f : -1.0f, 0.0f);
+            xz += gn * (need_sdf - ts.y + 0.30f);
+            moved = true;
+        }
+        if (ts.x < frame.water_y + 0.05f || length(xz - float2(kPondX, kPondZ)) < 11.5f) {
+            float2 fp = horde_safe_norm2(xz - float2(kPondX, kPondZ), float2(1.0f, 0.5f));
+            xz += fp * 6.5f;
+            moved = true;
+        }
+        if (!moved) break;
+        xz.x = clamp(xz.x, -90.0f, 90.0f);
+        xz.y = clamp(xz.y, 4.0f, 28.0f);
+        ts = terrain_sdf.sample(linear_clamp, horde_world_to_uv(xz), level(0.0f));
+    }
+
+    float yaw = HORDE_PI; /* +Z local forward rotated to face north (-Z) */
+    uint squad_id = (ally_idx >> 6u) & (HORDE_MAX_SQUADS - 1u);
+
+    cull[slot].pos_r = float4(xz.x, ts.x, xz.y, r);
+
+    HordeVisUnpacked u;
+    u.yaw        = yaw;
+    u.pitch      = 0.0f;
+    u.scale      = scale;
+    u.flags      = 0u;
+    u.phase      = horde_u01(h1 ^ h2) * HORDE_TWO_PI;
+    u.speed      = 0.0f;
+    u.state      = AI_STATE_MARCH;
+    u.arch       = arch;
+    u.lod        = 0u;
+    u.part_mask  = 0xFFu;
+    u.hit_tick   = 0u;
+    u.hit_kind   = HORDE_HIT_KIND_NONE;
+    u.tint_seed  = h0 & 0x3FFu;
+    u.death_tick = 0u;
+    u.fuse_ticks = 0u;
+    u.chain_gen  = 0u;
+    u.squad_lo   = squad_id & 0xFu;
+    u.status     = HORDE_STATUS_NONE;
+    vis[slot]    = horde_pack_vis16(u);
+
+    EnemyVel16 ev;
+    ev.vel_disp  = half4(0.0h);
+    ev.ai_bits   = horde_pack_ai_bits(AI_STATE_MARCH, 0u, arch, 0u, ally_idx & 0x3Fu, squad_id, 0u);
+    ev.ai_timers = horde_pack_ai_timers(uint(kFsmDurTicks[AI_STATE_MARCH]) + (h3 & 31u), slot % 39u);
+    vel[slot]    = ev;
+
+    atomic_store_explicit(&hp[slot], spec.hp, memory_order_relaxed);
+    gen[slot] = horde_next_gen(gen[slot]);
+}
+
 kernel void horde_bulk_seed(
     constant HordeFrameGpu    &frame       [[buffer(0)]],
     constant HordeBatchHeader &batch_hdr   [[buffer(1)]],
@@ -796,21 +923,36 @@ kernel void horde_bulk_seed(
     uint cap = (batch_hdr.active_cap > 0u) ? batch_hdr.active_cap : frame.active_cap;
     if (gid >= cap) return;
 
-    bool do_clear = (batch_hdr.flags & HORDE_BATCH_CLEAR_ALL) != 0u;
-    bool do_seed  = (batch_hdr.flags & HORDE_BATCH_BULK_SEED) != 0u;
+    bool do_clear        = (batch_hdr.flags & HORDE_BATCH_CLEAR_ALL)    != 0u;
+    bool do_seed         = (batch_hdr.flags & HORDE_BATCH_BULK_SEED)    != 0u;
+    bool do_spawn_allies = (batch_hdr.flags & HORDE_BATCH_SPAWN_ALLIES) != 0u;
     /* Seed full target_count in parallel when CPU also emits a vanguard prefix (0..vanguard-1). */
-    uint want_cnt = max(batch_hdr.bulk_seed_count, batch_hdr.target_count);
-    uint seed_cnt = do_seed ? min(want_cnt, cap) : 0u;
+    uint want_rift = max(batch_hdr.bulk_seed_count, batch_hdr.target_count);
+    uint rift_cnt  = min(want_rift, cap);
+    uint ally_cnt  = (do_seed || do_spawn_allies)
+                   ? min(batch_hdr.bulk_ally_count, cap - rift_cnt)
+                   : 0u;
+    uint base_seed = batch_hdr.seed ^ frame.seed ^ 0x9E3779B9u;
 
-    if (do_seed && gid < seed_cnt) {
-        uint base_seed = batch_hdr.seed ^ frame.seed ^ 0x9E3779B9u;
+    if (do_seed && gid < rift_cnt) {
         horde_seed_one_enemy(
-            gid, gid, seed_cnt, base_seed, 0u,
+            gid, gid, rift_cnt, base_seed, 0u,
+            frame, arch_specs, terrain_sdf, linear_clamp,
+            cull, vis, vel, hp, gen
+        );
+    } else if ((do_seed || do_spawn_allies) && gid >= rift_cnt && gid < rift_cnt + ally_cnt) {
+        horde_seed_one_ally(
+            gid, gid - rift_cnt, ally_cnt, base_seed ^ 0xD1B54A35u,
             frame, arch_specs, terrain_sdf, linear_clamp,
             cull, vis, vel, hp, gen
         );
     } else if (do_clear || do_seed) {
         horde_clear_slot(gid, cull, vis, vel, hp, gen, true);
+    } else if (do_spawn_allies && gid >= rift_cnt + ally_cnt) {
+        /* Clear stale trailing ally slots when shrinking/toggling off allies. */
+        if (cull[gid].pos_r.w > 0.0f && horde_is_ally(horde_vis_arch(vis[gid]))) {
+            horde_clear_slot(gid, cull, vis, vel, hp, gen, true);
+        }
     }
 }
 
@@ -1367,6 +1509,126 @@ inline float2 horde_density_grad_push(
     return push;
 }
 
+inline void horde_scan_tier_for_foe(
+    uint self_slot,
+    uint tick,
+    uint tier,
+    int half_ext,
+    int stride,
+    bool want_ally,
+    float2 pos_xz,
+    device const uint       *cell_starts,
+    device const uint       *cell_counts,
+    device const float4     *sorted_pos_r,
+    device const uint       *sorted_slot,
+    device const EnemyVis16 *vis,
+    device const atomic_int *hp,
+    thread uint   &checked,
+    uint           max_check,
+    thread uint   &best_slot,
+    thread float4 &best_pr,
+    thread uint   &best_arch,
+    thread float  &best_d2
+) {
+    uint  off;
+    int   dim;
+    float inv_h;
+    horde_tier_2d_params(tier, off, dim, inv_h);
+    int cx = clamp(int(floor((pos_xz.x + HORDE_WORLD_HALF) * inv_h)), 0, dim - 1);
+    int cz = clamp(int(floor((pos_xz.y + HORDE_WORLD_HALF) * inv_h)), 0, dim - 1);
+
+    for (int dz = -half_ext; dz <= half_ext && checked < max_check; ++dz) {
+        int nz = cz + dz * stride;
+        if (nz < 0 || nz >= dim) continue;
+        for (int dx = -half_ext; dx <= half_ext && checked < max_check; ++dx) {
+            int nx = cx + dx * stride;
+            if (nx < 0 || nx >= dim) continue;
+            uint cell = off + uint(nz * dim + nx);
+            uint cnt  = cell_counts[cell];
+            if (cnt == 0u) continue;
+            uint start = cell_starts[cell];
+            uint rot   = (self_slot + tick) % cnt;
+            uint take  = min(min(cnt, 4u), max_check - checked);
+            for (uint k = 0u; k < take; ++k) {
+                uint idx    = start + ((rot + k) % cnt);
+                uint o_slot = sorted_slot[idx];
+                if (o_slot == self_slot) continue;
+                ++checked;
+                float4 npr = sorted_pos_r[idx];
+                float2 d   = npr.xz - pos_xz;
+                float  d2  = dot(d, d);
+                if (d2 >= best_d2) continue;
+                EnemyVis16 ov = vis[o_slot];
+                if (horde_vis_is_dying(ov) || horde_vis_state(ov) == AI_STATE_DEAD) continue;
+                uint oa = horde_vis_arch(ov);
+                if (horde_is_ally(oa) != want_ally) continue;
+                if (atomic_load_explicit(&hp[o_slot], memory_order_relaxed) <= 0) continue;
+                best_d2   = d2;
+                best_slot = o_slot;
+                best_pr   = npr;
+                best_arch = oa;
+            }
+        }
+    }
+}
+
+inline uint horde_find_nearest_foe(
+    uint self_slot,
+    uint tick,
+    bool want_ally,
+    bool wide_scan,
+    float2 pos_xz,
+    float max_dist,
+    device const uint       *cell_starts,
+    device const uint       *cell_counts,
+    device const float4     *sorted_pos_r,
+    device const uint       *sorted_slot,
+    device const EnemyVis16 *vis,
+    device const atomic_int *hp,
+    thread float4 &out_pr,
+    thread uint   &out_arch,
+    thread float  &out_dist
+) {
+    uint   best_slot = HORDE_SLOT_NIL;
+    float4 best_pr   = float4(0.0f);
+    uint   best_arch = 0u;
+    float  best_d2   = max_dist * max_dist;
+    uint   checked   = 0u;
+    const uint kMax  = 16u;
+
+    /* Tight 3x3/5x5 melee-range check first: L1 (2m: Sentinels/Stags/Wendigos/Beetles) & L0 (1m: Wolves/Sentinels). */
+    horde_scan_tier_for_foe(self_slot, tick, HGRID_TIER_L1, 1, 1, want_ally, pos_xz,
+                            cell_starts, cell_counts, sorted_pos_r, sorted_slot, vis, hp,
+                            checked, kMax, best_slot, best_pr, best_arch, best_d2);
+    horde_scan_tier_for_foe(self_slot, tick, HGRID_TIER_L0, 2, 1, want_ally, pos_xz,
+                            cell_starts, cell_counts, sorted_pos_r, sorted_slot, vis, hp,
+                            checked, kMax, best_slot, best_pr, best_arch, best_d2);
+    if (!want_ally && checked < kMax) {
+        /* Dawn allies also engage Elder Behemoths in L2 (8m cells). */
+        horde_scan_tier_for_foe(self_slot, tick, HGRID_TIER_L2, 1, 1, false, pos_xz,
+                                cell_starts, cell_counts, sorted_pos_r, sorted_slot, vis, hp,
+                                checked, kMax, best_slot, best_pr, best_arch, best_d2);
+    }
+    /* Wider strided 5x5 search (up to ~10..16 m) when no foe is immediately adjacent. */
+    if (best_slot == HORDE_SLOT_NIL && wide_scan && checked < kMax) {
+        int s_l1 = want_ally ? 2 : 3; /* L1 2m: +-8m (Rift) or +-12m (Dawn) */
+        horde_scan_tier_for_foe(self_slot, tick, HGRID_TIER_L1, 2, s_l1, want_ally, pos_xz,
+                                cell_starts, cell_counts, sorted_pos_r, sorted_slot, vis, hp,
+                                checked, kMax, best_slot, best_pr, best_arch, best_d2);
+        if (best_slot == HORDE_SLOT_NIL && checked < kMax) {
+            int s_l0 = want_ally ? 4 : 6; /* L0 1m: +-8m (Rift) or +-12m (Dawn) */
+            horde_scan_tier_for_foe(self_slot, tick, HGRID_TIER_L0, 2, s_l0, want_ally, pos_xz,
+                                    cell_starts, cell_counts, sorted_pos_r, sorted_slot, vis, hp,
+                                    checked, kMax, best_slot, best_pr, best_arch, best_d2);
+        }
+    }
+
+    out_pr   = best_pr;
+    out_arch = best_arch;
+    out_dist = (best_slot != HORDE_SLOT_NIL) ? sqrt(max(best_d2, 0.0f)) : max_dist;
+    return best_slot;
+}
+
 kernel void horde_step(
     constant HordeFrameGpu         &frame         [[buffer(0)]],
     constant HordeBatchHeader      &batch_hdr     [[buffer(1)]],
@@ -1405,15 +1667,18 @@ kernel void horde_step(
     uint  n_blasts  = min(blast_q_out.hdr.active_count, HORDE_MAX_BLASTS);
     uint  n_vortex  = min(batch_hdr.vortex_count, HORDE_MAX_VORTICES);
 
-    uint loc_alive     = 0u;
-    uint loc_kills     = 0u;
-    uint loc_k_blast   = 0u;
-    uint loc_k_vortex  = 0u;
-    uint loc_k_chain   = 0u;
-    uint loc_max_chain = 0u;
-    uint loc_hit_flags = 0u;
-    bool emit_death    = false;
-    BowDeathEvent dev  = {};
+    uint loc_alive      = 0u;
+    uint loc_ally_alive = 0u;
+    uint loc_kills      = 0u;
+    uint loc_k_blast    = 0u;
+    uint loc_k_vortex   = 0u;
+    uint loc_k_chain    = 0u;
+    uint loc_max_chain  = 0u;
+    uint loc_hit_flags  = 0u;
+    uint loc_player_dmg = 0u;
+    uint loc_hit_dir_q  = 0u;
+    bool emit_death     = false;
+    BowDeathEvent dev   = {};
 
     if (in_range) {
         float4 pr = cull[gid].pos_r;
@@ -1454,25 +1719,46 @@ kernel void horde_step(
                 }
             } else if (paused) {
                 if (atomic_load_explicit(&hp[gid], memory_order_relaxed) > 0) {
-                    loc_alive = 1u;
+                    if (horde_is_ally(arch)) loc_ally_alive = 1u;
+                    else                     loc_alive      = 1u;
                 }
             } else {
+                bool is_ally    = horde_is_ally(arch);
                 bool stim_dirty = (ai_flags & kAiFlagStimDirty) != 0u;
                 ai_flags &= ~kAiFlagStimDirty;
+
+                /* Decay Astral-Rime chill timer (0..7 * 0.5 s = 3.5 s, 60 ticks/step). */
+                uint chill_q = (ai_flags & kAiChillMask) >> kAiChillShift;
+                if (chill_q > 0u && dt_ticks > 0u) {
+                    uint prev_t = (tick >= dt_ticks) ? (tick - dt_ticks) : 0u;
+                    if (((tick + (gid & 59u)) / 60u) != ((prev_t + (gid & 59u)) / 60u)) {
+                        chill_q -= 1u;
+                    }
+                }
 
                 uint ev_mask   = 0u;
                 bool in_vortex = false;
                 bool is_flying = (spec.is_flying != 0u);
                 bool doomed    = (u.state == AI_STATE_FUSE || u.state == AI_STATE_CRASH);
 
-                /* ---- A. Active Blasts (lethal R + 1.6*R knockback) ---- */
+                /* Pick up lethal melee hits dealt by a neighbor's atomic_fetch_sub (race-free). */
+                if (!doomed && atomic_load_explicit(&hp[gid], memory_order_relaxed) <= 0) {
+                    u.state      = AI_STATE_DYING;
+                    u.flags     |= HORDE_VIS_DYING;
+                    u.death_tick = tick & 0xFFFFu;
+                    doomed       = true;
+                    ev_mask     |= (1u << kEvDie);
+                }
+
+                /* ---- A. Active Blasts (lethal R + 1.6*R knockback; skip Dawn allies!) ---- */
                 int    acc_dmg    = 0;
                 uint   dmg_cause  = DEATH_CAUSE_SOLAR;
                 uint   dmg_gen    = 0u;
                 float3 dmg_imp    = float3(0.0f, 4.0f, 0.0f);
                 float3 center     = pos + float3(0.0f, 0.45f * h_world, 0.0f);
+                uint   blast_lim  = (is_ally || u.state == AI_STATE_DYING) ? 0u : n_blasts;
 
-                for (uint bi = 0u; bi < n_blasts; ++bi) {
+                for (uint bi = 0u; bi < blast_lim; ++bi) {
                     HordeBlastSlot b = active_blasts[bi];
                     if (b.radius <= 0.01f) continue;
                     float  r_kb = b.radius * 1.6f;
@@ -1502,6 +1788,11 @@ kernel void horde_step(
                                  ? 1.0f
                                  : mix(1.0f, 0.55f, clamp((d - b.radius * 0.75f) / max(b.radius * 0.25f, 0.01f), 0.0f, 1.0f));
                         if (arch == HORDE_ARCH_COLOSSUS) ds *= 0.5f;
+                        /* Thermal Shatter: Solar/blast hit on a Rime-chilled enemy deals 2.2x! */
+                        if (chill_q > 0u) {
+                            ds *= 2.2f;
+                            chill_q = 0u;
+                        }
                         int add_d = max(1, int(float(b_dmg) * ds));
                         acc_dmg += add_d;
                         if (b_gen > 0u || b_kind == DEATH_CAUSE_CHAIN) {
@@ -1524,8 +1815,9 @@ kernel void horde_step(
                     }
                 }
 
-                /* ---- B. Helion Orrery tier-3 shockwave stagger ---- */
-                if (frame.orrery_shock_r > 0.01f && frame.orrery_shock_str > 0.01f) {
+                /* ---- B. Helion Orrery tier-3 shockwave stagger (Rift only) ---- */
+                if (!is_ally && u.state != AI_STATE_DYING &&
+                    frame.orrery_shock_r > 0.01f && frame.orrery_shock_str > 0.01f) {
                     float3 od = center - float3(frame.orrery_cx, frame.orrery_cy, frame.orrery_cz);
                     float  ol = length(od);
                     if (abs(ol - frame.orrery_shock_r) < 6.0f) {
@@ -1540,8 +1832,9 @@ kernel void horde_step(
                     }
                 }
 
-                /* ---- C. VortexSlot[4] (pull + swirl + lift) ---- */
-                for (uint vi = 0u; vi < n_vortex; ++vi) {
+                /* ---- C. VortexSlot[4] (pull + swirl + lift; skip Dawn allies!) ---- */
+                uint vortex_lim = (is_ally || u.state == AI_STATE_DYING) ? 0u : n_vortex;
+                for (uint vi = 0u; vi < vortex_lim; ++vi) {
                     HordeVortexSlot vx = vortices[vi];
                     if ((vx.flags & HORDE_VORTEX_ACTIVE) == 0u || vx.radius <= 0.01f) continue;
                     float3 to_v = float3(vx.x, vx.y, vx.z) - center;
@@ -1666,37 +1959,129 @@ kernel void horde_step(
                 }
                 if (st_ticks == 0u) ev_mask |= (1u << kEvTimerDone);
 
-                bool at_plat_wall = (!is_flying && ts.y < r + 0.4f &&
-                                     frame.player_y > pos.y + 2.0f && dist_p < 18.0f);
-                if (!freeze_ai && (lod_think || stim_dirty || urgent_state || st_ticks == 0u)) {
-                    float atk_r = (arch == HORDE_ARCH_STALKER) ? 6.5f
-                                : (arch == HORDE_ARCH_COLOSSUS) ? 5.5f : 3.2f;
-                    if (!is_flying && (dist_p <= atk_r || at_plat_wall) && cd_ticks == 0u) {
-                        ev_mask |= (1u << kEvInAttack);
-                    } else if (!is_flying && (dist_p < 13.0f || at_plat_wall) && cd_ticks > 0u) {
-                        ev_mask |= (1u << kEvInOrbit);
-                    } else if (dist_p < 28.0f) {
-                        ev_mask |= (1u << kEvInChase);
-                    } else {
-                        ev_mask |= (1u << kEvInMarch);
+                /* ---- F0. 2-Faction Target Acquisition (Dawn <-> Rift) ---- */
+                uint   foe_slot = HORDE_SLOT_NIL;
+                float4 foe_pr   = float4(0.0f);
+                uint   foe_arch = 0u;
+                float  foe_dist = 999.0f;
+                bool   can_clash = (!freeze_ai && !doomed && u.state != AI_STATE_DYING &&
+                                    u.state != AI_STATE_AIRBORNE && u.state != AI_STATE_VORTEX_PULL &&
+                                    u.state != AI_STATE_SPAWN_DROP);
+                if (can_clash && (is_ally || !is_flying || arch == HORDE_ARCH_RIFT_ARCHON)) {
+                    bool do_scan = is_ally || lod_think || (u.state == AI_STATE_ATTACK) || (dist_cam < 65.0f);
+                    if (do_scan) {
+                        float scan_r = is_ally ? 16.0f : 10.0f;
+                        foe_slot = horde_find_nearest_foe(
+                            gid, tick, !is_ally, is_ally || lod_think, pos.xz, scan_r,
+                            cell_starts, cell_counts, sorted_pos_r, sorted_slot, vis, hp,
+                            foe_pr, foe_arch, foe_dist
+                        );
                     }
+                }
+                bool has_foe   = (foe_slot != HORDE_SLOT_NIL);
+                bool foe_melee = has_foe && (foe_dist <= (r + foe_pr.w + 1.4f));
 
-                    uint ev_idx = ctz(ev_mask | (1u << kEvNone));
-                    uint next_s = uint(kFsmTrans[u.state & 0xFu][ev_idx & 0xFu]);
-                    if (next_s != u.state) {
-                        if (u.state == AI_STATE_LUNGE || u.state == AI_STATE_ATTACK) {
-                            cd_ticks = 150u + (u.tint_seed & 63u);
+                bool at_plat_wall = (!is_ally && !is_flying && !has_foe && ts.y < r + 0.4f &&
+                                     frame.player_y > pos.y + 2.0f && dist_p < 18.0f);
+                if (is_ally) {
+                    if (!freeze_ai && u.state != AI_STATE_DYING) {
+                        if (foe_melee) {
+                            u.state = AI_STATE_ATTACK;
+                            /* Strike every ~0.65 s (78 ticks @ 120 Hz), staggered by slot. */
+                            if (cd_ticks == 0u) {
+                                cd_ticks = 72u + (gid % 13u);
+                                int mdmg = (arch == HORDE_ARCH_DAWN_STAG) ? 55 : 38;
+                                int prev = atomic_fetch_sub_explicit(&hp[foe_slot], mdmg, memory_order_relaxed);
+                                if (prev > 0 && prev - mdmg <= 0) {
+                                    float2 kd = horde_safe_norm2(foe_pr.xz - pos.xz, float2(0.0f, -1.0f));
+                                    float3 kimp = float3(kd.x * 11.0f, 4.2f, kd.y * 11.0f);
+                                    BowDeathEvent mdev = horde_make_death_event(
+                                        frame, foe_slot, foe_arch, DEATH_CAUSE_CHAIN, 0u,
+                                        foe_pr.xyz, foe_pr.w, arch_specs[foe_arch].height, kimp, 1.45f
+                                    );
+                                    horde_emit_death_one(mdev, death_events, death_cnt, readback);
+                                }
+                            }
+                        } else if (has_foe) {
+                            u.state = AI_STATE_CHASE;
+                        } else {
+                            u.state = AI_STATE_MARCH;
                         }
-                        u.state  = next_s;
-                        st_ticks = uint(kFsmDurTicks[next_s]);
-                        if (next_s == AI_STATE_TELEGRAPH) {
-                            /* 0.65..0.95 s (78..114 ticks) */
-                            st_ticks = 78u + (u.tint_seed % 37u);
+                    }
+                } else if (!freeze_ai && (lod_think || stim_dirty || urgent_state || st_ticks == 0u || foe_melee)) {
+                    if (foe_melee && !doomed && u.state != AI_STATE_DYING &&
+                        (ev_mask & ((1u << kEvDie) | (1u << kEvFuse) | (1u << kEvCrash) |
+                                    (1u << kEvVortex) | (1u << kEvAirborne))) == 0u) {
+                        u.state  = AI_STATE_ATTACK;
+                        st_ticks = uint(kFsmDurTicks[AI_STATE_ATTACK]);
+                        if (cd_ticks == 0u) {
+                            cd_ticks = 88u + (u.tint_seed & 31u);
+                            int mdmg = (arch == HORDE_ARCH_COLOSSUS)    ? 35
+                                     : (arch == HORDE_ARCH_RIFT_ARCHON) ? 26
+                                     : (arch == HORDE_ARCH_STALKER)     ? 22
+                                     : (arch == HORDE_ARCH_BEARER)      ? 18 : 12;
+                            int prev = atomic_fetch_sub_explicit(&hp[foe_slot], mdmg, memory_order_relaxed);
+                            if (prev > 0 && prev - mdmg <= 0) {
+                                /* Golden-spark BowDeathEvent (DEATH_CAUSE_CRIT -> gold burst + splat). */
+                                float2 kd = horde_safe_norm2(foe_pr.xz - pos.xz, float2(0.0f, 1.0f));
+                                float3 kimp = float3(kd.x * 8.5f, 3.8f, kd.y * 8.5f);
+                                BowDeathEvent mdev = horde_make_death_event(
+                                    frame, foe_slot, foe_arch, DEATH_CAUSE_CRIT, 0u,
+                                    foe_pr.xyz, foe_pr.w, arch_specs[foe_arch].height, kimp, 1.6f
+                                );
+                                horde_emit_death_one(mdev, death_events, death_cnt, readback);
+                            }
+                        }
+                    } else {
+                        float atk_r = (arch == HORDE_ARCH_STALKER) ? 6.5f
+                                    : (arch == HORDE_ARCH_COLOSSUS) ? 5.5f : 3.2f;
+                        if (has_foe) {
+                            ev_mask |= (1u << kEvInChase);
+                        } else if (!is_flying && (dist_p <= atk_r || at_plat_wall) && cd_ticks == 0u) {
+                            ev_mask |= (1u << kEvInAttack);
+                        } else if (!is_flying && (dist_p < 13.0f || at_plat_wall) && cd_ticks > 0u) {
+                            ev_mask |= (1u << kEvInOrbit);
+                        } else if (dist_p < 28.0f) {
+                            ev_mask |= (1u << kEvInChase);
+                        } else {
+                            ev_mask |= (1u << kEvInMarch);
+                        }
+
+                        uint ev_idx = ctz(ev_mask | (1u << kEvNone));
+                        uint next_s = uint(kFsmTrans[u.state & 0xFu][ev_idx & 0xFu]);
+                        if (next_s != u.state) {
+                            if (u.state == AI_STATE_LUNGE || u.state == AI_STATE_ATTACK) {
+                                cd_ticks = 150u + (u.tint_seed & 63u);
+                            }
+                            u.state  = next_s;
+                            st_ticks = uint(kFsmDurTicks[next_s]);
+                            if (next_s == AI_STATE_TELEGRAPH) {
+                                /* 0.65..0.95 s (78..114 ticks) */
+                                st_ticks = 78u + (u.tint_seed % 37u);
+                            }
                         }
                     }
                 } else if (freeze_ai && (ev_mask & ((1u << kEvDie) | (1u << kEvFuse) | (1u << kEvCrash))) != 0u) {
                     uint ev_idx = ctz(ev_mask | (1u << kEvNone));
                     u.state = uint(kFsmTrans[u.state & 0xFu][ev_idx & 0xFu]);
+                }
+
+                /* ---- F1. Rift Melee Damage to Player (elevated platforms >= 2.2m safe!) ---- */
+                if (!is_ally && !freeze_ai && !has_foe &&
+                    (frame.flags & HORDE_FRAME_GOD_MODE) == 0u &&
+                    (u.state == AI_STATE_ATTACK || u.state == AI_STATE_LUNGE) &&
+                    dist_p <= (r + 1.35f) && fabs(pos.y - frame.player_y) < 2.2f &&
+                    cd_ticks == 0u) {
+                    cd_ticks = 96u + (u.tint_seed & 31u);
+                    uint pdmg = (arch == HORDE_ARCH_COLOSSUS)    ? 28u
+                              : (arch == HORDE_ARCH_RIFT_ARCHON) ? 18u
+                              : (arch == HORDE_ARCH_BEARER)      ? 16u
+                              : (arch == HORDE_ARCH_STALKER)     ? 14u : 8u;
+                    loc_player_dmg += pdmg;
+                    float ang = atan2(pos.x - frame.player_x, pos.z - frame.player_z);
+                    float ang_n = fract((ang + HORDE_PI) * (1.0f / HORDE_TWO_PI));
+                    uint ang_u16 = uint(ang_n * 65535.0f + 0.5f) & 0xFFFFu;
+                    loc_hit_dir_q = ang_u16 | (1u << 16u);
                 }
 
                 /* ---- G. Volatile Fuse Detonation (rolling ~60 m/s domino) ---- */
@@ -1775,18 +2160,28 @@ kernel void horde_step(
                         u.death_tick = tick & 0xFFFFu;
                     }
                 } else if (is_flying) {
-                    /* Flying Rift Manta swooping & light 3D flocking. */
-                    float  cruise = mix(spec.speed_min, spec.speed_max, seed01);
-                    float2 dir_p  = horde_safe_norm2(to_p_xz, float2(0.0f, 1.0f));
+                    /* Flying Wyvern (2) & hovering Rift Archon (7, ~2.2..6.5 m above ground). */
+                    bool   is_archon = (arch == HORDE_ARCH_RIFT_ARCHON);
+                    float  cruise = mix(spec.speed_min, spec.speed_max, seed01) * ((chill_q > 0u) ? 0.25f : 1.0f);
+                    float2 goal_xz = (is_archon && has_foe) ? (foe_pr.xz - pos.xz) : to_p_xz;
+                    float  goal_d  = (is_archon && has_foe) ? foe_dist : dist_p;
+                    float2 dir_p  = horde_safe_norm2(goal_xz, float2(0.0f, 1.0f));
                     float  side   = ((u.tint_seed & 1u) != 0u) ? 1.0f : -1.0f;
                     float2 tang   = float2(-dir_p.y, dir_p.x) * side;
 
-                    float  orbit_r = 20.0f + seed01 * 24.0f;
-                    float  rad_w   = clamp((dist_p - orbit_r) * 0.04f, -0.55f, 0.85f);
-                    float2 d_xz    = horde_safe_norm2(dir_p * rad_w + tang * 0.90f, tang);
+                    float  orbit_r = is_archon ? (has_foe ? 2.5f : (14.0f + seed01 * 12.0f))
+                                               : (20.0f + seed01 * 24.0f);
+                    float  rad_w   = clamp((goal_d - orbit_r) * (is_archon ? 0.12f : 0.04f), -0.55f, 0.90f);
+                    float2 d_xz    = horde_safe_norm2(dir_p * rad_w + tang * (is_archon && has_foe ? 0.30f : 0.90f), tang);
 
-                    float  swoop   = sin(batch_hdr.sim_time * (0.9f + 0.4f * seed01) + seed_ang) * 7.5f;
-                    float  tgt_y   = clamp(ground_h + spec.hover_y + swoop, ground_h + 6.5f, 58.0f);
+                    float  tgt_y;
+                    if (is_archon) {
+                        float bob = sin(batch_hdr.sim_time * (1.2f + 0.35f * seed01) + seed_ang) * 1.9f;
+                        tgt_y = clamp(ground_h + spec.hover_y + bob, ground_h + 2.2f, ground_h + 6.5f);
+                    } else {
+                        float swoop = sin(batch_hdr.sim_time * (0.9f + 0.4f * seed01) + seed_ang) * 7.5f;
+                        tgt_y = clamp(ground_h + spec.hover_y + swoop, ground_h + 6.5f, 58.0f);
+                    }
                     if (u.state == AI_STATE_SPAWN_DROP) {
                         tgt_y = ground_h + spec.hover_y;
                     }
@@ -1825,13 +2220,17 @@ kernel void horde_step(
                     pos += v3 * dt;
                     pos.xz = clamp(pos.xz, float2(-kWorldClamp), float2(kWorldClamp));
                     float4 ts2 = terrain_sdf.sample(linear_clamp, horde_world_to_uv(pos.xz), level(0.0f));
-                    pos.y = clamp(pos.y, ts2.x + 4.5f, HGRID_AIR_Y_MAX - 2.0f);
+                    pos.y = is_archon
+                          ? clamp(pos.y, ts2.x + 2.2f, min(ts2.x + 6.5f, HGRID_AIR_Y_MAX - 2.0f))
+                          : clamp(pos.y, ts2.x + 4.5f, HGRID_AIR_Y_MAX - 2.0f);
 
-                    if (length_squared(v3.xz) > 0.25f) {
-                        float tgt_yaw = atan2(v3.x, v3.z);
+                    float2 f_fly = (is_archon && has_foe) ? (foe_pr.xz - pos.xz) : v3.xz;
+                    if (length_squared(f_fly) > 0.25f) {
+                        float tgt_yaw = atan2(f_fly.x, f_fly.y);
                         u.yaw = horde_wrap_angle(u.yaw + horde_wrap_angle(tgt_yaw - u.yaw) * clamp(dt * 6.0f, 0.0f, 1.0f));
                     }
-                    float tgt_pitch = clamp(atan2(-v3.y, max(length(v3.xz), 0.5f)), -0.75f, 0.75f);
+                    float p_lim = is_archon ? 0.22f : 0.75f;
+                    float tgt_pitch = clamp(atan2(-v3.y, max(length(v3.xz), 0.5f)), -p_lim, p_lim);
                     u.pitch = mix(u.pitch, tgt_pitch, clamp(dt * 6.0f, 0.0f, 1.0f));
                 } else {
                     /* Ground & hovering enemies (Skitterer, Stalker, Bearer, Colossus). */
@@ -1840,36 +2239,77 @@ kernel void horde_step(
                                       u.state == AI_STATE_VORTEX_PULL);
 
                     if (!ballistic && u.state != AI_STATE_FUSE) {
-                        float2 flow   = flow_tex.sample(linear_clamp, uv, level(0.0f)).xy;
                         float2 dir_p  = horde_safe_norm2(to_p_xz, float2(0.0f, 1.0f));
-                        float  fl2    = dot(flow, flow);
-                        float2 dir_f  = (fl2 > 0.01f) ? (flow * rsqrt(fl2)) : dir_p;
-                        float  near_w = clamp((18.0f - dist_p) * (1.0f / 10.0f), 0.0f, 1.0f);
-                        float2 base_d = horde_safe_norm2(mix(dir_f, dir_p, near_w), dir_p);
+                        float2 move_d = dir_p;
+                        float  spd_mul = 1.0f;
 
-                        /* Tangential curl eliminates conga lines. */
-                        float  curl_w = sin(pos.x * 0.09f - pos.z * 0.07f + batch_hdr.sim_time * 0.85f + seed_ang);
-                        float  curl_bias = (seed01 * 2.0f - 1.0f) * 0.45f + curl_w * 0.55f;
-                        float  curl_amp  = (u.state == AI_STATE_ORBIT) ? 0.90f
-                                         : (u.state == AI_STATE_CHASE) ? 0.18f : 0.30f;
-                        float2 perp   = float2(-base_d.y, base_d.x);
-                        float2 move_d = (u.state == AI_STATE_ORBIT)
-                                      ? horde_safe_norm2(perp * (((u.tint_seed & 1u) != 0u) ? 1.0f : -1.0f) + base_d * 0.22f, perp)
-                                      : horde_safe_norm2(base_d + perp * (curl_bias * curl_amp), base_d);
+                        if (is_ally) {
+                            if (foe_melee) {
+                                move_d  = horde_safe_norm2(foe_pr.xz - pos.xz, float2(0.0f, -1.0f));
+                                spd_mul = 0.0f;
+                            } else if (has_foe) {
+                                move_d  = horde_safe_norm2(foe_pr.xz - pos.xz, float2(0.0f, -1.0f));
+                                spd_mul = (arch == HORDE_ARCH_DAWN_STAG) ? 1.15f : 1.05f;
+                            } else {
+                                /* Sweeping heroic march north toward valley center (0, -28). */
+                                float2 rally = float2((seed01 * 2.0f - 1.0f) * 28.0f, -28.0f);
+                                float2 to_r  = rally - pos.xz;
+                                float  dr    = length(to_r);
+                                move_d  = horde_safe_norm2(to_r, float2(0.0f, -1.0f));
+                                spd_mul = (dr > 3.5f) ? 0.92f : 0.0f;
+                            }
+                            /* Flow smoothly around pond & terrain_sdf platforms/obstacles. */
+                            if (ts.y < r + 2.6f) {
+                                float2 g = float2(ts.z, ts.w);
+                                if (dot(g, g) > 1e-6f) {
+                                    float2 gn = normalize(g);
+                                    float2 tg = float2(-gn.y, gn.x);
+                                    if (dot(tg, move_d) < 0.0f) tg = -tg;
+                                    float aw = clamp((r + 2.6f - ts.y) * 0.45f, 0.0f, 1.0f);
+                                    move_d = horde_safe_norm2(mix(move_d, tg * 0.75f + gn * 0.65f, aw), move_d);
+                                }
+                            }
+                            float2 from_pond = pos.xz - float2(kPondX, kPondZ);
+                            float  pd = length(from_pond);
+                            if (pd < 13.5f) {
+                                float2 pn = horde_safe_norm2(from_pond, float2(1.0f, 0.0f));
+                                move_d = horde_safe_norm2(move_d + pn * 1.35f, pn);
+                            }
+                        } else if (has_foe) {
+                            /* Rift enemy aggros onto nearby Dawn ally instead of running past! */
+                            move_d  = horde_safe_norm2(foe_pr.xz - pos.xz, dir_p);
+                            spd_mul = foe_melee ? 0.0f : 1.08f;
+                        } else {
+                            float2 flow   = flow_tex.sample(linear_clamp, uv, level(0.0f)).xy;
+                            float  fl2    = dot(flow, flow);
+                            float2 dir_f  = (fl2 > 0.01f) ? (flow * rsqrt(fl2)) : dir_p;
+                            float  near_w = clamp((18.0f - dist_p) * (1.0f / 10.0f), 0.0f, 1.0f);
+                            float2 base_d = horde_safe_norm2(mix(dir_f, dir_p, near_w), dir_p);
 
-                        float spd_mul = 1.0f;
-                        if (u.state == AI_STATE_IDLE || u.state == AI_STATE_TELEGRAPH ||
-                            u.state == AI_STATE_RECOVER || u.state == AI_STATE_STAGGER) {
-                            spd_mul = 0.0f;
-                        } else if (u.state == AI_STATE_LUNGE) {
-                            spd_mul = 1.65f;
-                            move_d  = dir_p;
-                        } else if (u.state == AI_STATE_ATTACK) {
-                            spd_mul = 1.15f;
-                            move_d  = dir_p;
-                        } else if (u.state == AI_STATE_ORBIT) {
-                            spd_mul = 0.72f;
+                            /* Tangential curl eliminates conga lines. */
+                            float  curl_w = sin(pos.x * 0.09f - pos.z * 0.07f + batch_hdr.sim_time * 0.85f + seed_ang);
+                            float  curl_bias = (seed01 * 2.0f - 1.0f) * 0.45f + curl_w * 0.55f;
+                            float  curl_amp  = (u.state == AI_STATE_ORBIT) ? 0.90f
+                                             : (u.state == AI_STATE_CHASE) ? 0.18f : 0.30f;
+                            float2 perp   = float2(-base_d.y, base_d.x);
+                            move_d = (u.state == AI_STATE_ORBIT)
+                                   ? horde_safe_norm2(perp * (((u.tint_seed & 1u) != 0u) ? 1.0f : -1.0f) + base_d * 0.22f, perp)
+                                   : horde_safe_norm2(base_d + perp * (curl_bias * curl_amp), base_d);
+
+                            if (u.state == AI_STATE_IDLE || u.state == AI_STATE_TELEGRAPH ||
+                                u.state == AI_STATE_RECOVER || u.state == AI_STATE_STAGGER) {
+                                spd_mul = 0.0f;
+                            } else if (u.state == AI_STATE_LUNGE) {
+                                spd_mul = 1.65f;
+                                move_d  = dir_p;
+                            } else if (u.state == AI_STATE_ATTACK) {
+                                spd_mul = 1.15f;
+                                move_d  = dir_p;
+                            } else if (u.state == AI_STATE_ORBIT) {
+                                spd_mul = 0.72f;
+                            }
                         }
+                        if (!is_ally && chill_q > 0u) spd_mul *= 0.25f;
                         if (at_plat_wall && u.state != AI_STATE_TELEGRAPH &&
                             u.state != AI_STATE_STAGGER && u.state != AI_STATE_RECOVER) {
                             /* Prowl/orbit subtly along the platform base while snapping upward. */
@@ -1955,13 +2395,17 @@ kernel void horde_step(
                     }
 
                     /* Smooth facing yaw (creatures blocked below an elevated player snap/face up). */
-                    bool blocked_below = (ts2.y < r + 0.4f && frame.player_y > pos.y + 2.0f && dist_p < 22.0f);
-                    bool face_player = (blocked_below                 ||
-                                        u.state == AI_STATE_TELEGRAPH ||
-                                        u.state == AI_STATE_ATTACK    ||
-                                        u.state == AI_STATE_ORBIT     ||
-                                        u.state == AI_STATE_FUSE);
-                    float2 fvec = face_player ? (player_xz - pos.xz) : v3.xz;
+                    bool blocked_below = (!is_ally && !has_foe && ts2.y < r + 0.4f && frame.player_y > pos.y + 2.0f && dist_p < 22.0f);
+                    bool face_player = (!is_ally && !has_foe &&
+                                        (blocked_below                 ||
+                                         u.state == AI_STATE_TELEGRAPH ||
+                                         u.state == AI_STATE_ATTACK    ||
+                                         u.state == AI_STATE_ORBIT     ||
+                                         u.state == AI_STATE_FUSE));
+                    float2 fvec = has_foe     ? (foe_pr.xz - pos.xz)
+                                : face_player ? (player_xz - pos.xz)
+                                : (is_ally && dot(v3.xz, v3.xz) <= 0.09f) ? float2(0.0f, -1.0f)
+                                : v3.xz;
                     if (dot(fvec, fvec) > 0.09f) {
                         float tgt_yaw = atan2(fvec.x, fvec.y);
                         float turn_k  = (arch == HORDE_ARCH_COLOSSUS) ? 3.5f : 8.5f;
@@ -1977,11 +2421,18 @@ kernel void horde_step(
                 float spd = min(length(v3), 32.0f);
                 u.speed = spd;
                 float phase_rate = (u.state == AI_STATE_FUSE) ? 14.0f : (2.4f + spd * 0.62f);
+                if (!is_ally && chill_q > 0u) phase_rate *= 0.35f;
                 u.phase = fract((u.phase + dt * phase_rate) * (1.0f / HORDE_TWO_PI)) * HORDE_TWO_PI;
+
+                ai_flags = (ai_flags & ~kAiChillMask) | ((chill_q & 0x7u) << kAiChillShift);
+                u.status = (!is_ally && chill_q > 0u)
+                         ? HORDE_STATUS_PACK(HORDE_STATUS_RIME, min(chill_q * 2u, 15u))
+                         : HORDE_STATUS_NONE;
 
                 if (u.state != AI_STATE_DYING && u.state != AI_STATE_DEAD &&
                     atomic_load_explicit(&hp[gid], memory_order_relaxed) > 0) {
-                    loc_alive = 1u;
+                    if (is_ally) loc_ally_alive = 1u;
+                    else         loc_alive      = 1u;
                 }
 
                 cull[gid].pos_r = float4(pos, r);
@@ -1997,27 +2448,40 @@ kernel void horde_step(
     }
 
     /* ---- I. Uniform SIMD32-Aggregated Telemetry & Death Events ---- */
-    uint sg_alive     = simd_sum(loc_alive);
-    uint sg_kills     = simd_sum(loc_kills);
-    uint sg_k_blast   = simd_sum(loc_k_blast);
-    uint sg_k_vortex  = simd_sum(loc_k_vortex);
-    uint sg_k_chain   = simd_sum(loc_k_chain);
-    uint sg_max_chain = simd_max(loc_max_chain);
-    uint sg_flags     = simd_or(loc_hit_flags);
-    uint sg_deaths    = horde_emit_death_simd(emit_death, dev, death_events, death_cnt);
+    uint sg_alive      = simd_sum(loc_alive);
+    uint sg_ally_alive = simd_sum(loc_ally_alive);
+    uint sg_kills      = simd_sum(loc_kills);
+    uint sg_k_blast    = simd_sum(loc_k_blast);
+    uint sg_k_vortex   = simd_sum(loc_k_vortex);
+    uint sg_k_chain    = simd_sum(loc_k_chain);
+    uint sg_max_chain  = simd_max(loc_max_chain);
+    uint sg_flags      = simd_or(loc_hit_flags);
+    uint sg_pdmg       = simd_sum(loc_player_dmg);
+    uint sg_phit_cnt   = simd_sum((loc_hit_dir_q != 0u) ? 1u : 0u);
+    uint sg_phit_dir   = simd_max(loc_hit_dir_q);
+    (void)horde_emit_death_simd(emit_death, dev, death_events, death_cnt);
 
     if (simd_is_first()) {
         if (sg_alive > 0u) {
             atomic_fetch_add_explicit(&counters.alive_count, sg_alive, memory_order_relaxed);
             atomic_fetch_add_explicit(&readback.alive_count, sg_alive, memory_order_relaxed);
         }
-        if (sg_kills > 0u)     atomic_fetch_add_explicit(&readback.kills_total,       sg_kills,     memory_order_relaxed);
-        if (sg_k_blast > 0u)   atomic_fetch_add_explicit(&readback.kills_blast,       sg_k_blast,   memory_order_relaxed);
-        if (sg_k_vortex > 0u)  atomic_fetch_add_explicit(&readback.kills_vortex,      sg_k_vortex,  memory_order_relaxed);
-        if (sg_k_chain > 0u)   atomic_fetch_add_explicit(&readback.kills_chain,       sg_k_chain,   memory_order_relaxed);
-        if (sg_max_chain > 0u) atomic_fetch_max_explicit(&readback.max_chain_gen,     sg_max_chain, memory_order_relaxed);
-        if (sg_flags != 0u)    atomic_fetch_or_explicit(&readback.hit_flags,          sg_flags,     memory_order_relaxed);
-        if (sg_deaths > 0u)    atomic_fetch_add_explicit(&readback.death_event_count, sg_deaths,    memory_order_relaxed);
+        if (sg_ally_alive > 0u) atomic_fetch_add_explicit(&readback.ally_alive,     sg_ally_alive, memory_order_relaxed);
+        if (sg_kills > 0u)      atomic_fetch_add_explicit(&readback.kills_total,    sg_kills,      memory_order_relaxed);
+        if (sg_k_blast > 0u)    atomic_fetch_add_explicit(&readback.kills_blast,    sg_k_blast,    memory_order_relaxed);
+        if (sg_k_vortex > 0u)   atomic_fetch_add_explicit(&readback.kills_vortex,   sg_k_vortex,   memory_order_relaxed);
+        if (sg_k_chain > 0u)    atomic_fetch_add_explicit(&readback.kills_chain,    sg_k_chain,    memory_order_relaxed);
+        if (sg_max_chain > 0u)  atomic_fetch_max_explicit(&readback.max_chain_gen,  sg_max_chain,  memory_order_relaxed);
+        if (sg_flags != 0u)     atomic_fetch_or_explicit(&readback.hit_flags,       sg_flags,      memory_order_relaxed);
+        if (sg_pdmg > 0u) {
+            /* Cap per-frame player melee damage addition defensively at 60. */
+            uint cur_d = atomic_load_explicit(&readback.player_dmg_u32, memory_order_relaxed);
+            if (cur_d < 60u) {
+                atomic_fetch_add_explicit(&readback.player_dmg_u32, min(sg_pdmg, 60u - cur_d), memory_order_relaxed);
+            }
+            uint packed_dir = (sg_phit_dir & 0xFFFFu) | (min(sg_phit_cnt, 0xFFFFu) << 16u);
+            atomic_store_explicit(&readback.player_hit_dir_q, packed_dir, memory_order_relaxed);
+        }
     }
 }
 
@@ -2099,6 +2563,7 @@ inline float horde_test_arrow_enemy(
     EnemyVis16 vr = vis[slot];
     if (horde_vis_is_dying(vr)) return 2.0f;
     HordeVisUnpacked u = horde_unpack_vis16(vr);
+    if (horde_is_ally(u.arch)) return 2.0f; /* zero friendly fire */
     if (u.state == AI_STATE_DEAD || u.state == AI_STATE_DYING) return 2.0f;
 
     HordeArchSpec spec = arch_specs[u.arch];
@@ -2343,6 +2808,7 @@ inline void horde_ccd_apply_hit(
 
     float4 pr = cull[slot].pos_r;
     HordeVisUnpacked u = horde_unpack_vis16(vis[slot]);
+    if (horde_is_ally(u.arch)) return; /* zero friendly fire */
     HordeArchSpec spec = arch_specs[u.arch];
 
     float mult = 1.0f;
@@ -2368,6 +2834,15 @@ inline void horde_ccd_apply_hit(
     }
     if (is_perfect != 0u) mult *= 1.15f;
 
+    /* Thermal Shatter: Solar arrow hitting a Rime-chilled enemy deals 2.2x! */
+    uint cur_ab = vel[slot].ai_bits;
+    uint cur_chill = (cur_ab >> (24u + kAiChillShift)) & 0x7u;
+    if (kind == ARROW_KIND_SOLAR && cur_chill > 0u) {
+        mult *= 2.2f;
+        vel[slot].ai_bits = cur_ab & ~(kAiChillMask << 24u);
+        u.status = HORDE_STATUS_NONE;
+    }
+
     int dmg = max(1, int(round(float(max(seg.damage, 1)) * mult)));
     int prev = atomic_fetch_sub_explicit(&hp[slot], dmg, memory_order_relaxed);
     if (prev <= 0) return;
@@ -2390,6 +2865,13 @@ inline void horde_ccd_apply_hit(
 
     u.hit_tick = frame.tick & 0xFFFu;
     u.hit_kind = (is_crit != 0u) ? HORDE_HIT_KIND_CRIT : HORDE_HIT_KIND_BODY;
+
+    /* Astral-Rime: pack 3.5 s chill/freeze timer in spare ai_bits [29..31] + vis status. */
+    if (kind == ARROW_KIND_RIME && !killed) {
+        vel[slot].ai_bits = (vel[slot].ai_bits & ~(kAiChillMask << 24u))
+                          | ((kAiChillMax << kAiChillShift) << 24u);
+        u.status = HORDE_STATUS_PACK(HORDE_STATUS_RIME, 14u);
+    }
 
     if (killed) {
         out_kills += 1u;
@@ -2466,6 +2948,110 @@ inline void horde_ccd_apply_hit(
     he.meta       = HORDE_HIT_META_PACK(is_crit, killed ? 1u : 0u, is_aoe,
                                         part_id, u.arch, uint(min(dmg, 65535)));
     horde_push_hit_event(hit_events, readback, he, out_flags);
+}
+
+/* Storm-Arc (ARROW_KIND_STORM == 4): chain-damage up to 16 nearby Rift enemies
+ * within 11 m (or 18 m when near/in the pond: y < 0.8 m or near kPondX/Z). */
+inline void horde_ccd_storm_chain(
+    uint src_slot,
+    float3 hit_pos,
+    thread const HordeArrowSeg     &seg,
+    constant HordeFrameGpu         &frame,
+    constant HordeArchSpec         *arch_specs,
+    device   EnemyCull16           *cull,
+    device   EnemyVis16            *vis,
+    device   EnemyVel16            *vel,
+    device   atomic_int            *hp,
+    device const uint              *gen,
+    device const uint              *cell_starts,
+    device const uint              *cell_counts,
+    device const uint              *sorted_slot,
+    device   BowDeathEvent         *death_events,
+    device   HordeDeathCountHeader &death_cnt,
+    device   HordeHitEvent         *hit_events,
+    device   HordeCombatReadback   &readback,
+    thread uint &out_flags,
+    thread uint &out_kills
+) {
+    bool wet = (hit_pos.y < 0.8f) || (length(hit_pos.xz - float2(kPondX, kPondZ)) < 14.0f);
+    float rad = wet ? 18.0f : 11.0f;
+    float rad2 = rad * rad;
+    int chain_dmg = max(1, int(round(float(max(seg.damage, 1)) * (wet ? 0.90f : 0.75f))));
+    uint chained = 0u;
+    const uint kMaxChain = 16u;
+
+    for (uint tier = 0u; tier < 3u && chained < kMaxChain; ++tier) {
+        uint  off;
+        int   dim;
+        float inv_h;
+        horde_tier_2d_params(tier, off, dim, inv_h);
+        int x0 = clamp(int(floor((hit_pos.x - rad + HORDE_WORLD_HALF) * inv_h)), 0, dim - 1);
+        int x1 = clamp(int(floor((hit_pos.x + rad + HORDE_WORLD_HALF) * inv_h)), 0, dim - 1);
+        int z0 = clamp(int(floor((hit_pos.z - rad + HORDE_WORLD_HALF) * inv_h)), 0, dim - 1);
+        int z1 = clamp(int(floor((hit_pos.z + rad + HORDE_WORLD_HALF) * inv_h)), 0, dim - 1);
+        int step = (tier == HGRID_TIER_L0 && wet) ? 2 : 1;
+
+        for (int cz = z0; cz <= z1 && chained < kMaxChain; cz += step) {
+            for (int cx = x0; cx <= x1 && chained < kMaxChain; cx += step) {
+                uint cell = off + uint(cz * dim + cx);
+                uint cnt  = cell_counts[cell];
+                if (cnt == 0u) continue;
+                uint start = cell_starts[cell];
+                uint take  = min(cnt, 8u);
+                for (uint k = 0u; k < take && chained < kMaxChain; ++k) {
+                    uint os = sorted_slot[start + k];
+                    if (os == src_slot) continue;
+                    float4 opr = cull[os].pos_r;
+                    if (opr.w <= 0.0f) continue;
+                    float3 diff = opr.xyz - hit_pos;
+                    if (dot(diff, diff) > rad2) continue;
+                    EnemyVis16 ov = vis[os];
+                    if (horde_vis_is_dying(ov) || horde_vis_state(ov) == AI_STATE_DEAD) continue;
+                    uint oa = horde_vis_arch(ov);
+                    if (horde_is_ally(oa)) continue;
+                    if (atomic_load_explicit(&hp[os], memory_order_relaxed) <= 0) continue;
+
+                    int prev = atomic_fetch_sub_explicit(&hp[os], chain_dmg, memory_order_relaxed);
+                    if (prev <= 0) continue;
+                    ++chained;
+                    bool killed = (prev - chain_dmg <= 0);
+                    out_flags |= (HIT_FLAG_BODY | HIT_FLAG_CHAIN);
+
+                    HordeVisUnpacked ou = horde_unpack_vis16(ov);
+                    ou.hit_tick = frame.tick & 0xFFFu;
+                    ou.hit_kind = HORDE_HIT_KIND_BLAST;
+                    vel[os].ai_bits |= (kAiFlagStimDirty << 24u);
+
+                    if (killed) {
+                        out_kills += 1u;
+                        out_flags |= HIT_FLAG_KILL;
+                        ou.state      = AI_STATE_DYING;
+                        ou.flags     |= HORDE_VIS_DYING;
+                        ou.death_tick = frame.tick & 0xFFFFu;
+                        float3 imp = horde_safe_norm3(diff, float3(0.0f, 1.0f, 0.0f)) * 9.0f + float3(0.0f, 3.5f, 0.0f);
+                        BowDeathEvent dev = horde_make_death_event(
+                            frame, os, oa, DEATH_CAUSE_CHAIN, 1u,
+                            opr.xyz, opr.w, arch_specs[oa].height * ou.scale, imp, 1.55f
+                        );
+                        horde_emit_death_one(dev, death_events, death_cnt, readback);
+                    }
+                    vis[os] = horde_pack_vis16(ou);
+
+                    HordeHitEvent he;
+                    he.hx         = opr.x;
+                    he.hy         = opr.y + 0.5f * arch_specs[oa].height * ou.scale;
+                    he.hz         = opr.z;
+                    he.t          = 1.0f;
+                    he.entity_id  = os;
+                    he.entity_gen = gen[os];
+                    he.arrow_id   = seg.arrow_id;
+                    he.meta       = HORDE_HIT_META_PACK(0u, killed ? 1u : 0u, 1u,
+                                                        0u, oa, uint(min(chain_dmg, 65535)));
+                    horde_push_hit_event(hit_events, readback, he, out_flags);
+                }
+            }
+        }
+    }
 }
 
 kernel void horde_arrow_ccd(
@@ -2738,6 +3324,14 @@ kernel void horde_arrow_ccd(
                 blast_q_out, death_events, death_cnt, hit_events, readback,
                 out_flags, out_kills, out_head_kills, out_pierce_kills
             );
+            if (kind == ARROW_KIND_STORM) {
+                horde_ccd_storm_chain(
+                    win_slot, p0 + delta * win_t, seg, frame, arch_specs,
+                    cull, vis, vel, hp, gen, cell_starts, cell_counts, sorted_slot,
+                    death_events, death_cnt, hit_events, readback,
+                    out_flags, out_kills
+                );
+            }
         }
     } else {
         simdgroup_barrier(mem_flags::mem_threadgroup);
@@ -2786,8 +3380,8 @@ kernel void horde_magnetism(
         if (pr.w > 0.0f) {
             EnemyVis16 v = vis[gid];
             uint st = horde_vis_state(v);
-            if (!horde_vis_is_dying(v) && st != AI_STATE_DEAD && st != AI_STATE_DYING) {
-                uint arch  = horde_vis_arch(v);
+            uint arch = horde_vis_arch(v);
+            if (!horde_is_ally(arch) && !horde_vis_is_dying(v) && st != AI_STATE_DEAD && st != AI_STATE_DYING) {
                 float sc   = float((v.rot_scale >> 20u) & 0x3FFu) * (4.0f / 1023.0f);
                 HordeArchSpec spec = arch_specs[arch];
 

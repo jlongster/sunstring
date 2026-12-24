@@ -4,12 +4,40 @@ Package {
     entry: "bow_mac.main"
     deps: [Dep { name: "bow_core", allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["bow_*", "vfx_*", "horde_*"]
+        symbols: ["bow_*", "vfx_*", "horde_*", "audio_*"]
         macos: Link {
-            c_sources: ["mac/host_mac.m", "mac/vfx_mac.m", "mac/orrery_mesh.m", "mac/horde_host.m", "mac/enemy_meshes.m", "mac/platform_mesh.m", "mac/creature_pack.m", "mac/pbr_textures.m", "mac/world_meshes_v5.m", "mac/shader_pipeline.m"]
+            c_sources: [
+                "mac/host_mac.m",
+                "mac/vfx_mac.m",
+                "mac/orrery_mesh.m",
+                "mac/horde_host.m",
+                "mac/enemy_meshes.m",
+                "mac/platform_mesh.m",
+                "mac/creature_pack.m",
+                "mac/pbr_textures.m",
+                "mac/world_meshes_v5.m",
+                "mac/shader_pipeline.m",
+                "mac/audio_dsp.c",
+                "mac/audio_mac.m",
+                "mac/hud_atlas.m",
+                "mac/game_data.m",
+                "mac/prop_loader.m"
+            ]
             include_dirs: ["mac"]
             c_flags: ["-std=c23", "-fobjc-arc", "-O3", "-Wall", "-Wextra", "-Werror"]
-            frameworks: ["AppKit", "Metal", "QuartzCore", "CoreVideo", "CoreGraphics", "Foundation"]
+            frameworks: [
+                "AppKit",
+                "Metal",
+                "QuartzCore",
+                "CoreVideo",
+                "CoreGraphics",
+                "Foundation",
+                "AVFoundation",
+                "AVFAudio",
+                "CoreText",
+                "ImageIO",
+                "CoreMedia"
+            ]
         }
     }
 }

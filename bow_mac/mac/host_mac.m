@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "host_mac.h"
 #include "platform_mesh.h"
 #include "pbr_textures.h"
@@ -18,6 +19,10 @@
 #include "shader_pipeline.h"
 #include "vfx_mac.h"
 #include "horde_host.h"
+#include "audio_mac.h"
+#include "hud_atlas.h"
+#include "game_data.h"
+#include "prop_loader.h"
 
 #define BOW_PI 3.14159265358979323846f
 #define BOW_TAU 6.28318530717958647692f
@@ -74,6 +79,339 @@ _Static_assert(sizeof(BloomParams) == 16, "BloomParams");
 _Static_assert(sizeof(BowBurst) == 32, "BowBurst");
 _Static_assert(sizeof(PostAoVolUniforms) == 256 && _Alignof(PostAoVolUniforms) == 16, "PostAoVolUniforms");
 _Static_assert(sizeof(BowFrame) <= BOW_FRAME_STRIDE && (BOW_FRAME_STRIDE % 256u) == 0u, "BowFrame stride");
+
+/* ---- Exact C23 mirrors of shaders/weather_beams.metal structs ---- */
+#define BOW_ORB_STRIDE ((uint32_t)(BOW_MAX_ORBS * sizeof(BowOrb)))
+#define BOW_WEATHER_MOTE_COUNT 16384u
+#define BOW_ALLY_VOLLEY_COUNT 384u
+#define BOW_RUIN_KIND_COUNT 4u
+#define BOW_RUIN_MAX_INST 12u
+#define BOW_MAX_SCRIPT_KEYS 256u
+
+enum {
+    WB_BEAM_FLAG_HIDE_RELICS   = 1u << 0,
+    WB_BEAM_FLAG_HIDE_PILLARS  = 1u << 1,
+    WB_BEAM_FLAG_ECLIPSE_LOCK  = 1u << 2,
+
+    WB_WIND_FLAG_CONTINUOUS    = 1u << 0,
+
+    WB_VOLLEY_FLAG_CENTER_OUT  = 1u << 0,
+    WB_VOLLEY_FLAG_SINGLE_SHOT = 1u << 1,
+
+    WB_PROP_KIND_SHRINE        = 0u,
+    WB_PROP_KIND_MONOLITH      = 1u,
+    WB_PROP_KIND_PYLON         = 2u,
+
+    WB_PROP_FLAG_COLLECTED     = 1u << 0,
+    WB_PROP_FLAG_ACTIVE        = 1u << 1,
+    WB_PROP_FLAG_BROKEN        = 1u << 2,
+
+    WB_SEAL_FLAG_FORCE_VISIBLE = 1u << 0,
+    WB_SEAL_FLAG_DEAD          = 1u << 1,
+};
+
+enum {
+    RUIN_FOURTH_RING     = 0u,
+    RUIN_WATCHER_STATUE  = 1u,
+    RUIN_ARCH_BROKEN     = 2u,
+    RUIN_ANCIENT_BRAZIER = 3u,
+};
+
+typedef struct WbBeamParams {
+    float    intensity, wind_flare, orrery_cy, eclipse_lock;
+    uint32_t flare_shrine_idx, beam_segs, flags, pad0;
+} WbBeamParams;
+
+typedef struct WbWindGuideParams {
+    float    origin_x, origin_y, origin_z, intensity;
+    float    target_x, target_y, target_z, age;
+    float    duration, speed;
+    uint32_t ribbon_segs, flags_seed;
+} WbWindGuideParams;
+
+typedef struct WbVolleyParams {
+    float    src_x, src_y, src_z, src_half_w;
+    float    dst_x, dst_y, dst_z, dst_half_w;
+    float    src_depth, dst_depth, apex_min, apex_max;
+    float    salvo_period, flight_s, intensity, tail_len;
+    uint32_t salvo_count, arrows_per_salvo, seed, flags;
+} WbVolleyParams;
+
+typedef struct WbHeroPropVert {
+    float    px, py, pz, u;
+    float    nx, ny, nz, v;
+    float    ao;
+    uint32_t color_rgba8;
+    uint32_t meta;
+    uint32_t pad0;
+} WbHeroPropVert;
+
+typedef struct WbHeroPropInst {
+    float    px, py, pz, scale;
+    float    yaw, purity, pulse, pivot_y;
+    uint32_t kind, flags, seed, pad0;
+} WbHeroPropInst;
+
+typedef struct WbWeatherParams {
+    float    intensity, mote_scale, box_scale;
+    uint32_t flags;
+} WbWeatherParams;
+
+typedef struct WbSealNode {
+    float    px, py, pz, radius;
+    float    hp_frac, hit_flash, shroud;
+    uint32_t flags;
+} WbSealNode;
+
+_Static_assert(sizeof(WbBeamParams)      == 32 && _Alignof(WbBeamParams)      == 4, "WbBeamParams");
+_Static_assert(sizeof(WbWindGuideParams) == 48 && _Alignof(WbWindGuideParams) == 4, "WbWindGuideParams");
+_Static_assert(sizeof(WbVolleyParams)    == 80 && _Alignof(WbVolleyParams)    == 4, "WbVolleyParams");
+_Static_assert(sizeof(WbHeroPropVert)    == 48 && _Alignof(WbHeroPropVert)    == 4, "WbHeroPropVert");
+_Static_assert(sizeof(WbHeroPropInst)    == 48 && _Alignof(WbHeroPropInst)    == 4, "WbHeroPropInst");
+_Static_assert(sizeof(WbWeatherParams)   == 16 && _Alignof(WbWeatherParams)   == 4, "WbWeatherParams");
+_Static_assert(sizeof(WbSealNode)        == 32 && _Alignof(WbSealNode)        == 4, "WbSealNode");
+_Static_assert((BOW_ORB_STRIDE % 256u) == 0u, "BOW_ORB_STRIDE align");
+
+typedef struct BowScriptKey {
+    double   t;
+    BOOL     has_cam, has_fov, has_mood, has_horde, has_allies, has_intensity;
+    BOOL     has_hide_bow, has_hide_hud, cut, fired;
+    float    cam[5]; /* x, y, z, yaw_deg, pitch_deg */
+    float    fov_deg;
+    int32_t  mood;
+    uint32_t horde;
+    uint32_t allies;
+    float    intensity;
+    BOOL     hide_bow;
+    BOOL     hide_hud;
+    char     action[32];
+} BowScriptKey;
+
+static inline float clampf_bow(float v, float lo, float hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static inline float lerpf_bow(float a, float b, float t) {
+    return a + (b - a) * t;
+}
+
+static void mat4_mul_col(const float a[16], const float b[16], float out[16]) {
+    float r[16];
+    for (int c = 0; c < 4; c++) {
+        for (int row = 0; row < 4; row++) {
+            r[c * 4 + row] =
+                a[0 * 4 + row] * b[c * 4 + 0] +
+                a[1 * 4 + row] * b[c * 4 + 1] +
+                a[2 * 4 + row] * b[c * 4 + 2] +
+                a[3 * 4 + row] * b[c * 4 + 3];
+        }
+    }
+    memcpy(out, r, sizeof(r));
+}
+
+static BOOL mat4_inv_col(const float m[16], float out[16]) {
+    double inv[16];
+    inv[0]  =  m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+    inv[4]  = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+    inv[8]  =  m[4]*m[9]*m[15]  - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+    inv[12] = -m[4]*m[9]*m[14]  + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+    inv[1]  = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+    inv[5]  =  m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+    inv[9]  = -m[0]*m[9]*m[15]  + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+    inv[13] =  m[0]*m[9]*m[14]  - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+    inv[2]  =  m[1]*m[6]*m[15]  - m[1]*m[7]*m[14]  - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7]  - m[13]*m[3]*m[6];
+    inv[6]  = -m[0]*m[6]*m[15]  + m[0]*m[7]*m[14]  + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7]  + m[12]*m[3]*m[6];
+    inv[10] =  m[0]*m[5]*m[15]  - m[0]*m[7]*m[13]  - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7]  - m[12]*m[3]*m[5];
+    inv[14] = -m[0]*m[5]*m[14]  + m[0]*m[6]*m[13]  + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6]  + m[12]*m[2]*m[5];
+    inv[3]  = -m[1]*m[6]*m[11]  + m[1]*m[7]*m[10]  + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7]   + m[9]*m[3]*m[6];
+    inv[7]  =  m[0]*m[6]*m[11]  - m[0]*m[7]*m[10]  - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7]   - m[8]*m[3]*m[6];
+    inv[11] = -m[0]*m[5]*m[11]  + m[0]*m[7]*m[9]   + m[4]*m[1]*m[11] - m[4]*m[3]*m[9]  - m[8]*m[1]*m[7]   + m[8]*m[3]*m[5];
+    inv[15] =  m[0]*m[5]*m[10]  - m[0]*m[6]*m[9]   - m[4]*m[1]*m[10] + m[4]*m[2]*m[9]  + m[8]*m[1]*m[6]   - m[8]*m[2]*m[5];
+    double det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+    if (fabs(det) < 1e-12) return NO;
+    double invDet = 1.0 / det;
+    for (int i = 0; i < 16; i++) out[i] = (float)(inv[i] * invDet);
+    return YES;
+}
+
+static NSString *shell_quote_path(NSString *s) {
+    NSString *esc = [s stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"];
+    return [NSString stringWithFormat:@"'%@'", esc];
+}
+
+static NSString *find_asset_file(NSString *relPath) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *exeDir = [[[NSProcessInfo processInfo].arguments.firstObject stringByResolvingSymlinksInPath]
+                        stringByDeletingLastPathComponent];
+    NSMutableArray<NSString *> *cands = [NSMutableArray arrayWithCapacity:6];
+    [cands addObject:relPath];
+    [cands addObject:[@"bow" stringByAppendingPathComponent:relPath]];
+    [cands addObject:[@".." stringByAppendingPathComponent:relPath]];
+    if (exeDir.length > 0u) {
+        [cands addObject:[exeDir stringByAppendingPathComponent:relPath]];
+        [cands addObject:[[exeDir stringByDeletingLastPathComponent] stringByAppendingPathComponent:relPath]];
+    }
+    NSString *bundleRes = [[NSBundle mainBundle] resourcePath];
+    if (bundleRes.length > 0u) [cands addObject:[bundleRes stringByAppendingPathComponent:relPath]];
+    for (NSString *c in cands) {
+        if ([fm fileExistsAtPath:c]) return c;
+    }
+    return nil;
+}
+
+static BOOL load_ruin_pjson(NSString *path, WbHeroPropVert **outV, uint32_t *outNV, uint32_t **outI, uint32_t *outNI) {
+    if (!path) return NO;
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data || data.length == 0u) return NO;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![obj isKindOfClass:[NSDictionary class]]) return NO;
+    NSDictionary *root = (NSDictionary *)obj;
+    NSArray *pos  = [root[@"positions"] isKindOfClass:[NSArray class]] ? root[@"positions"] : nil;
+    NSArray *nrm  = [root[@"normals"]   isKindOfClass:[NSArray class]] ? root[@"normals"]   : nil;
+    NSArray *uvs  = [root[@"uvs"]       isKindOfClass:[NSArray class]] ? root[@"uvs"]       : nil;
+    NSArray *aos  = [root[@"ao"]        isKindOfClass:[NSArray class]] ? root[@"ao"]        : nil;
+    NSArray *cols = [root[@"colors"]    isKindOfClass:[NSArray class]] ? root[@"colors"]    : nil;
+    NSArray *meta = [root[@"meta"]      isKindOfClass:[NSArray class]] ? root[@"meta"]      : nil;
+    NSArray *idxs = [root[@"indices"]   isKindOfClass:[NSArray class]] ? root[@"indices"]   : nil;
+    if (!pos || !nrm || !idxs || pos.count == 0u || (pos.count % 3u) != 0u) return NO;
+    NSUInteger nv = pos.count / 3u;
+    if (nv > 262144u || nrm.count != nv * 3u) return NO;
+    if (uvs && uvs.count != nv * 2u) return NO;
+    if (aos && aos.count != nv) return NO;
+    if (cols && cols.count != nv * 4u) return NO;
+    if (meta && meta.count != nv * 4u) return NO;
+    if (idxs.count == 0u || (idxs.count % 3u) != 0u || idxs.count > 1048576u) return NO;
+
+    WbHeroPropVert *vb = malloc(sizeof(WbHeroPropVert) * nv);
+    uint32_t *ib = malloc(sizeof(uint32_t) * idxs.count);
+    if (!vb || !ib) { free(vb); free(ib); return NO; }
+    for (NSUInteger i = 0u; i < nv; i++) {
+        float px = [pos[i * 3u + 0u] floatValue];
+        float py = [pos[i * 3u + 1u] floatValue];
+        float pz = [pos[i * 3u + 2u] floatValue];
+        float nx = [nrm[i * 3u + 0u] floatValue];
+        float ny = [nrm[i * 3u + 1u] floatValue];
+        float nz = [nrm[i * 3u + 2u] floatValue];
+        float u  = uvs ? [uvs[i * 2u + 0u] floatValue] : (px * 0.5f);
+        float v  = uvs ? [uvs[i * 2u + 1u] floatValue] : (py * 0.5f);
+        float ao = aos ? clampf_bow([aos[i] floatValue], 0.05f, 1.0f) : 0.85f;
+        if (!isfinite(px) || !isfinite(py) || !isfinite(pz) ||
+            !isfinite(nx) || !isfinite(ny) || !isfinite(nz) ||
+            !isfinite(u)  || !isfinite(v)  || !isfinite(ao)) {
+            free(vb); free(ib); return NO;
+        }
+        uint8_t r = cols ? (uint8_t)clampf_bow([cols[i * 4u + 0u] floatValue], 0.0f, 255.0f) : 185u;
+        uint8_t g = cols ? (uint8_t)clampf_bow([cols[i * 4u + 1u] floatValue], 0.0f, 255.0f) : 176u;
+        uint8_t b = cols ? (uint8_t)clampf_bow([cols[i * 4u + 2u] floatValue], 0.0f, 255.0f) : 160u;
+        uint8_t rough = cols ? (uint8_t)clampf_bow([cols[i * 4u + 3u] floatValue], 0.0f, 255.0f) : 200u;
+        uint32_t mat_id = meta ? ([meta[i * 4u + 0u] unsignedIntValue] & 0xFFu) : 0u;
+        uint32_t em_u8  = meta ? (uint32_t)clampf_bow([meta[i * 4u + 2u] floatValue], 0.0f, 255.0f) : 0u;
+        /* Art-direction guard: strip any stray bright blue/cyan tint on non-glow ruin verts. */
+        if (mat_id != 3u && b > 110u && (float)b > (float)r * 1.35f && (float)b > (float)g * 1.10f) {
+            uint8_t avg = (uint8_t)(((uint32_t)r + (uint32_t)g + (uint32_t)b) / 3u);
+            r = avg; g = (uint8_t)((uint32_t)avg * 92u / 100u); b = (uint8_t)((uint32_t)avg * 80u / 100u);
+        }
+        /* Keep part_id = 0 so static environmental ruins never bob/spin. */
+        vb[i] = (WbHeroPropVert){
+            .px = px, .py = py, .pz = pz, .u = u,
+            .nx = nx, .ny = ny, .nz = nz, .v = v,
+            .ao = ao,
+            .color_rgba8 = (uint32_t)r | ((uint32_t)g << 8u) | ((uint32_t)b << 16u) | ((uint32_t)rough << 24u),
+            .meta = mat_id | (em_u8 << 16u),
+            .pad0 = 0u,
+        };
+    }
+    for (NSUInteger i = 0u; i < idxs.count; i++) {
+        NSInteger iv = [idxs[i] integerValue];
+        if (iv < 0 || (NSUInteger)iv >= nv) { free(vb); free(ib); return NO; }
+        ib[i] = (uint32_t)iv;
+    }
+    *outV = vb; *outNV = (uint32_t)nv;
+    *outI = ib; *outNI = (uint32_t)idxs.count;
+    return YES;
+}
+
+static int cmp_script_key(const void *a, const void *b) {
+    const BowScriptKey *ka = (const BowScriptKey *)a;
+    const BowScriptKey *kb = (const BowScriptKey *)b;
+    return (ka->t > kb->t) - (ka->t < kb->t);
+}
+
+static void push_demo_sfx(BowAudioEvent *evts, uint32_t max_evts, uint32_t *n,
+                          uint32_t cue, float gain, float pitch, float param,
+                          uint32_t bus, uint32_t prio, uint32_t flags) {
+    if (*n >= max_evts) return;
+    evts[(*n)++] = (BowAudioEvent){
+        .px = 0.0f, .py = 2.0f, .pz = -8.0f, .gain = gain,
+        .pitch = pitch, .param = param,
+        .cue_id = cue,
+        .meta = bow_audio_pack_event_meta(bus, prio, flags | BOW_AE_FLAG_2D, cue),
+    };
+}
+
+static void dump_wav_step_cb(uint32_t step_idx, double t,
+                             BowAudioFrame *out_f, BowAudioEvent *out_e,
+                             uint32_t max_e, uint32_t *out_n, void *ud) {
+    (void)ud;
+    memset(out_f, 0, sizeof(*out_f));
+    *out_n = 0u;
+    float prog = clampf_bow((float)(t / 20.0), 0.0f, 1.0f);
+    uint32_t mood = BOW_MOOD_GOLDEN_HOUR;
+    uint32_t boss = BOSS_PHASE_IDLE;
+    uint32_t shrines = 0u;
+    float intensity = 0.08f;
+    uint32_t horde = 0u, allies = 0u;
+    if (t < 4.0) {
+        mood = BOW_MOOD_GOLDEN_HOUR; intensity = 0.08f + 0.14f * (float)(t / 4.0);
+    } else if (t < 8.0) {
+        mood = BOW_MOOD_AMBER_DUSK; intensity = 0.25f + 0.30f * (float)((t - 4.0) / 4.0);
+        horde = 2500u; shrines = 1u;
+    } else if (t < 12.0) {
+        mood = BOW_MOOD_STORM_TWILIGHT; intensity = 0.58f + 0.24f * (float)((t - 8.0) / 4.0);
+        horde = 12000u; allies = 3000u; shrines = 3u;
+    } else if (t < 16.0) {
+        mood = BOW_MOOD_BLOOD_ECLIPSE; intensity = 0.85f + 0.15f * (float)((t - 12.0) / 4.0);
+        horde = 20000u; allies = 4000u; shrines = 4u; boss = BOSS_PHASE_P2_SEALS;
+    } else {
+        mood = BOW_MOOD_RADIANT_DAWN; intensity = clampf_bow(0.75f - 0.50f * (float)((t - 16.0) / 4.0), 0.15f, 0.75f);
+        horde = 0u; allies = 4000u; shrines = 4u; boss = BOSS_PHASE_DAWN;
+    }
+    out_f->listener_y = 6.0f;
+    out_f->listener_z = 24.0f;
+    out_f->draw = (t >= 1.5 && t < 2.3) ? (float)((t - 1.5) / 0.8) : 0.0f;
+    out_f->speed = (t >= 2.5 && t < 15.0) ? 5.5f : 1.0f;
+    out_f->altitude = 2.0f;
+    out_f->combat_intensity = intensity;
+    out_f->mood_blend = prog;
+    out_f->orrery_dist = 62.0f;
+    out_f->wind_gust = 0.25f + 0.45f * sinf((float)t * 0.7f);
+    out_f->trailer_intensity = intensity;
+    out_f->horde_alive = horde;
+    out_f->ally_alive = allies;
+    out_f->state_bits = bow_audio_pack_state(mood, (t >= 12.0 && t < 16.0) ? 2u : 0u,
+                                             shrines, 0u, ARROW_SOLAR, BOW_MODE_STORY, boss, 0u);
+
+    if (step_idx == 30u)  push_demo_sfx(out_e, max_e, out_n, SFX_WIND_CALL, 0.8f, 1.0f, 0.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HIGH, 0u);
+    if (step_idx == 132u) push_demo_sfx(out_e, max_e, out_n, SFX_PERFECT_GLINT, 0.9f, 1.0f, 0.0f, AUDIO_BUS_FEEDBACK, AUDIO_PRIO_HIGH, 0u);
+    if (step_idx == 138u) push_demo_sfx(out_e, max_e, out_n, SFX_BOW_LOOSE, 0.95f, 1.0f, 1.0f, AUDIO_BUS_FOLEY, AUDIO_PRIO_HERO, 0u);
+    if (step_idx == 180u) push_demo_sfx(out_e, max_e, out_n, SFX_ARROW_SOLAR, 0.95f, 1.0f, 1.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HERO, 0u);
+    if (step_idx == 270u) push_demo_sfx(out_e, max_e, out_n, SFX_SHRINE_PURIFY, 0.95f, 1.0f, 0.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HERO, 0u);
+    if (step_idx == 360u) push_demo_sfx(out_e, max_e, out_n, SFX_ARROW_VORTEX, 0.9f, 1.0f, 1.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HIGH, 0u);
+    if (step_idx == 420u) push_demo_sfx(out_e, max_e, out_n, SFX_HORDE_SHATTER, 0.85f, 1.0f, 24.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HIGH, 0u);
+    if (step_idx == 490u) push_demo_sfx(out_e, max_e, out_n, SFX_DAWN_HORN, 1.0f, 1.0f, 0.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HERO, 0u);
+    if (step_idx == 560u) push_demo_sfx(out_e, max_e, out_n, SFX_ARROW_STORM, 0.95f, 1.0f, 1.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HERO, 0u);
+    if (step_idx == 640u) push_demo_sfx(out_e, max_e, out_n, SFX_BEHEMOTH_ROAR, 0.9f, 0.95f, 0.0f, AUDIO_BUS_CREATURES, AUDIO_PRIO_HERO, 0u);
+    if (step_idx == 720u) push_demo_sfx(out_e, max_e, out_n, SFX_BOSS_PHASE, 1.0f, 1.0f, 2.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HERO, BOW_AE_FLAG_VACUUM_DIP);
+    if (step_idx == 810u) push_demo_sfx(out_e, max_e, out_n, SFX_ORRERY_HIT, 1.0f, 1.0f, 1.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HERO, BOW_AE_FLAG_VACUUM_DIP);
+    if (step_idx == 900u) push_demo_sfx(out_e, max_e, out_n, SFX_SUPERNOVA, 1.0f, 1.0f, 1.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HERO, 0u);
+    if (step_idx == 960u) push_demo_sfx(out_e, max_e, out_n, SFX_SUNSTRING_SNAP, 1.0f, 1.0f, 1.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HERO, BOW_AE_FLAG_VACUUM_DIP);
+    if (step_idx == 1020u) push_demo_sfx(out_e, max_e, out_n, SFX_DAWN_HORN, 0.85f, 1.0f, 1.0f, AUDIO_BUS_SFX, AUDIO_PRIO_HERO, 0u);
+}
+
+static BOOL is_menu_mode(uint32_t mode) {
+    return mode == BOW_MODE_TITLE || mode == BOW_MODE_PAUSED ||
+           mode == BOW_MODE_VICTORY || mode == BOW_MODE_DEFEAT;
+}
 
 static int cmp_float(const void *a, const void *b) {
     float x = *(const float *)a, y = *(const float *)b;
@@ -183,11 +521,13 @@ static BOOL parse_horde_token(const char *s, size_t len, uint32_t *out) {
 
 static const char *arrow_kind_label(uint32_t kind) {
     switch (kind) {
-        case 0u: return "[1:Pierce]";
+        case 0u: return "[1:Starlight]";
         case 1u: return "[2:Solar]";
         case 2u: return "[3:Vortex]";
-        case 3u: return "[4:Volley]";
-        default: return "[1:Pierce]";
+        case 3u: return "[4:Gale]";
+        case 4u: return "[5:Storm]";
+        case 5u: return "[6:Rime]";
+        default: return "[1:Starlight]";
     }
 }
 
@@ -417,14 +757,23 @@ static MeshBuf build_viewmodel_mesh(void) {
 @interface BowView : NSView {
     id<MTLDevice> _device;
     float _dx, _dy, _scrollDy;
+    float _mouseX, _mouseY;
     uint32_t _held, _edges;
-    BOOL _cursorLocked, _ctrlDown, _cDown, _cycleDebugView;
+    int _navDelta;
+    uint32_t _menuQuickKey; /* 1 or 2 when pressed in menu mode */
+    BOOL _cursorLocked, _menuMode, _ctrlDown, _cDown, _cycleDebugView;
+    BOOL _mouseMoved, _mouseClicked, _navConfirm, _escPressed, _toggleMute, _windPulse;
     NSTrackingArea *_tracking;
 }
 - (instancetype)initWithFrame:(NSRect)frame device:(id<MTLDevice>)device;
 - (void)setCursorLocked:(BOOL)locked;
+- (void)setMenuMode:(BOOL)menuMode;
 - (void)fillInput:(BowInput *)in width:(uint32_t)w height:(uint32_t)h dt:(float)dt;
 - (BOOL)consumeDebugViewCycle;
+- (BOOL)consumeToggleMute;
+- (BOOL)consumeWindPulse;
+- (BOOL)consumeMenuMouseX:(float *)outX y:(float *)outY clicked:(BOOL *)outClicked;
+- (void)consumeMenuNavDelta:(int *)outDelta confirm:(BOOL *)outConfirm esc:(BOOL *)outEsc quickKey:(uint32_t *)outQuick;
 @end
 
 @implementation BowView
@@ -466,8 +815,29 @@ static MeshBuf build_viewmodel_mesh(void) {
     _tracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:o owner:self userInfo:nil];
     [self addTrackingArea:_tracking];
 }
+- (void)setMenuMode:(BOOL)menuMode {
+    if (_menuMode == menuMode) return;
+    _menuMode = menuMode;
+    if (menuMode) {
+        [self setCursorLocked:NO];
+        _held = 0u; _ctrlDown = NO; _cDown = NO;
+        _dx = 0.0f; _dy = 0.0f; _scrollDy = 0.0f;
+    }
+}
+- (void)recordMenuCursor:(NSEvent *)e clicked:(BOOL)clicked {
+    NSPoint pt = [self convertPoint:e.locationInWindow fromView:nil];
+    CGFloat scale = (self.window && self.window.backingScaleFactor > 0.0) ? self.window.backingScaleFactor : 1.0;
+    CGFloat h = self.bounds.size.height;
+    _mouseX = (float)(pt.x * scale);
+    _mouseY = (float)((h - pt.y) * scale);
+    _mouseMoved = YES;
+    if (clicked) _mouseClicked = YES;
+}
 - (void)accumMouse:(NSEvent *)e {
-    if (!_cursorLocked) return;
+    if (_menuMode || !_cursorLocked) {
+        [self recordMenuCursor:e clicked:NO];
+        return;
+    }
     _dx += (float)e.deltaX;
     _dy += (float)e.deltaY;
 }
@@ -475,13 +845,14 @@ static MeshBuf build_viewmodel_mesh(void) {
 - (void)mouseDragged:(NSEvent *)e { [self accumMouse:e]; }
 - (void)rightMouseDragged:(NSEvent *)e { [self accumMouse:e]; }
 - (void)mouseDown:(NSEvent *)e {
-    (void)e;
+    if (_menuMode) { [self recordMenuCursor:e clicked:YES]; return; }
     if (!_cursorLocked) { [self setCursorLocked:YES]; return; }
     _held |= BTN_DRAW;
 }
 - (void)mouseUp:(NSEvent *)e { (void)e; _held &= ~BTN_DRAW; }
-- (void)rightMouseDown:(NSEvent *)e { (void)e; if (_cursorLocked) _edges |= BTN_CANCEL; }
+- (void)rightMouseDown:(NSEvent *)e { (void)e; if (!_menuMode && _cursorLocked) _edges |= BTN_CANCEL; }
 - (void)scrollWheel:(NSEvent *)e {
+    if (_menuMode) return;
     float dy = (float)e.scrollingDeltaY;
     if (e.hasPreciseScrollingDeltas) dy *= 0.1f;
     _scrollDy += dy;
@@ -491,21 +862,57 @@ static MeshBuf build_viewmodel_mesh(void) {
     else _held &= ~BTN_FLY_DOWN;
 }
 - (void)flagsChanged:(NSEvent *)e {
+    if (_menuMode) return;
     if (e.modifierFlags & NSEventModifierFlagShift) _held |= BTN_SPRINT;
     else _held &= ~BTN_SPRINT;
     _ctrlDown = (e.modifierFlags & NSEventModifierFlagControl) != 0;
     [self syncFlyDown];
 }
+- (BOOL)performKeyEquivalent:(NSEvent *)e {
+    if ((e.modifierFlags & NSEventModifierFlagCommand) != 0) {
+        NSString *s = e.charactersIgnoringModifiers.lowercaseString;
+        if ([s isEqualToString:@"q"]) { _edges |= BTN_QUIT; return YES; }
+    }
+    return [super performKeyEquivalent:e];
+}
 - (void)setKey:(NSEvent *)e down:(BOOL)down {
-    uint32_t bit = 0u;
     unsigned short kc = e.keyCode;
+    NSString *s = e.charactersIgnoringModifiers.lowercaseString;
+    if (down && (e.modifierFlags & NSEventModifierFlagCommand) != 0 && [s isEqualToString:@"q"]) {
+        _edges |= BTN_QUIT;
+        return;
+    }
+    if (down && !e.isARepeat && kc == 53) {
+        _escPressed = YES;
+        return;
+    }
+    if (down && !e.isARepeat && [s isEqualToString:@"f"]) {
+        [self.window toggleFullScreen:nil];
+        return;
+    }
+    if (down && !e.isARepeat && [s isEqualToString:@"n"]) {
+        _toggleMute = YES;
+        return;
+    }
+    if (_menuMode) {
+        if (down && !e.isARepeat) {
+            if (kc == 126 || [s isEqualToString:@"w"]) _navDelta -= 1;
+            else if (kc == 125 || [s isEqualToString:@"s"]) _navDelta += 1;
+            else if (kc == 36 || kc == 76 || kc == 49) _navConfirm = YES;
+            else if ([s isEqualToString:@"1"]) _menuQuickKey = 1u;
+            else if ([s isEqualToString:@"2"]) _menuQuickKey = 2u;
+            else if ([s isEqualToString:@"p"]) _escPressed = YES;
+            else if ([s isEqualToString:@"b"]) _cycleDebugView = YES;
+        }
+        return;
+    }
+    uint32_t bit = 0u;
     if (kc == 126) bit = BTN_FWD;
     else if (kc == 125) bit = BTN_BACK;
     else if (kc == 123) bit = BTN_LEFT;
     else if (kc == 124) bit = BTN_RIGHT;
     else if (kc == 49) bit = BTN_JUMP;
     else {
-        NSString *s = e.charactersIgnoringModifiers.lowercaseString;
         if ([s isEqualToString:@"w"]) bit = BTN_FWD;
         else if ([s isEqualToString:@"s"]) bit = BTN_BACK;
         else if ([s isEqualToString:@"a"]) bit = BTN_LEFT;
@@ -514,12 +921,16 @@ static MeshBuf build_viewmodel_mesh(void) {
         else if ([s isEqualToString:@"c"]) { _cDown = down; [self syncFlyDown]; }
         else if (down && !e.isARepeat) {
             if ([s isEqualToString:@"r"]) _edges |= BTN_RESET;
-            else if ([s isEqualToString:@"q"]) _edges |= BTN_QUIT;
-            else if ([s isEqualToString:@"f"]) [self.window toggleFullScreen:nil];
+            else if ([s isEqualToString:@"q"] || [s isEqualToString:@"x"]) _edges |= BTN_DASH;
             else if ([s isEqualToString:@"1"]) _edges |= BTN_ARROW1;
             else if ([s isEqualToString:@"2"]) _edges |= BTN_ARROW2;
             else if ([s isEqualToString:@"3"]) _edges |= BTN_ARROW3;
             else if ([s isEqualToString:@"4"]) _edges |= BTN_ARROW4;
+            else if ([s isEqualToString:@"5"]) _edges |= BTN_ARROW5;
+            else if ([s isEqualToString:@"6"]) _edges |= BTN_ARROW6;
+            else if ([s isEqualToString:@"k"]) _edges |= BTN_ARMY_CLASH;
+            else if ([s isEqualToString:@"z"]) { _edges |= BTN_WIND_GUIDE; _windPulse = YES; }
+            else if ([s isEqualToString:@"p"]) _edges |= BTN_PAUSE;
             else if ([s isEqualToString:@"-"] || [s isEqualToString:@"_"]) _edges |= BTN_HORDE_DOWN;
             else if ([s isEqualToString:@"="] || [s isEqualToString:@"+"]) _edges |= BTN_HORDE_UP;
             else if ([s isEqualToString:@"h"]) _edges |= BTN_HORDE_CYCLE;
@@ -530,11 +941,6 @@ static MeshBuf build_viewmodel_mesh(void) {
             else if ([s isEqualToString:@"b"]) _cycleDebugView = YES;
         }
     }
-    if (down && !e.isARepeat && kc == 53) {
-        if (_cursorLocked) [self setCursorLocked:NO];
-        else _edges |= BTN_QUIT;
-        return;
-    }
     if (bit) {
         if (down) _held |= bit;
         else _held &= ~bit;
@@ -544,6 +950,18 @@ static MeshBuf build_viewmodel_mesh(void) {
 - (void)keyUp:(NSEvent *)e { [self setKey:e down:NO]; }
 - (void)clearHeld { _held = 0u; _ctrlDown = NO; _cDown = NO; _dx = 0.0f; _dy = 0.0f; _scrollDy = 0.0f; }
 - (BOOL)consumeDebugViewCycle { BOOL v = _cycleDebugView; _cycleDebugView = NO; return v; }
+- (BOOL)consumeToggleMute { BOOL v = _toggleMute; _toggleMute = NO; return v; }
+- (BOOL)consumeWindPulse { BOOL v = _windPulse; _windPulse = NO; return v; }
+- (BOOL)consumeMenuMouseX:(float *)outX y:(float *)outY clicked:(BOOL *)outClicked {
+    if (!_mouseMoved && !_mouseClicked) return NO;
+    *outX = _mouseX; *outY = _mouseY; *outClicked = _mouseClicked;
+    _mouseMoved = NO; _mouseClicked = NO;
+    return YES;
+}
+- (void)consumeMenuNavDelta:(int *)outDelta confirm:(BOOL *)outConfirm esc:(BOOL *)outEsc quickKey:(uint32_t *)outQuick {
+    *outDelta = _navDelta; *outConfirm = _navConfirm; *outEsc = _escPressed; *outQuick = _menuQuickKey;
+    _navDelta = 0; _navConfirm = NO; _escPressed = NO; _menuQuickKey = 0u;
+}
 - (void)fillInput:(BowInput *)in width:(uint32_t)w height:(uint32_t)h dt:(float)dt {
     in->dt_raw = dt;
     in->look_dx = _dx;
@@ -562,9 +980,10 @@ static MeshBuf build_viewmodel_mesh(void) {
 @interface BowRunner : NSObject <NSWindowDelegate> {
     BowConfig _cfg;
     NSString *_shotPath, *_shaderHint, *_benchHordeCsv, *_creaturesPath, *_dumpPbrPath;
+    NSString *_dumpWavPath, *_recordPath, *_scriptPath;
     id<MTLDevice> _dev;
     id<MTLCommandQueue> _queue;
-    id<MTLLibrary> _lib, _pbrLib, _vfxLib, _hordeLib;
+    id<MTLLibrary> _lib, _pbrLib, _vfxLib, _hordeLib, _gameLib;
     ShaderPipeline *_sp;
     uint32_t _debugView, _spReloadGen, _spReloadErrors;
     dispatch_semaphore_t _sem;
@@ -572,6 +991,7 @@ static MeshBuf build_viewmodel_mesh(void) {
 
     SpPsoHandle _hTerrShadow, _hPropShadow, _hFolShadow, _hPlatShadow, _hArrowShadow;
     SpPsoHandle _hPollen, _hTrail, _hBurst, _hBloomDown, _hBloomUp;
+    SpPsoHandle _hHeroPropShadow, _hHeroProp, _hShrineBeam, _hWindGuide, _hAllyVolley, _hWeatherMote, _hOrb, _hSealNode;
     SpPsoHandle _hSky[BOW_DBG_VIEW_COUNT], _hTerrain[BOW_DBG_VIEW_COUNT];
     SpPsoHandle _hProp[BOW_DBG_VIEW_COUNT], _hFol[BOW_DBG_VIEW_COUNT], _hPlat[BOW_DBG_VIEW_COUNT];
     SpPsoHandle _hArrow[BOW_DBG_VIEW_COUNT], _hGrass[BOW_DBG_VIEW_COUNT], _hWater[BOW_DBG_VIEW_COUNT];
@@ -580,12 +1000,13 @@ static MeshBuf build_viewmodel_mesh(void) {
 
     id<MTLRenderPipelineState> _pTerrShadow, _pPropShadow, _pFolShadow, _pPlatShadow, _pArrowShadow;
     id<MTLRenderPipelineState> _pSky, _pTerrain, _pProp, _pFol, _pPlat, _pArrow, _pGrass, _pWater, _pPollen, _pTrail, _pBurst, _pVm;
+    id<MTLRenderPipelineState> _pHeroPropShadow, _pHeroProp, _pShrineBeam, _pWindGuide, _pAllyVolley, _pWeatherMote, _pOrb, _pSealNode;
     id<MTLRenderPipelineState> _pBloomDown, _pBloomUp, _pComp;
     id<MTLComputePipelineState> _pGtaoMain, _pGtaoBlur, _pVolSun, _pVolBlur;
     id<MTLDepthStencilState> _dsWrite, _dsSky, _dsReadOnly, _dsNone;
     id<MTLSamplerState> _sampLinear, _sampShadow;
 
-    id<MTLBuffer> _frameRing, _arrowRing, _burstRing;
+    id<MTLBuffer> _frameRing, _arrowRing, _burstRing, _orbRing;
     id<MTLBuffer> _dummyZeroBuf, _dummyClusterBuf;
     id<MTLTexture> _dummyAoTex, _dummyRippleTex, _dummyDistortTex, _dummyDepthTex, _dummyGtaoTex, _dummyVolTex;
     PbrTexBank _pbr;
@@ -638,6 +1059,49 @@ static MeshBuf build_viewmodel_mesh(void) {
     BowV3ShadeParams _slotShade[3];
     id<MTLTexture> _slotBloomTex[3], _slotDistortTex[3];
 
+    /* v6 (SUNSTRING): hero props, ruins, HUD, lore/save, audio, story/mood, script */
+    HeroPropBank _heroProps;
+    id<MTLBuffer> _heroWbVB;
+    id<MTLBuffer> _ruinVB, _ruinIB;
+    WorldMeshSliceV5 _ruinSlice[BOW_RUIN_KIND_COUNT];
+    WbHeroPropInst _ruinInst[BOW_RUIN_KIND_COUNT][BOW_RUIN_MAX_INST];
+    uint32_t _ruinInstCount[BOW_RUIN_KIND_COUNT];
+
+    BowHudRenderer _hud;
+    BOOL _hudReady;
+    BowLoreTable _lore;
+    BowValleyData _valley;
+    BowAudioHost *_audio;
+    BOOL _muted, _hideHud, _hideBow, _clashActive, _recording, _pendingReset;
+    float _trailerIntensityOverride;
+    float _scriptFovDeg; /* <= 0 means use sim FOV */
+    float _windPulseAge;
+    uint32_t _windPulseSeed;
+    double _titleOrbitT;
+    uint32_t _curMode, _prevShrinesLitMask, _prevSavedMode;
+
+    BowHudState _slotHud[3];
+    BowMood _slotMood[3];
+    BowBossState _slotBoss[3];
+    BowShrine _slotShrines[3][BOW_MAX_SHRINES];
+    BowShrineNode _slotNodes[3][BOW_MAX_SHRINE_NODES];
+    BowRelic _slotRelics[3][BOW_MAX_RELICS];
+    BowPopup _slotPopups[3][BOW_MAX_POPUPS];
+    uint32_t _slotShrineCount[3], _slotNodeCount[3], _slotRelicCount[3], _slotOrbCount[3], _slotPopupCount[3];
+    BowAudioFrame _slotAudioFrame[3];
+    BowAudioEvent _slotAudioEvts[3][BOW_MAX_AUDIO_EVENTS];
+    uint32_t _slotAudioEvtCount[3];
+    BowAudioEvent _pendingSfx[8];
+    uint32_t _pendingSfxCount;
+    float _slotDt[3];
+    BOOL _slotHideHud[3], _slotHideBow[3];
+
+    BowScriptKey _scriptKeys[BOW_MAX_SCRIPT_KEYS];
+    uint32_t _scriptCount;
+    BOOL _scriptActive;
+    float _scriptDrawRemain;
+    BOOL _scriptReleaseNext;
+
     BOOL _headless, _quit, _didInitialLock, _didShutdown;
 
     NSWindow *_window;
@@ -669,8 +1133,27 @@ static MeshBuf build_viewmodel_mesh(void) {
         if (cfg->bench_horde_csv && cfg->bench_horde_csv[0]) _benchHordeCsv = [NSString stringWithUTF8String:cfg->bench_horde_csv];
         if (cfg->creatures_path && cfg->creatures_path[0]) _creaturesPath = [NSString stringWithUTF8String:cfg->creatures_path];
         if (cfg->dump_pbr_path && cfg->dump_pbr_path[0]) _dumpPbrPath = [NSString stringWithUTF8String:cfg->dump_pbr_path];
+        if (cfg->dump_wav_path && cfg->dump_wav_path[0]) _dumpWavPath = [NSString stringWithUTF8String:cfg->dump_wav_path];
+        if (cfg->record_path && cfg->record_path[0]) _recordPath = [NSString stringWithUTF8String:cfg->record_path];
+        if (cfg->script_path && cfg->script_path[0]) _scriptPath = [NSString stringWithUTF8String:cfg->script_path];
+        if (_recordPath) {
+            /* libx264 yuv420p requires even pixel dimensions. */
+            _drawW = MAX(2u, _drawW & ~1u);
+            _drawH = MAX(2u, _drawH & ~1u);
+            _renderW = _drawW;
+            _renderH = _drawH;
+        }
         _debugView = MIN(cfg->debug_view, BOW_DBG_VIEW_COUNT - 1u);
-        _headless = (cfg->headless || cfg->bench || cfg->demo_orrery || cfg->demo_blast || _benchHordeCsv != nil || _dumpPbrPath != nil) ? YES : NO;
+        _headless = (cfg->headless || cfg->bench || cfg->demo_orrery || cfg->demo_blast ||
+                     _benchHordeCsv != nil || _dumpPbrPath != nil || _dumpWavPath != nil || _recordPath != nil) ? YES : NO;
+        _hideHud = (cfg->hide_hud != 0u);
+        _hideBow = (cfg->hide_bow != 0u);
+        _clashActive = (cfg->demo_clash != 0u);
+        _trailerIntensityOverride = cfg->trailer_intensity;
+        _windPulseAge = 99.0f;
+        _windPulseSeed = 1u;
+        _curMode = BOW_MODE_SANDBOX;
+        _prevSavedMode = BOW_MODE_TITLE;
         _vfxBudgetQ = 1.0f;
         _hordeLodBias = 1.0f;
         _lastDoneSlot = UINT32_MAX;
@@ -796,6 +1279,17 @@ static MeshBuf build_viewmodel_mesh(void) {
 
     _vfxLib = sp_get_library(_sp, "vfx");
     _hordeLib = sp_get_library(_sp, "horde");
+    _gameLib = sp_get_library(_sp, "game");
+    if (!_gameLib) {
+        NSString *gp = [self findMetallibPathNamed:@"game.metallib"];
+        if (gp && sp_load_library(_sp, "game", gp.UTF8String, NULL, &err)) {
+            _gameLib = sp_get_library(_sp, "game");
+        }
+    }
+    if (!_gameLib) {
+        fprintf(stderr, "bow: [ShaderForge] missing game.metallib\n");
+        return NO;
+    }
     SpStats st = sp_get_stats(_sp);
     _spReloadGen = st.reload_gen;
     _spReloadErrors = st.reload_errors;
@@ -803,6 +1297,7 @@ static MeshBuf build_viewmodel_mesh(void) {
 }
 
 - (SpPsoHandle)registerRenderPSO:(const char *)label
+                             lib:(const char *)lib
                               vs:(const char *)vs
                               fs:(const char *)fs
                            color:(MTLPixelFormat)cfmt
@@ -823,7 +1318,7 @@ static MeshBuf build_viewmodel_mesh(void) {
         if (rgbOnly) {
             ca.writeMask = MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue;
         }
-        if (blend == 1) { // alpha
+        if (blend == 1) { // straight alpha
             ca.blendingEnabled = YES;
             ca.sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
             ca.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
@@ -835,12 +1330,18 @@ static MeshBuf build_viewmodel_mesh(void) {
             ca.destinationRGBBlendFactor = MTLBlendFactorOne;
             ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
             ca.destinationAlphaBlendFactor = MTLBlendFactorOne;
+        } else if (blend == 3) { // premultiplied alpha (PMA)
+            ca.blendingEnabled = YES;
+            ca.sourceRGBBlendFactor = MTLBlendFactorOne;
+            ca.destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+            ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
+            ca.destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
         }
     }
     SpConstVal fc = sp_const_u32(BOW_FC_DEBUG_VIEW, debugView);
     SpRenderDesc rd = {
         .label       = label,
-        .lib         = "bow",
+        .lib         = lib,
         .vs          = vs,
         .fs          = fs,
         .desc        = d,
@@ -852,10 +1353,25 @@ static MeshBuf build_viewmodel_mesh(void) {
     SpPsoHandle h = sp_register_render(_sp, &rd, false);
     if (h == SP_INVALID_HANDLE) {
         const char *e = sp_last_error(_sp);
-        fprintf(stderr, "bow: [ShaderForge] PSO %s (%s/%s dv=%u) failed: %s\n",
-                label, vs, fs ? fs : "-", debugView, (e && e[0]) ? e : "unknown");
+        fprintf(stderr, "bow: [ShaderForge] PSO %s (%s::%s/%s dv=%u) failed: %s\n",
+                label, lib, vs, fs ? fs : "-", debugView, (e && e[0]) ? e : "unknown");
     }
     return h;
+}
+
+- (SpPsoHandle)registerRenderPSO:(const char *)label
+                              vs:(const char *)vs
+                              fs:(const char *)fs
+                           color:(MTLPixelFormat)cfmt
+                           depth:(MTLPixelFormat)dfmt
+                         samples:(NSUInteger)samples
+                           blend:(int)blend
+                         rgbOnly:(BOOL)rgbOnly
+                    hasDebugView:(BOOL)hasDebugView
+                       debugView:(uint32_t)debugView {
+    return [self registerRenderPSO:label lib:"bow" vs:vs fs:fs color:cfmt depth:dfmt
+                           samples:samples blend:blend rgbOnly:rgbOnly
+                      hasDebugView:hasDebugView debugView:debugView];
 }
 
 - (SpPsoHandle)registerComputePSO:(const char *)label lib:(const char *)lib fn:(const char *)fn {
@@ -917,6 +1433,21 @@ static MeshBuf build_viewmodel_mesh(void) {
     _pWater   = sp_get_render(_sp, _hWater[dv]);
     _pVm      = sp_get_render(_sp, _hVm[dv]);
     _pComp    = sp_get_render(_sp, _hComp[dv]);
+
+    _pHeroPropShadow = _hHeroPropShadow ? sp_get_render(_sp, _hHeroPropShadow) : nil;
+    _pHeroProp       = _hHeroProp       ? sp_get_render(_sp, _hHeroProp)       : nil;
+    _pShrineBeam     = _hShrineBeam     ? sp_get_render(_sp, _hShrineBeam)     : nil;
+    _pWindGuide      = _hWindGuide      ? sp_get_render(_sp, _hWindGuide)      : nil;
+    _pAllyVolley     = _hAllyVolley     ? sp_get_render(_sp, _hAllyVolley)     : nil;
+    _pWeatherMote    = _hWeatherMote    ? sp_get_render(_sp, _hWeatherMote)    : nil;
+    _pOrb            = _hOrb            ? sp_get_render(_sp, _hOrb)            : nil;
+    _pSealNode       = _hSealNode       ? sp_get_render(_sp, _hSealNode)       : nil;
+
+    id<MTLLibrary> newGame = sp_get_library(_sp, "game");
+    if (newGame && newGame != _gameLib) {
+        _gameLib = newGame;
+        if (_hudReady) (void)bow_hud_set_library(&_hud, _gameLib);
+    }
 
     _pGtaoMain = _hGtaoMain ? sp_get_compute(_sp, _hGtaoMain) : nil;
     _pGtaoBlur = _hGtaoBlur ? sp_get_compute(_sp, _hGtaoBlur) : nil;
@@ -1235,7 +1766,157 @@ static MeshBuf build_viewmodel_mesh(void) {
     _arrowVB = [_dev newBufferWithBytes:am.v length:sizeof(MeshVert) * am.len options:MTLResourceStorageModeShared];
     free(am.v);
 
+    if (![self buildHeroAndRuinProps]) {
+        fprintf(stderr, "bow: buildHeroAndRuinProps failed\n");
+        return NO;
+    }
+
     return _terrVB && _terrIB && _grassBuf && _waterVB && _waterIB && _vmVB && _arrowVB;
+}
+
+- (BOOL)buildHeroAndRuinProps {
+    if (!hero_props_load(_dev, NULL, &_heroProps)) return NO;
+    if (_heroProps.totalVertices > 0u && _heroProps.vb) {
+        const WorldVertV5 *src = (const WorldVertV5 *)_heroProps.vb.contents;
+        size_t nv = (size_t)_heroProps.totalVertices;
+        WbHeroPropVert *dst = malloc(sizeof(WbHeroPropVert) * nv);
+        if (!dst) return NO;
+        for (size_t i = 0u; i < nv; i++) {
+            const WorldVertV5 *s = &src[i];
+            uint32_t pbrMat = s->meta & 0xFFu;
+            uint32_t flags  = (s->meta >> 24u) & 0xFFu;
+            uint32_t partId = (flags >> HERO_PROP_PART_SHIFT) & HERO_PROP_PART_MASK;
+            BOOL isGlow     = (flags & HERO_PROP_FLAG_GLOW) != 0u;
+            float ao        = (float)((s->color_rgba8 >> 24u) & 0xFFu) * (1.0f / 255.0f);
+            uint32_t matId = 0u, emU8 = 0u, roughU8 = 205u;
+            if (isGlow) {
+                matId = 3u;
+                emU8 = (uint32_t)clampf_bow(s->uv_scale * 255.0f, 40.0f, 255.0f);
+                roughU8 = 64u;
+            } else if (pbrMat == (uint32_t)PBR_MAT_FORGED_METAL) {
+                matId = 1u; roughU8 = 90u;
+            } else if (pbrMat == (uint32_t)PBR_MAT_MOSS) {
+                matId = 2u; roughU8 = 230u;
+            } else if (pbrMat == (uint32_t)PBR_MAT_CLIFF_ROCK) {
+                matId = 4u; roughU8 = 160u;
+            }
+            dst[i] = (WbHeroPropVert){
+                .px = s->px, .py = s->py, .pz = s->pz, .u = s->u,
+                .nx = s->nx, .ny = s->ny, .nz = s->nz, .v = s->v,
+                .ao = ao,
+                .color_rgba8 = (s->color_rgba8 & 0x00FFFFFFu) | (roughU8 << 24u),
+                .meta = matId | (partId << 8u) | (emU8 << 16u),
+                .pad0 = 0u,
+            };
+        }
+        _heroWbVB = [_dev newBufferWithBytes:dst length:sizeof(WbHeroPropVert) * nv options:MTLResourceStorageModeShared];
+        free(dst);
+        if (!_heroWbVB) return NO;
+    }
+
+    // Optional environmental storytelling ruins (assets/props_ruins/*.pjson).
+    static NSString *const kRuinFiles[BOW_RUIN_KIND_COUNT] = {
+        @"assets/props_ruins/fourth_ring.pjson",
+        @"assets/props_ruins/watcher_statue.pjson",
+        @"assets/props_ruins/ruin_arch_broken.pjson",
+        @"assets/props_ruins/ancient_brazier.pjson",
+    };
+    WbHeroPropVert *rv[BOW_RUIN_KIND_COUNT] = {0};
+    uint32_t *ri[BOW_RUIN_KIND_COUNT] = {0};
+    uint32_t rnv[BOW_RUIN_KIND_COUNT] = {0}, rni[BOW_RUIN_KIND_COUNT] = {0};
+    uint32_t totV = 0u, totI = 0u;
+    for (uint32_t k = 0u; k < BOW_RUIN_KIND_COUNT; k++) {
+        NSString *p = find_asset_file(kRuinFiles[k]);
+        if (p && load_ruin_pjson(p, &rv[k], &rnv[k], &ri[k], &rni[k])) {
+            _ruinSlice[k] = (WorldMeshSliceV5){
+                .indexOffset = totI, .indexCount = rni[k],
+                .baseVertex = totV, .vertexCount = rnv[k],
+            };
+            totV += rnv[k];
+            totI += rni[k];
+        }
+    }
+    if (totV > 0u && totI > 0u) {
+        WbHeroPropVert *allV = malloc(sizeof(WbHeroPropVert) * (size_t)totV);
+        uint32_t *allI = malloc(sizeof(uint32_t) * (size_t)totI);
+        if (allV && allI) {
+            for (uint32_t k = 0u; k < BOW_RUIN_KIND_COUNT; k++) {
+                if (rnv[k] > 0u) {
+                    memcpy(allV + _ruinSlice[k].baseVertex, rv[k], sizeof(WbHeroPropVert) * rnv[k]);
+                    memcpy(allI + _ruinSlice[k].indexOffset, ri[k], sizeof(uint32_t) * rni[k]);
+                }
+            }
+            _ruinVB = [_dev newBufferWithBytes:allV length:sizeof(WbHeroPropVert) * (size_t)totV options:MTLResourceStorageModeShared];
+            _ruinIB = [_dev newBufferWithBytes:allI length:sizeof(uint32_t) * (size_t)totI options:MTLResourceStorageModeShared];
+        }
+        free(allV); free(allI);
+    }
+    for (uint32_t k = 0u; k < BOW_RUIN_KIND_COUNT; k++) { free(rv[k]); free(ri[k]); }
+
+    memset(_ruinInstCount, 0, sizeof(_ruinInstCount));
+    /* 1. Sunken Fourth Ring half-submerged in the Mirror Tarn at (-12.5, -0.35, -7.5). */
+    _ruinInst[RUIN_FOURTH_RING][0] = (WbHeroPropInst){
+        .px = -12.5f, .py = -0.35f, .pz = -7.5f, .scale = 1.15f,
+        .yaw = 0.55f, .purity = 0.65f, .pulse = 0.0f, .pivot_y = 0.0f,
+        .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 101u, .pad0 = 0u,
+    };
+    _ruinInstCount[RUIN_FOURTH_RING] = 1u;
+
+    /* 2. Fallen Watcher Statues near the watchtowers & northern arch. */
+    const float watchers[4][4] = {
+        { -7.5f, -38.5f,  0.32f, 1.15f },
+        {  7.8f, -38.0f, -0.38f, 1.10f },
+        { -22.5f, 10.5f,  1.05f, 1.00f },
+        {  21.0f,  9.5f, -1.10f, 1.05f },
+    };
+    for (uint32_t i = 0u; i < 4u; i++) {
+        float x = watchers[i][0], z = watchers[i][1];
+        _ruinInst[RUIN_WATCHER_STATUE][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.12f, .pz = z, .scale = watchers[i][3],
+            .yaw = watchers[i][2], .purity = 0.45f, .pulse = 0.0f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 200u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_WATCHER_STATUE] = 4u;
+
+    /* 3. Broken ruin arches framing the path & shrine approaches. */
+    const float arches[4][4] = {
+        { -7.2f,  17.0f,  0.38f, 1.15f },
+        { 24.5f,  22.0f,  1.15f, 1.05f },
+        { 26.0f, -18.5f,  0.95f, 1.10f },
+        {-28.0f, -26.0f, -0.85f, 1.10f },
+    };
+    for (uint32_t i = 0u; i < 4u; i++) {
+        float x = arches[i][0], z = arches[i][1];
+        _ruinInst[RUIN_ARCH_BROKEN][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.15f, .pz = z, .scale = arches[i][3],
+            .yaw = arches[i][2], .purity = 0.50f, .pulse = 0.0f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 300u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_ARCH_BROKEN] = 4u;
+
+    /* 4. Ancient braziers along the overlook path & flanking the 4 shrines. */
+    const float braziers[8][3] = {
+        { -3.8f,  26.5f, 0.0f },
+        {  3.8f,  26.5f, 0.8f },
+        { -4.6f, -33.0f, 1.2f },
+        {  4.6f, -33.0f, 2.0f },
+        { 32.5f,  16.5f, 0.4f },
+        { 36.5f, -21.0f, 1.1f },
+        { -6.5f, -17.0f, 2.4f },
+        {-36.0f, -30.5f, 0.9f },
+    };
+    for (uint32_t i = 0u; i < 8u; i++) {
+        float x = braziers[i][0], z = braziers[i][1];
+        _ruinInst[RUIN_ANCIENT_BRAZIER][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.05f, .pz = z, .scale = 1.05f,
+            .yaw = braziers[i][2], .purity = 0.72f, .pulse = 0.15f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = WB_PROP_FLAG_ACTIVE, .seed = 400u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_ANCIENT_BRAZIER] = 8u;
+    return YES;
 }
 
 - (BOOL)makeTargetsForDrawW:(uint32_t)dw height:(uint32_t)dh {
@@ -1324,7 +2005,304 @@ static MeshBuf build_viewmodel_mesh(void) {
     return _msaaColor && _msaaDepth && _hdrTex && _depthTex;
 }
 
+- (void)queueSfx:(uint32_t)cue gain:(float)gain bus:(uint32_t)bus prio:(uint32_t)prio flags:(uint32_t)flags {
+    if (_pendingSfxCount >= 8u) return;
+    _pendingSfx[_pendingSfxCount++] = (BowAudioEvent){
+        .px = 0.0f, .py = 0.0f, .pz = 0.0f, .gain = gain,
+        .pitch = 1.0f, .param = 0.0f,
+        .cue_id = cue,
+        .meta = bow_audio_pack_event_meta(bus, prio, flags | BOW_AE_FLAG_2D, cue),
+    };
+}
+
+- (void)saveProgress {
+    if (_headless || _world == 0u) return;
+    BowSaveState sv;
+    bow_save_init_defaults(&sv);
+    if (bow_v6_export_save(_world, &sv) != 0u) {
+        if (_muted) sv.settings_bits |= SAVE_SET_MUTE;
+        else        sv.settings_bits &= ~SAVE_SET_MUTE;
+        (void)bow_save_write(NULL, &sv);
+    }
+}
+
+- (void)resetPoseToSpawn {
+    float sx = _valley.spawn_x, sz = _valley.spawn_z;
+    float syaw = _valley.spawn_yaw, spitch = _valley.spawn_pitch;
+    if (!isfinite(sx) || !isfinite(sz) || (sx == 0.0f && sz == 0.0f)) {
+        sx = 0.0f; sz = 34.0f; syaw = 0.0f; spitch = -4.0f * (BOW_PI / 180.0f);
+    }
+    if (_cfg.god_mode != 0u) {
+        (void)bow_v3_set_pose3(_world, sx, bow_terrain_height(sx, sz), sz, syaw, spitch, 1u);
+    } else {
+        (void)bow_v3_set_pose(_world, sx, sz, syaw, spitch);
+    }
+    _hasPrevCam = NO;
+}
+
+- (void)handleHudAction:(BowHudAction)act {
+    if (act == HUD_ACT_NONE) return;
+    [self queueSfx:SFX_UI_CLICK gain:0.75f bus:AUDIO_BUS_FEEDBACK prio:AUDIO_PRIO_HIGH flags:BOW_AE_FLAG_DRY];
+    switch (act) {
+        case HUD_ACT_PLAY_STORY:
+            if (_curMode == BOW_MODE_TITLE && !_cfg.has_cam && !_cfg.has_cam3) [self resetPoseToSpawn];
+            (void)bow_v6_set_mode(_world, BOW_MODE_STORY);
+            _curMode = BOW_MODE_STORY;
+            [_view setMenuMode:NO];
+            [_view setCursorLocked:YES];
+            break;
+        case HUD_ACT_PLAY_SANDBOX:
+            if (_curMode == BOW_MODE_TITLE && !_cfg.has_cam && !_cfg.has_cam3) [self resetPoseToSpawn];
+            (void)bow_v6_set_mode(_world, BOW_MODE_SANDBOX);
+            (void)bow_v6_unlock_all(_world);
+            _curMode = BOW_MODE_SANDBOX;
+            [_view setMenuMode:NO];
+            [_view setCursorLocked:YES];
+            break;
+        case HUD_ACT_RESUME: {
+            uint32_t lastSlot = (_frameIdx > 0u) ? ((_frameIdx - 1u) % 3u) : 0u;
+            uint32_t pm = _slotHud[lastSlot].prev_mode;
+            if (pm != BOW_MODE_STORY && pm != BOW_MODE_SANDBOX) pm = BOW_MODE_SANDBOX;
+            (void)bow_v6_set_mode(_world, pm);
+            _curMode = pm;
+            [_view setMenuMode:NO];
+            [_view setCursorLocked:YES];
+            break;
+        }
+        case HUD_ACT_RESTART: {
+            uint32_t lastSlot = (_frameIdx > 0u) ? ((_frameIdx - 1u) % 3u) : 0u;
+            uint32_t pm = _slotHud[lastSlot].prev_mode;
+            if (pm != BOW_MODE_STORY && pm != BOW_MODE_SANDBOX) pm = BOW_MODE_STORY;
+            _pendingReset = YES;
+            (void)bow_v6_set_mode(_world, pm);
+            _curMode = pm;
+            [self resetPoseToSpawn];
+            [_view setMenuMode:NO];
+            [_view setCursorLocked:YES];
+            break;
+        }
+        case HUD_ACT_TOGGLE_MUTE:
+            _muted = !_muted;
+            if (_audio) audio_mac_set_muted(_audio, _muted ? true : false);
+            break;
+        case HUD_ACT_RETURN_TITLE:
+            [self saveProgress];
+            (void)bow_v6_set_mode(_world, BOW_MODE_TITLE);
+            _curMode = BOW_MODE_TITLE;
+            [_view setMenuMode:YES];
+            break;
+        case HUD_ACT_QUIT:
+            [self saveProgress];
+            [self stopLoop];
+            break;
+        case HUD_ACT_OPEN_EDITOR:
+        case HUD_ACT_NONE:
+        default:
+            break;
+    }
+}
+
+- (BOOL)loadScript:(NSString *)path {
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data) { fprintf(stderr, "bow: cannot read --script %s\n", path.UTF8String); return NO; }
+    NSError *err = nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
+    if (![obj isKindOfClass:[NSArray class]]) {
+        fprintf(stderr, "bow: --script %s must be a JSON array (%s)\n",
+                path.UTF8String, err ? err.localizedDescription.UTF8String : "invalid root");
+        return NO;
+    }
+    NSArray *arr = (NSArray *)obj;
+    _scriptCount = 0u;
+    for (id item in arr) {
+        if (![item isKindOfClass:[NSDictionary class]] || _scriptCount >= BOW_MAX_SCRIPT_KEYS) continue;
+        NSDictionary *d = (NSDictionary *)item;
+        BowScriptKey k;
+        memset(&k, 0, sizeof(k));
+        k.t = [d[@"t"] isKindOfClass:[NSNumber class]] ? [d[@"t"] doubleValue] : 0.0;
+        if ([d[@"cam"] isKindOfClass:[NSArray class]]) {
+            NSArray *ca = (NSArray *)d[@"cam"];
+            if (ca.count >= 5u) {
+                k.has_cam = YES;
+                for (NSUInteger j = 0u; j < 5u; j++) k.cam[j] = [ca[j] floatValue];
+            }
+        }
+        if ([d[@"fov"] isKindOfClass:[NSNumber class]])       { k.has_fov = YES; k.fov_deg = [d[@"fov"] floatValue]; }
+        if ([d[@"mood"] isKindOfClass:[NSNumber class]])      { k.has_mood = YES; k.mood = [d[@"mood"] intValue]; }
+        if ([d[@"horde"] isKindOfClass:[NSNumber class]])     { k.has_horde = YES; k.horde = [d[@"horde"] unsignedIntValue]; }
+        if ([d[@"allies"] isKindOfClass:[NSNumber class]])    { k.has_allies = YES; k.allies = [d[@"allies"] unsignedIntValue]; }
+        if ([d[@"intensity"] isKindOfClass:[NSNumber class]]) { k.has_intensity = YES; k.intensity = clampf_bow([d[@"intensity"] floatValue], 0.0f, 1.0f); }
+        if ([d[@"hide_bow"] isKindOfClass:[NSNumber class]])  { k.has_hide_bow = YES; k.hide_bow = [d[@"hide_bow"] boolValue]; }
+        if ([d[@"hide_hud"] isKindOfClass:[NSNumber class]])  { k.has_hide_hud = YES; k.hide_hud = [d[@"hide_hud"] boolValue]; }
+        if ([d[@"cut"] isKindOfClass:[NSNumber class]])       { k.cut = [d[@"cut"] boolValue]; }
+        if ([d[@"action"] isKindOfClass:[NSString class]]) {
+            const char *as = [(NSString *)d[@"action"] UTF8String];
+            if (as) snprintf(k.action, sizeof(k.action), "%s", as);
+        }
+        _scriptKeys[_scriptCount++] = k;
+    }
+    if (_scriptCount > 1u) qsort(_scriptKeys, _scriptCount, sizeof(BowScriptKey), cmp_script_key);
+    _scriptActive = (_scriptCount > 0u);
+    return YES;
+}
+
+- (void)fireScriptAction:(const char *)act {
+    if (!act || !act[0]) return;
+    if (strcmp(act, "orrery_hit") == 0) {
+        (void)bow_v3_trigger_orrery_hit(_world, 1u);
+    } else if (strcmp(act, "draw") == 0) {
+        _scriptDrawRemain = 1.2f;
+        _scriptReleaseNext = NO;
+    } else if (strncmp(act, "shoot_", 6) == 0) {
+        uint32_t ak = ARROW_STARLIGHT;
+        if (strcmp(act, "shoot_solar") == 0) ak = ARROW_SOLAR;
+        else if (strcmp(act, "shoot_vortex") == 0) ak = ARROW_VORTEX;
+        else if (strcmp(act, "shoot_volley") == 0) ak = ARROW_GALE;
+        else if (strcmp(act, "shoot_storm") == 0) ak = ARROW_STORM;
+        else if (strcmp(act, "shoot_rime") == 0) ak = ARROW_RIME;
+        (void)bow_v6_unlock_all(_world);
+        (void)bow_v3_set_arrow_kind(_world, ak);
+        if (_scriptDrawRemain > 0.0f) {
+            /* Already drawing: release cleanly on this frame. */
+            _scriptDrawRemain = 0.0f;
+            _scriptReleaseNext = YES;
+        } else {
+            _scriptDrawRemain = 0.55f;
+            _scriptReleaseNext = YES;
+        }
+    } else if (strncmp(act, "purify_", 7) == 0) {
+        int idx = act[7] - '0';
+        if (idx >= 0 && idx <= 3) (void)bow_v6_purify_shrine(_world, (uint32_t)idx);
+    } else if (strncmp(act, "boss_", 5) == 0) {
+        int ph = act[5] - '0';
+        if (ph >= 1 && ph <= 4) (void)bow_v6_trigger_boss_phase(_world, (uint32_t)ph);
+    } else if (strcmp(act, "clash") == 0) {
+        (void)bow_v3_set_horde_target(_world, 16000u);
+        (void)bow_v6_set_ally_target(_world, 4000u);
+        _clashActive = YES;
+        [self queueSfx:SFX_DAWN_HORN gain:1.0f bus:AUDIO_BUS_SFX prio:AUDIO_PRIO_HERO flags:0u];
+    } else if (strcmp(act, "war_horn") == 0) {
+        [self queueSfx:SFX_DAWN_HORN gain:1.0f bus:AUDIO_BUS_SFX prio:AUDIO_PRIO_HERO flags:0u];
+    } else if (strcmp(act, "dawn") == 0) {
+        (void)bow_v6_trigger_boss_phase(_world, 4u);
+        (void)bow_v6_set_mood_override(_world, (int32_t)BOW_MOOD_RADIANT_DAWN);
+    }
+}
+
+- (uint32_t)applyScriptAtTime:(double)t dt:(float)dt {
+    if (!_scriptActive || _scriptCount == 0u) return 0u;
+    for (uint32_t i = 0u; i < _scriptCount; i++) {
+        BowScriptKey *k = &_scriptKeys[i];
+        if (!k->fired && t + 1e-6 >= k->t) {
+            k->fired = YES;
+            if (k->has_mood)     (void)bow_v6_set_mood_override(_world, k->mood);
+            if (k->has_horde)    (void)bow_v3_set_horde_target(_world, MIN(k->horde, HORDE_MAX_CAP));
+            if (k->has_allies)   { (void)bow_v6_set_ally_target(_world, k->allies); if (k->allies > 20u) _clashActive = YES; }
+            if (k->has_hide_bow) _hideBow = k->hide_bow;
+            if (k->has_hide_hud) _hideHud = k->hide_hud;
+            if (k->cut)          _hasPrevCam = NO;
+            if (k->action[0])    [self fireScriptAction:k->action];
+        }
+    }
+    /* Interpolate camera between surrounding cam keyframes (hold before a cut). */
+    int prevC = -1, nextC = -1;
+    for (uint32_t i = 0u; i < _scriptCount; i++) {
+        if (!_scriptKeys[i].has_cam) continue;
+        if (_scriptKeys[i].t <= t + 1e-6) prevC = (int)i;
+        else { nextC = (int)i; break; }
+    }
+    if (prevC >= 0) {
+        const BowScriptKey *a = &_scriptKeys[prevC];
+        float cx = a->cam[0], cy = a->cam[1], cz = a->cam[2], yaw = a->cam[3], pitch = a->cam[4];
+        if (nextC >= 0 && !_scriptKeys[nextC].cut && _scriptKeys[nextC].t > a->t + 1e-6) {
+            const BowScriptKey *b = &_scriptKeys[nextC];
+            float u = clampf_bow((float)((t - a->t) / (b->t - a->t)), 0.0f, 1.0f);
+            cx = lerpf_bow(a->cam[0], b->cam[0], u);
+            cy = lerpf_bow(a->cam[1], b->cam[1], u);
+            cz = lerpf_bow(a->cam[2], b->cam[2], u);
+            float dy = b->cam[3] - a->cam[3];
+            while (dy > 180.0f)  dy -= 360.0f;
+            while (dy < -180.0f) dy += 360.0f;
+            yaw = a->cam[3] + dy * u;
+            pitch = lerpf_bow(a->cam[4], b->cam[4], u);
+        }
+        (void)bow_v3_set_pose3(_world, cx, cy, cz, yaw * (BOW_PI / 180.0f), pitch * (BOW_PI / 180.0f), 1u);
+    }
+    /* Interpolate FOV & trailer intensity. */
+    int prevF = -1, nextF = -1, prevI = -1, nextI = -1;
+    for (uint32_t i = 0u; i < _scriptCount; i++) {
+        if (_scriptKeys[i].has_fov) {
+            if (_scriptKeys[i].t <= t + 1e-6) prevF = (int)i;
+            else if (nextF < 0) nextF = (int)i;
+        }
+        if (_scriptKeys[i].has_intensity) {
+            if (_scriptKeys[i].t <= t + 1e-6) prevI = (int)i;
+            else if (nextI < 0) nextI = (int)i;
+        }
+    }
+    if (prevF >= 0) {
+        float fv = _scriptKeys[prevF].fov_deg;
+        if (nextF >= 0 && !_scriptKeys[nextF].cut && _scriptKeys[nextF].t > _scriptKeys[prevF].t + 1e-6) {
+            float u = clampf_bow((float)((t - _scriptKeys[prevF].t) / (_scriptKeys[nextF].t - _scriptKeys[prevF].t)), 0.0f, 1.0f);
+            fv = lerpf_bow(fv, _scriptKeys[nextF].fov_deg, u);
+        }
+        _scriptFovDeg = clampf_bow(fv, 20.0f, 120.0f);
+    }
+    if (prevI >= 0) {
+        float iv = _scriptKeys[prevI].intensity;
+        if (nextI >= 0 && _scriptKeys[nextI].t > _scriptKeys[prevI].t + 1e-6) {
+            float u = clampf_bow((float)((t - _scriptKeys[prevI].t) / (_scriptKeys[nextI].t - _scriptKeys[prevI].t)), 0.0f, 1.0f);
+            iv = lerpf_bow(iv, _scriptKeys[nextI].intensity, u);
+        }
+        _trailerIntensityOverride = clampf_bow(iv, 0.0f, 1.0f);
+    }
+    uint32_t btns = 0u;
+    if (_scriptDrawRemain > 0.0f) {
+        btns |= BTN_DRAW;
+        _scriptDrawRemain -= dt;
+        if (_scriptDrawRemain <= 0.0f) _scriptDrawRemain = 0.0f;
+    } else if (_scriptReleaseNext) {
+        _scriptReleaseNext = NO;
+    }
+    return btns;
+}
+
 - (void)applyInitialWorldConfig {
+    /* Determine starting game mode. */
+    uint32_t mode = BOW_MODE_TITLE;
+    if (_cfg.demo_title != 0u) {
+        mode = BOW_MODE_TITLE;
+    } else if (_cfg.demo_shrine >= 0 || _cfg.demo_finale > 0u || _cfg.story_mode != 0u) {
+        mode = BOW_MODE_STORY;
+    } else if (_cfg.sandbox_mode != 0u || _cfg.no_title != 0u || _cfg.demo_clash != 0u || _headless) {
+        mode = BOW_MODE_SANDBOX;
+    }
+    (void)bow_v6_set_mode(_world, mode);
+    _curMode = mode;
+    if (mode == BOW_MODE_SANDBOX) {
+        (void)bow_v6_unlock_all(_world);
+    }
+
+    if (_cfg.has_allies != 0u) {
+        (void)bow_v6_set_ally_target(_world, _cfg.ally_count);
+    }
+    if (_cfg.demo_clash != 0u) {
+        if (_cfg.has_allies == 0u) (void)bow_v6_set_ally_target(_world, 4000u);
+        (void)bow_v3_set_horde_target(_world, _cfg.no_horde ? 0u : MIN(_cfg.horde_count, HORDE_MAX_CAP));
+        _clashActive = YES;
+    }
+    if (_cfg.demo_finale >= 1u && _cfg.demo_finale <= 4u) {
+        (void)bow_v6_unlock_all(_world);
+        (void)bow_v6_trigger_boss_phase(_world, _cfg.demo_finale);
+        if (_cfg.mood_override < 0) {
+            int32_t fm = (_cfg.demo_finale == 4u) ? (int32_t)BOW_MOOD_RADIANT_DAWN : (int32_t)BOW_MOOD_BLOOD_ECLIPSE;
+            (void)bow_v6_set_mood_override(_world, fm);
+        }
+    }
+    if (_cfg.mood_override >= 0 && _cfg.mood_override < (int32_t)BOW_MOOD_COUNT) {
+        (void)bow_v6_set_mood_override(_world, _cfg.mood_override);
+    }
+
     const float yawRad = _cfg.cam_yaw_deg * (BOW_PI / 180.0f);
     const float pitchRad = _cfg.cam_pitch_deg * (BOW_PI / 180.0f);
     if (_cfg.has_cam3) {
@@ -1338,11 +2316,41 @@ static MeshBuf build_viewmodel_mesh(void) {
         } else {
             (void)bow_v3_set_pose(_world, _cfg.cam_x, _cfg.cam_z, yawRad, pitchRad);
         }
+    } else if (_cfg.demo_shrine >= 0 && _cfg.demo_shrine < (int32_t)BOW_MAX_SHRINES) {
+        BowShrine sh[BOW_MAX_SHRINES];
+        memset(sh, 0, sizeof(sh));
+        uint32_t ns = bow_v6_fill_shrines(_world, sh, BOW_MAX_SHRINES);
+        uint32_t si = (uint32_t)_cfg.demo_shrine;
+        float sx = (si < ns) ? sh[si].px : _valley.shrines[si].px;
+        float sz = (si < ns) ? sh[si].pz : _valley.shrines[si].pz;
+        float sy = (si < ns && sh[si].py != 0.0f) ? sh[si].py : bow_terrain_height(sx, sz);
+        /* Step ~16 m back toward valley center (0, 6) for a clean 3/4 hero framing. */
+        float vx = 0.0f - sx, vz = 6.0f - sz;
+        float vl = sqrtf(vx * vx + vz * vz);
+        if (vl > 1e-4f) { vx /= vl; vz /= vl; } else { vx = 0.0f; vz = 1.0f; }
+        float cx = sx + vx * 16.5f, cz = sz + vz * 16.5f;
+        float cy = fmaxf(bow_terrain_height(cx, cz) + 2.6f, sy + 2.4f);
+        float dx = sx - cx, dz = sz - cz;
+        float horiz = sqrtf(dx * dx + dz * dz);
+        (void)bow_v3_set_pose3(_world, cx, cy, cz, atan2f(dx, -dz), atan2f((sy + 3.2f) - cy, horiz), 1u);
+    } else if (_cfg.demo_clash != 0u) {
+        const float cx = 18.0f, cz = 34.0f;
+        const float cy = fmaxf(bow_terrain_height(cx, cz) + 11.0f, 17.5f);
+        const float tx = 0.0f, ty = 3.5f, tz = -12.0f;
+        float dx = tx - cx, dz = tz - cz;
+        float horiz = sqrtf(dx * dx + dz * dz);
+        (void)bow_v3_set_pose3(_world, cx, cy, cz, atan2f(dx, -dz), atan2f(ty - cy, horiz), 1u);
+    } else if (_cfg.demo_finale >= 1u && _cfg.demo_finale <= 4u) {
+        const float px = 0.0f, pz = 16.0f;
+        float ey = bow_terrain_height(px, pz) + 1.72f;
+        float dx = VFX_ORRERY_CX - px, dz = VFX_ORRERY_CZ - pz;
+        float horiz = sqrtf(dx * dx + dz * dz);
+        (void)bow_v3_set_pose(_world, px, pz, atan2f(dx, -dz), atan2f((VFX_ORRERY_CY - 2.0f) - ey, horiz));
     } else if (_cfg.god_mode != 0u) {
         float th = bow_terrain_height(_cfg.cam_x, _cfg.cam_z);
         (void)bow_v3_set_pose3(_world, _cfg.cam_x, th, _cfg.cam_z, yawRad, pitchRad, 1u);
     }
-    if (_cfg.arrow_kind > 0u && _cfg.arrow_kind < 4u) {
+    if (_cfg.arrow_kind > 0u && _cfg.arrow_kind < ARROW_KIND_COUNT_V6) {
         (void)bow_v3_set_arrow_kind(_world, _cfg.arrow_kind);
     }
 }
@@ -1352,11 +2360,25 @@ static MeshBuf build_viewmodel_mesh(void) {
         fprintf(stderr, "bow: ABI version mismatch (got %u, expected 3)\n", bow_abi_version());
         return NO;
     }
+    (void)bow_lore_load(NULL, &_lore);
+    (void)bow_valley_load(NULL, &_valley);
+
     uint32_t initHorde = _cfg.no_horde ? 0u : MIN(_cfg.horde_count, HORDE_MAX_CAP);
     uint32_t initVfx = _cfg.no_vfx ? 0u : 1u;
     _world = bow_v3_create(_cfg.seed, initHorde, initVfx);
     if (_world == 0u) { fprintf(stderr, "bow: bow_v3_create failed\n"); return NO; }
+
+    if (!_headless && _cfg.demo_clash == 0u && _cfg.demo_shrine < 0 && _cfg.demo_finale == 0u) {
+        BowSaveState sv;
+        BowSaveStatus sst = BOW_SAVE_MISSING;
+        if (bow_save_load(NULL, &sv, &sst)) {
+            (void)bow_v6_import_save(_world, &sv);
+            _prevShrinesLitMask = sv.shrines_lit;
+            if ((sv.settings_bits & SAVE_SET_MUTE) != 0u) _muted = YES;
+        }
+    }
     [self applyInitialWorldConfig];
+    if (_scriptPath && ![self loadScript:_scriptPath]) return NO;
 
     _dev = MTLCreateSystemDefaultDevice();
     if (!_dev) return NO;
@@ -1380,6 +2402,18 @@ static MeshBuf build_viewmodel_mesh(void) {
     if (!_hTerrShadow || !_hPropShadow || !_hFolShadow || !_hPlatShadow || !_hArrowShadow ||
         !_hPollen || !_hTrail || !_hBurst || !_hBloomDown || !_hBloomUp) return NO;
     if (![self ensureDebugViewPSOs:_debugView]) return NO;
+
+    /* v6 (SUNSTRING) game.metallib PSOs (weather_beams.metal). */
+    _hHeroPropShadow = [self registerRenderPSO:"game.hero_prop_shadow" lib:"game" vs:"hero_prop_shadow_vs" fs:NULL               color:MTLPixelFormatInvalid depth:shFmt samples:1 blend:0 rgbOnly:NO  hasDebugView:NO debugView:0u];
+    _hHeroProp       = [self registerRenderPSO:"game.hero_prop"        lib:"game" vs:"hero_prop_vs"        fs:"hero_prop_fs"     color:hdr depth:dep samples:4 blend:0 rgbOnly:NO  hasDebugView:NO debugView:0u];
+    _hShrineBeam     = [self registerRenderPSO:"game.shrine_beam"      lib:"game" vs:"shrine_beam_vs"      fs:"shrine_beam_fs"   color:hdr depth:dep samples:4 blend:3 rgbOnly:YES hasDebugView:NO debugView:0u];
+    _hWindGuide      = [self registerRenderPSO:"game.wind_guide"       lib:"game" vs:"wind_guide_vs"       fs:"wind_guide_fs"    color:hdr depth:dep samples:4 blend:3 rgbOnly:YES hasDebugView:NO debugView:0u];
+    _hAllyVolley     = [self registerRenderPSO:"game.ally_volley"      lib:"game" vs:"ally_volley_vs"      fs:"ally_volley_fs"   color:hdr depth:dep samples:4 blend:3 rgbOnly:YES hasDebugView:NO debugView:0u];
+    _hWeatherMote    = [self registerRenderPSO:"game.weather_mote"     lib:"game" vs:"weather_mote_vs"     fs:"weather_mote_fs"  color:hdr depth:dep samples:4 blend:3 rgbOnly:YES hasDebugView:NO debugView:0u];
+    _hOrb            = [self registerRenderPSO:"game.orb"              lib:"game" vs:"orb_vs"              fs:"orb_fs"           color:hdr depth:dep samples:4 blend:3 rgbOnly:YES hasDebugView:NO debugView:0u];
+    _hSealNode       = [self registerRenderPSO:"game.seal_node"        lib:"game" vs:"seal_node_vs"        fs:"seal_node_fs"     color:hdr depth:dep samples:4 blend:3 rgbOnly:YES hasDebugView:NO debugView:0u];
+    if (!_hHeroPropShadow || !_hHeroProp || !_hShrineBeam || !_hWindGuide ||
+        !_hAllyVolley || !_hWeatherMote || !_hOrb || !_hSealNode) return NO;
 
     if (_cfg.no_gtao == 0u) {
         _hGtaoMain = [self registerComputePSO:"bow.gtao_main" lib:"pbr" fn:"gtao_main_cs"];
@@ -1442,10 +2476,21 @@ static MeshBuf build_viewmodel_mesh(void) {
     _frameRing = [_dev newBufferWithLength:BOW_FRAME_STRIDE * 3u options:MTLResourceStorageModeShared];
     _arrowRing = [_dev newBufferWithLength:BOW_ARROW_STRIDE * 3u options:MTLResourceStorageModeShared];
     _burstRing = [_dev newBufferWithLength:BOW_BURST_STRIDE * 3u options:MTLResourceStorageModeShared];
-    if (!_shadowTex || !_frameRing || !_arrowRing || !_burstRing) return NO;
+    _orbRing   = [_dev newBufferWithLength:BOW_ORB_STRIDE   * 3u options:MTLResourceStorageModeShared];
+    if (!_shadowTex || !_frameRing || !_arrowRing || !_burstRing || !_orbRing) return NO;
     memset(_bursts, 0, sizeof(_bursts));
     memset(_burstRing.contents, 0, BOW_BURST_STRIDE * 3u);
+    memset(_orbRing.contents, 0, BOW_ORB_STRIDE * 3u);
     if (![self buildGeometry]) return NO;
+
+    if (bow_hud_init(_dev, _gameLib, MTLPixelFormatBGRA8Unorm_sRGB, "build/hud_atlas.bin", &_hud)) {
+        _hudReady = YES;
+    } else {
+        fprintf(stderr, "bow: warning: bow_hud_init failed; HUD disabled\n");
+    }
+
+    _audio = audio_mac_create((_headless || _cfg.no_audio != 0u) ? true : false, _cfg.seed);
+    if (_audio && _muted) audio_mac_set_muted(_audio, true);
 
     [self computeRenderSizeForDrawW:_drawW h:_drawH outW:&_renderW outH:&_renderH];
 
@@ -1584,12 +2629,36 @@ static MeshBuf build_viewmodel_mesh(void) {
         }
     }
 
+    /* Live sweeping 48 s orbit camera on the TITLE screen (unless explicitly posed/scripted). */
+    if (_curMode == BOW_MODE_TITLE && !_cfg.has_cam && !_cfg.has_cam3 && !_scriptActive) {
+        float ang = (float)fmod(_titleOrbitT, 48.0) * (BOW_TAU / 48.0f);
+        float cx = sinf(ang) * 46.0f;
+        float cz = -14.0f + cosf(ang) * 52.0f;
+        float cy = fmaxf(bow_terrain_height(cx, cz) + 8.5f, 16.5f + 4.5f * sinf(ang * 2.0f));
+        float dx = 0.0f - cx, dz = -34.0f - cz;
+        float horiz = sqrtf(dx * dx + dz * dz);
+        (void)bow_v3_set_pose3(_world, cx, cy, cz, atan2f(dx, -dz), atan2f(14.0f - cy, horiz), 1u);
+        _titleOrbitT += (double)(in->dt_raw > 0.0f ? in->dt_raw : (1.0f / 60.0f));
+    }
+
+    BowInput stepIn = *in;
+    if (_pendingReset) {
+        stepIn.buttons |= BTN_RESET;
+        _pendingReset = NO;
+    }
+    if ((stepIn.buttons & BTN_WIND_GUIDE) != 0u) {
+        _windPulseAge = 0.0f;
+        _windPulseSeed++;
+    } else {
+        _windPulseAge = fminf(_windPulseAge + fmaxf(stepIn.dt_raw, 0.0f), 99.0f);
+    }
+
     VfxBatch *vfxBatch = _vfx ? vfx_begin_slot(_vfx, slot) : NULL;
     HordeBatch *hordeBatch = _horde ? horde_begin_slot(_horde, slot) : NULL;
     BowFrame *frame = (BowFrame *)((uint8_t *)_frameRing.contents + (NSUInteger)slot * BOW_FRAME_STRIDE);
 
     (void)bow_v3_step(_world,
-                      in,
+                      &stepIn,
                       &_lastStats,
                       hasCombat ? &combat : NULL,
                       hasCombat ? hits : NULL,
@@ -1599,6 +2668,79 @@ static MeshBuf build_viewmodel_mesh(void) {
                       frame,
                       vfxBatch,
                       hordeBatch);
+
+    /* Optional --script FOV override (RH-ZO forward-Z perspective). */
+    if (_scriptFovDeg > 1.0f && frame->aspect > 1e-4f) {
+        float fovRad = _scriptFovDeg * (BOW_PI / 180.0f);
+        float f = 1.0f / tanf(fovRad * 0.5f);
+        const float zn = VFX_NEAR_Z, zf = VFX_FAR_Z;
+        float pm[16] = {0};
+        pm[0] = f / frame->aspect;
+        pm[5] = f;
+        pm[10] = zf / (zn - zf);
+        pm[11] = -1.0f;
+        pm[14] = (zn * zf) / (zn - zf);
+        float vp[16], ivp[16];
+        mat4_mul_col(pm, frame->view_mat, vp);
+        if (mat4_inv_col(vp, ivp)) {
+            frame->fov_rad = fovRad;
+            memcpy(frame->proj_mat, pm, sizeof(pm));
+            memcpy(frame->view_proj, vp, sizeof(vp));
+            memcpy(frame->inv_view_proj, ivp, sizeof(ivp));
+        }
+    }
+
+    /* Pull v6 HUD, BowMood (384 B), Boss, world items, and procedural audio. */
+    memset(&_slotHud[slot], 0, sizeof(BowHudState));
+    memset(&_slotMood[slot], 0, sizeof(BowMood));
+    memset(&_slotBoss[slot], 0, sizeof(BowBossState));
+    (void)bow_v6_fill_hud(_world, &_slotHud[slot], &_slotMood[slot], &_slotBoss[slot]);
+    _curMode = _slotHud[slot].mode;
+    if ((_slotHud[slot].hud_flags & HUD_FLAG_WIND_ACTIVE) != 0u && _windPulseAge > 2.6f) {
+        _windPulseAge = 0.0f;
+        _windPulseSeed++;
+    }
+
+    memset(_slotShrines[slot], 0, sizeof(_slotShrines[slot]));
+    memset(_slotNodes[slot], 0, sizeof(_slotNodes[slot]));
+    memset(_slotRelics[slot], 0, sizeof(_slotRelics[slot]));
+    memset(_slotPopups[slot], 0, sizeof(_slotPopups[slot]));
+    BowOrb *orbDst = (BowOrb *)((uint8_t *)_orbRing.contents + (NSUInteger)slot * BOW_ORB_STRIDE);
+    memset(orbDst, 0, BOW_ORB_STRIDE);
+    _slotShrineCount[slot] = MIN(bow_v6_fill_shrines(_world, _slotShrines[slot], BOW_MAX_SHRINES), BOW_MAX_SHRINES);
+    _slotNodeCount[slot]   = MIN(bow_v6_fill_nodes(_world, _slotNodes[slot], BOW_MAX_SHRINE_NODES), BOW_MAX_SHRINE_NODES);
+    _slotRelicCount[slot]  = MIN(bow_v6_fill_relics(_world, _slotRelics[slot], BOW_MAX_RELICS), BOW_MAX_RELICS);
+    _slotOrbCount[slot]    = MIN(bow_v6_fill_orbs(_world, orbDst, BOW_MAX_ORBS), BOW_MAX_ORBS);
+    _slotPopupCount[slot]  = MIN(bow_v6_fill_popups(_world, _slotPopups[slot], BOW_MAX_POPUPS), BOW_MAX_POPUPS);
+
+    /* Atomic save on shrine purify, victory, or explicit SAVE_DIRTY. */
+    if (!_headless) {
+        uint32_t lit = _slotHud[slot].shrines_lit_mask;
+        BOOL newShrine = (lit & ~_prevShrinesLitMask) != 0u;
+        BOOL newVictory = (_curMode == BOW_MODE_VICTORY && _prevSavedMode != BOW_MODE_VICTORY);
+        BOOL dirty = (_slotHud[slot].run_flags & RUN_FLAG_SAVE_DIRTY) != 0u;
+        if (newShrine || newVictory || dirty) [self saveProgress];
+        _prevShrinesLitMask = lit;
+        _prevSavedMode = _curMode;
+    }
+
+    memset(&_slotAudioFrame[slot], 0, sizeof(BowAudioFrame));
+    uint32_t nAe = MIN(bow_v6_fill_audio(_world, &_slotAudioFrame[slot], _slotAudioEvts[slot], BOW_MAX_AUDIO_EVENTS),
+                       BOW_MAX_AUDIO_EVENTS);
+    for (uint32_t pi = 0u; pi < _pendingSfxCount && nAe < BOW_MAX_AUDIO_EVENTS; pi++) {
+        _slotAudioEvts[slot][nAe++] = _pendingSfx[pi];
+    }
+    _pendingSfxCount = 0u;
+    if (_trailerIntensityOverride >= 0.0f) {
+        _slotAudioFrame[slot].trailer_intensity = clampf_bow(_trailerIntensityOverride, 0.0f, 1.0f);
+    }
+    _slotAudioEvtCount[slot] = nAe;
+    if (_audio && !_recording && !_headless) {
+        audio_mac_submit(_audio, &_slotAudioFrame[slot], _slotAudioEvts[slot], nAe);
+    }
+    _slotDt[slot] = stepIn.dt_raw;
+    _slotHideHud[slot] = _hideHud;
+    _slotHideBow[slot] = _hideBow || (_curMode == BOW_MODE_TITLE);
 
     if (_forceHordeClear && hordeBatch) {
         hordeBatch->header.flags |= HORDE_BATCH_CLEAR_ALL;
@@ -1664,7 +2806,8 @@ static MeshBuf build_viewmodel_mesh(void) {
     _slotHordeOn[slot] = hordeOn;
     _slotHordeRunSim[slot] = (_horde != NULL);
 
-    if (_vfx) {
+    /* Always populate VfxFrameGpu (also consumed by weather_beams.metal even when --no-vfx). */
+    {
         VfxFrameGpu vf;
         memset(&vf, 0, sizeof(vf));
         memcpy(vf.view_proj, frame->view_proj, sizeof(vf.view_proj));
@@ -1746,6 +2889,7 @@ static MeshBuf build_viewmodel_mesh(void) {
            lightOffset:(NSUInteger)lightOff
             clusterBuf:(id<MTLBuffer>)clusterBuf
                 orrery:(const VfxOrreryState *)orrery
+                  mood:(const BowMood *)mood
           contactAoTex:(id<MTLTexture>)aoTex
              rippleTex:(id<MTLTexture>)rippleTex {
     [enc setFrontFacingWinding:MTLWindingCounterClockwise];
@@ -1761,6 +2905,8 @@ static MeshBuf build_viewmodel_mesh(void) {
     [enc setVertexBuffer:clusterBuf offset:0 atIndex:10];
     [enc setFragmentBuffer:clusterBuf offset:0 atIndex:10];
     [enc setFragmentBytes:orrery length:sizeof(*orrery) atIndex:11];
+    [enc setVertexBytes:mood length:sizeof(BowMood) atIndex:12];
+    [enc setFragmentBytes:mood length:sizeof(BowMood) atIndex:12];
     [enc setFragmentTexture:aoTex atIndex:4];
     [enc setFragmentTexture:rippleTex atIndex:5];
 
@@ -1774,6 +2920,239 @@ static MeshBuf build_viewmodel_mesh(void) {
     [enc setFragmentTexture:_pbr.skyIbl      atIndex:12];
     [enc setFragmentSamplerState:_pbr.anisoSampler atIndex:2];
     [enc setFragmentSamplerState:_pbr.clampSampler atIndex:3];
+}
+
+- (void)encodeHeroProps:(id<MTLRenderCommandEncoder>)enc slot:(NSUInteger)slot shadow:(BOOL)shadow {
+    id<MTLRenderPipelineState> pso = shadow ? _pHeroPropShadow : _pHeroProp;
+    if (!pso) return;
+    const VfxFrameGpu *vf = &_slotVfxFrame[slot];
+    const BowMood *mood = &_slotMood[slot];
+    [enc setFrontFacingWinding:MTLWindingCounterClockwise];
+    [enc setCullMode:MTLCullModeBack];
+    [enc setDepthStencilState:_dsWrite];
+    [enc setRenderPipelineState:pso];
+    [enc setVertexBytes:vf length:sizeof(VfxFrameGpu) atIndex:0];
+    if (!shadow) {
+        [enc setFragmentBytes:vf length:sizeof(VfxFrameGpu) atIndex:0];
+        [enc setFragmentBytes:mood length:sizeof(BowMood) atIndex:1];
+        [enc setFragmentTexture:_shadowTex atIndex:0];
+    }
+
+    if (_heroWbVB && _heroProps.ib) {
+        [enc setVertexBuffer:_heroWbVB offset:0 atIndex:1];
+
+        /* 1. Leyline Shrines (0..3) */
+        uint32_t ns = _slotShrineCount[slot];
+        WorldMeshSliceV5 slS = _heroProps.slices[HERO_PROP_LEYLINE_SHRINE];
+        if (ns > 0u && slS.indexCount > 0u) {
+            WbHeroPropInst inst[BOW_MAX_SHRINES];
+            for (uint32_t i = 0u; i < ns; i++) {
+                const BowShrine *s = &_slotShrines[slot][i];
+                uint32_t fl = (s->phase == SHRINE_PHASE_RITUAL || s->phase == SHRINE_PHASE_PURIFYING) ? WB_PROP_FLAG_ACTIVE : 0u;
+                float pulse = (s->phase == SHRINE_PHASE_PURIFYING) ? 1.25f : (s->overdrive_s > 0.0f ? 0.6f : 0.0f);
+                inst[i] = (WbHeroPropInst){
+                    .px = s->px, .py = s->py, .pz = s->pz, .scale = 1.0f,
+                    .yaw = s->yaw, .purity = clampf_bow(s->purity, 0.0f, 1.0f),
+                    .pulse = pulse, .pivot_y = 0.0f,
+                    .kind = WB_PROP_KIND_SHRINE, .flags = fl, .seed = s->id + 1u, .pad0 = 0u,
+                };
+            }
+            [enc setVertexBytes:inst length:sizeof(WbHeroPropInst) * ns atIndex:2];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:slS.indexCount
+                             indexType:MTLIndexTypeUInt32 indexBuffer:_heroProps.ib
+                     indexBufferOffset:(NSUInteger)slS.indexOffset * sizeof(uint32_t)
+                         instanceCount:ns baseVertex:(NSInteger)slS.baseVertex baseInstance:0];
+        }
+
+        /* 2. Lore Monoliths / Relics (0..9) */
+        uint32_t nr = _slotRelicCount[slot];
+        WorldMeshSliceV5 slM = _heroProps.slices[HERO_PROP_LORE_MONOLITH];
+        if (nr > 0u && slM.indexCount > 0u) {
+            WbHeroPropInst inst[BOW_MAX_RELICS];
+            for (uint32_t i = 0u; i < nr; i++) {
+                const BowRelic *r = &_slotRelics[slot][i];
+                BOOL col = (r->flags & RELIC_FLAG_COLLECTED) != 0u;
+                inst[i] = (WbHeroPropInst){
+                    .px = r->px, .py = r->py, .pz = r->pz, .scale = 1.0f,
+                    .yaw = r->yaw, .purity = col ? 1.0f : 0.35f,
+                    .pulse = clampf_bow(r->glow, 0.0f, 1.0f), .pivot_y = 0.0f,
+                    .kind = WB_PROP_KIND_MONOLITH,
+                    .flags = col ? WB_PROP_FLAG_COLLECTED : 0u,
+                    .seed = r->id + 17u, .pad0 = 0u,
+                };
+            }
+            [enc setVertexBytes:inst length:sizeof(WbHeroPropInst) * nr atIndex:2];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:slM.indexCount
+                             indexType:MTLIndexTypeUInt32 indexBuffer:_heroProps.ib
+                     indexBufferOffset:(NSUInteger)slM.indexOffset * sizeof(uint32_t)
+                         instanceCount:nr baseVertex:(NSInteger)slM.baseVertex baseInstance:0];
+        }
+
+        /* 3. Resonance Pylons / Shrine Nodes (0..15) */
+        uint32_t nn = _slotNodeCount[slot];
+        WorldMeshSliceV5 slP = _heroProps.slices[HERO_PROP_RESONANCE_PYLON];
+        if (nn > 0u && slP.indexCount > 0u) {
+            WbHeroPropInst inst[BOW_MAX_SHRINE_NODES];
+            for (uint32_t i = 0u; i < nn; i++) {
+                const BowShrineNode *nd = &_slotNodes[slot][i];
+                uint32_t kd = (nd->meta >> SNODE_KIND_SHIFT) & SNODE_KIND_MASK;
+                uint32_t st = (nd->meta >> SNODE_STATE_SHIFT) & SNODE_STATE_MASK;
+                uint32_t fl = 0u;
+                if (st == SNODE_STATE_CHARGED) fl |= WB_PROP_FLAG_ACTIVE;
+                if (st == SNODE_STATE_BROKEN)  fl |= WB_PROP_FLAG_BROKEN;
+                float pur = (st == SNODE_STATE_LIT) ? 1.0f : ((st == SNODE_STATE_CHARGED) ? 0.75f : 0.0f);
+                /* resonance_pylon mesh spans y=[0, 2.8] (orb ~2.1); nd->py is the hit-sphere center. */
+                float py = nd->py;
+                if (py > -50.0f) {
+                    if (kd == SNODE_KIND_LANTERN || kd == SNODE_KIND_BRAZIER || kd == SNODE_KIND_NAIL) {
+                        py = bow_terrain_height(nd->px, nd->pz) - 0.08f;
+                    } else if (kd == SNODE_KIND_PYLON) {
+                        py = nd->py - 1.15f;
+                    } else if (kd == SNODE_KIND_CHIME) {
+                        py = nd->py - 1.40f;
+                    }
+                }
+                inst[i] = (WbHeroPropInst){
+                    .px = nd->px, .py = py, .pz = nd->pz, .scale = 1.0f,
+                    .yaw = nd->yaw, .purity = pur,
+                    .pulse = (st == SNODE_STATE_CHARGED) ? 0.8f : 0.0f, .pivot_y = 0.0f,
+                    .kind = WB_PROP_KIND_PYLON, .flags = fl, .seed = i + 41u, .pad0 = 0u,
+                };
+            }
+            [enc setVertexBytes:inst length:sizeof(WbHeroPropInst) * nn atIndex:2];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:slP.indexCount
+                             indexType:MTLIndexTypeUInt32 indexBuffer:_heroProps.ib
+                     indexBufferOffset:(NSUInteger)slP.indexOffset * sizeof(uint32_t)
+                         instanceCount:nn baseVertex:(NSInteger)slP.baseVertex baseInstance:0];
+        }
+    }
+
+    /* 4. Optional environmental ruins (Sunken Fourth Ring, Watchers, Broken Arches, Braziers). */
+    if (_ruinVB && _ruinIB) {
+        [enc setVertexBuffer:_ruinVB offset:0 atIndex:1];
+        for (uint32_t k = 0u; k < BOW_RUIN_KIND_COUNT; k++) {
+            WorldMeshSliceV5 sl = _ruinSlice[k];
+            uint32_t cnt = _ruinInstCount[k];
+            if (sl.indexCount == 0u || cnt == 0u) continue;
+            [enc setVertexBytes:_ruinInst[k] length:sizeof(WbHeroPropInst) * cnt atIndex:2];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:sl.indexCount
+                             indexType:MTLIndexTypeUInt32 indexBuffer:_ruinIB
+                     indexBufferOffset:(NSUInteger)sl.indexOffset * sizeof(uint32_t)
+                         instanceCount:cnt baseVertex:(NSInteger)sl.baseVertex baseInstance:0];
+        }
+    }
+}
+
+- (void)encodeWeatherAndBeams:(id<MTLRenderCommandEncoder>)enc slot:(NSUInteger)slot {
+    const VfxFrameGpu *vf = &_slotVfxFrame[slot];
+    const BowMood *mood = &_slotMood[slot];
+    const BowHudState *hud = &_slotHud[slot];
+    const BowBossState *boss = &_slotBoss[slot];
+    const BowFrame *fr = (const BowFrame *)((const uint8_t *)_frameRing.contents + slot * BOW_FRAME_STRIDE);
+
+    [enc setCullMode:MTLCullModeNone];
+    [enc setDepthStencilState:_dsSky]; /* LessEqual, depthWrite = NO */
+    [enc setVertexBytes:vf length:sizeof(VfxFrameGpu) atIndex:0];
+    [enc setVertexBytes:mood length:sizeof(BowMood) atIndex:1];
+    [enc setFragmentBytes:vf length:sizeof(VfxFrameGpu) atIndex:0];
+    [enc setFragmentBytes:mood length:sizeof(BowMood) atIndex:1];
+
+    /* 1. Shrine sky-beams, Orrery tether chains & relic discovery pillars. */
+    if (_pShrineBeam && _slotShrineCount[slot] > 0u) {
+        BOOL eclipseLock = (boss->phase >= BOSS_PHASE_ECLIPSE && boss->phase <= BOSS_PHASE_FINAL_SHOT);
+        float flare = (_windPulseAge < 2.6f) ? clampf_bow(1.0f - _windPulseAge / 2.6f, 0.0f, 1.0f) : 0.0f;
+        WbBeamParams bp = {
+            .intensity = 1.0f,
+            .wind_flare = flare,
+            .orrery_cy = VFX_ORRERY_CY,
+            .eclipse_lock = eclipseLock ? 1.0f : 0.0f,
+            .flare_shrine_idx = hud->active_shrine_idx,
+            .beam_segs = 24u,
+            .flags = (eclipseLock ? WB_BEAM_FLAG_ECLIPSE_LOCK : 0u) |
+                     ((_slotRelicCount[slot] == 0u) ? WB_BEAM_FLAG_HIDE_RELICS : 0u),
+            .pad0 = 0u,
+        };
+        [enc setRenderPipelineState:_pShrineBeam];
+        [enc setVertexBytes:_slotShrines[slot] length:sizeof(BowShrine) * BOW_MAX_SHRINES atIndex:2];
+        [enc setVertexBytes:_slotRelics[slot] length:sizeof(BowRelic) * BOW_MAX_RELICS atIndex:3];
+        [enc setVertexBytes:&bp length:sizeof(bp) atIndex:4];
+        NSUInteger instCnt = (_slotRelicCount[slot] > 0u) ? 18u : 8u;
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:50 instanceCount:instCnt];
+    }
+
+    /* 2. Guiding-wind ribbons (strong pulse on Z, subtle continuous breeze in Story). */
+    if (_pWindGuide) {
+        BOOL pulsing = (_windPulseAge < 2.8f);
+        BOOL storyBreeze = (hud->mode == BOW_MODE_STORY && hud->wp_dist > 4.0f);
+        if (pulsing || storyBreeze) {
+            float tx = hud->wp_x, ty = hud->wp_y, tz = hud->wp_z;
+            if (hud->wp_dist <= 0.1f && tx == 0.0f && tz == 0.0f) {
+                tx = VFX_ORRERY_CX; ty = VFX_ORRERY_CY; tz = VFX_ORRERY_CZ;
+            }
+            WbWindGuideParams wp = {
+                .origin_x = fr->player_x, .origin_y = fr->player_y + 1.4f, .origin_z = fr->player_z,
+                .intensity = pulsing ? 1.0f : 0.28f,
+                .target_x = tx, .target_y = ty, .target_z = tz,
+                .age = pulsing ? _windPulseAge : fr->time,
+                .duration = 2.6f, .speed = 22.0f,
+                .ribbon_segs = 24u,
+                .flags_seed = (pulsing ? 0u : WB_WIND_FLAG_CONTINUOUS) | ((_windPulseSeed & 0xFFFFFFu) << 8u),
+            };
+            [enc setRenderPipelineState:_pWindGuide];
+            [enc setVertexBytes:&wp length:sizeof(wp) atIndex:2];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:50 instanceCount:(pulsing ? 12u : 3u)];
+        }
+    }
+
+    /* 3. Allied Dawn-army golden arcing arrow volleys. */
+    uint32_t allyAlive = MAX(hud->ally_count, _slotAudioFrame[slot].ally_alive);
+    if (_pAllyVolley && (allyAlive > 20u || _cfg.demo_clash != 0u || _clashActive)) {
+        float sy = bow_terrain_height(0.0f, 16.0f) + 1.8f;
+        float dy = bow_terrain_height(0.0f, -24.0f) + 1.0f;
+        WbVolleyParams vp = {
+            .src_x = 0.0f, .src_y = sy, .src_z = 16.0f, .src_half_w = 24.0f,
+            .dst_x = 0.0f, .dst_y = dy, .dst_z = -24.0f, .dst_half_w = 28.0f,
+            .src_depth = 8.0f, .dst_depth = 16.0f, .apex_min = 14.0f, .apex_max = 22.0f,
+            .salvo_period = 3.2f, .flight_s = 1.65f, .intensity = 1.15f, .tail_len = 3.6f,
+            .salvo_count = 3u, .arrows_per_salvo = 128u, .seed = _cfg.seed ^ 0xDA07u,
+            .flags = WB_VOLLEY_FLAG_CENTER_OUT,
+        };
+        [enc setRenderPipelineState:_pAllyVolley];
+        [enc setVertexBytes:&vp length:sizeof(vp) atIndex:2];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:12 instanceCount:BOW_ALLY_VOLLEY_COUNT];
+    }
+
+    /* 4. 16k mood-driven atmospheric weather motes. */
+    if (_pWeatherMote) {
+        WbWeatherParams mp = { .intensity = 1.0f, .mote_scale = 1.0f, .box_scale = 1.0f, .flags = 0u };
+        [enc setRenderPipelineState:_pWeatherMote];
+        [enc setVertexBytes:&mp length:sizeof(mp) atIndex:2];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:BOW_WEATHER_MOTE_COUNT];
+    }
+
+    /* 5. Spirit Orbs (healing vitality / focus aether / dual prism). */
+    if (_pOrb && _slotOrbCount[slot] > 0u) {
+        [enc setRenderPipelineState:_pOrb];
+        [enc setVertexBuffer:_orbRing offset:slot * BOW_ORB_STRIDE atIndex:2];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:BOW_MAX_ORBS];
+    }
+
+    /* 6. Finale Phase-2 Boss Seal Nodes (I Keep, II Name, III Stay). */
+    if (_pSealNode && (boss->phase == BOSS_PHASE_P2_SEALS || _cfg.demo_finale == 2u)) {
+        WbSealNode seals[3];
+        memset(seals, 0, sizeof(seals));
+        for (uint32_t i = 0u; i < 3u; i++) {
+            BOOL dead = (boss->shield_mask != 0u) && ((boss->shield_mask & (1u << i)) == 0u);
+            seals[i].radius = 0.0f; /* auto-derive gimbal orbit from BowBossState */
+            seals[i].hp_frac = dead ? 0.0f : 1.0f;
+            seals[i].flags = (dead ? WB_SEAL_FLAG_DEAD : 0u) |
+                             ((_cfg.demo_finale == 2u) ? WB_SEAL_FLAG_FORCE_VISIBLE : 0u);
+        }
+        [enc setRenderPipelineState:_pSealNode];
+        [enc setVertexBytes:boss length:sizeof(BowBossState) atIndex:2];
+        [enc setVertexBytes:seals length:sizeof(seals) atIndex:3];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:3];
+    }
 }
 
 - (void)encodeOffscreen:(id<MTLCommandBuffer>)cb slot:(NSUInteger)slot {
@@ -1881,6 +3260,8 @@ static MeshBuf build_viewmodel_mesh(void) {
             [enc setVertexBuffer:_arrowRing offset:aoff atIndex:2];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_arrowVertCount instanceCount:ac];
         }
+        [self encodeHeroProps:enc slot:slot shadow:YES];
+        [enc setVertexBuffer:_frameRing offset:foff atIndex:0];
         if (vfxOn) {
             vfx_encode_shadow(_vfx, enc, s32);
         }
@@ -1913,7 +3294,7 @@ static MeshBuf build_viewmodel_mesh(void) {
         }
         [enc setViewport:(MTLViewport){0, 0, (double)_renderW, (double)_renderH, 0.04, 1.0}];
         [self bindSceneSlots:enc frameOffset:foff shade:&shade lightBuf:lightBuf lightOffset:lightOff
-                  clusterBuf:clusterBuf orrery:&orrery contactAoTex:aoTex rippleTex:rippleTex];
+                  clusterBuf:clusterBuf orrery:&orrery mood:&_slotMood[slot] contactAoTex:aoTex rippleTex:rippleTex];
 
         // Terrain
         [enc setCullMode:MTLCullModeBack];
@@ -1935,6 +3316,11 @@ static MeshBuf build_viewmodel_mesh(void) {
         for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
             draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.opaque[kd], _propInst[kd], _propInstCount[kd]);
         }
+
+        // v6 sculpted hero props (shrines, monoliths, pylons) & environmental ruins.
+        [self encodeHeroProps:enc slot:slot shadow:NO];
+        [self bindSceneSlots:enc frameOffset:foff shade:&shade lightBuf:lightBuf lightOffset:lightOff
+                  clusterBuf:clusterBuf orrery:&orrery mood:&_slotMood[slot] contactAoTex:aoTex rippleTex:rippleTex];
 
         // Instanced 3D world arrows (double-sided for fletching vanes)
         [enc setCullMode:MTLCullModeNone];
@@ -1960,7 +3346,7 @@ static MeshBuf build_viewmodel_mesh(void) {
         if (vfxOn || hordeOn) {
             [enc setViewport:(MTLViewport){0, 0, (double)_renderW, (double)_renderH, 0.04, 1.0}];
             [self bindSceneSlots:enc frameOffset:foff shade:&shade lightBuf:lightBuf lightOffset:lightOff
-                      clusterBuf:clusterBuf orrery:&orrery contactAoTex:aoTex rippleTex:rippleTex];
+                      clusterBuf:clusterBuf orrery:&orrery mood:&_slotMood[slot] contactAoTex:aoTex rippleTex:rippleTex];
         }
 
         // Alpha-cutout v5 foliage cards + wildflower/reed scatter (after all opaques for TBDR HSR, _hdrTex.a = 0).
@@ -1983,12 +3369,14 @@ static MeshBuf build_viewmodel_mesh(void) {
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 
         // Dynamic first-person bow & arrow viewmodel ([0, 0.04] depth slice, BEFORE transparents!)
-        [enc setViewport:(MTLViewport){0, 0, (double)_renderW, (double)_renderH, 0.0, 0.04}];
-        [enc setDepthStencilState:_dsWrite];
-        [enc setCullMode:MTLCullModeNone];
-        [enc setRenderPipelineState:_pVm];
-        [enc setVertexBuffer:_vmVB offset:0 atIndex:1];
-        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_vmVertCount];
+        if (!_slotHideBow[slot]) {
+            [enc setViewport:(MTLViewport){0, 0, (double)_renderW, (double)_renderH, 0.0, 0.04}];
+            [enc setDepthStencilState:_dsWrite];
+            [enc setCullMode:MTLCullModeNone];
+            [enc setRenderPipelineState:_pVm];
+            [enc setVertexBuffer:_vmVB offset:0 atIndex:1];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_vmVertCount];
+        }
 
         // Restore world depth slice [0.04, 1.0] for in-pass transparents (RGB-only write mask).
         [enc setViewport:(MTLViewport){0, 0, (double)_renderW, (double)_renderH, 0.04, 1.0}];
@@ -2002,7 +3390,7 @@ static MeshBuf build_viewmodel_mesh(void) {
             vfx_encode_inpass_trans(_vfx, enc, s32);
             [enc setViewport:(MTLViewport){0, 0, (double)_renderW, (double)_renderH, 0.04, 1.0}];
             [self bindSceneSlots:enc frameOffset:foff shade:&shade lightBuf:lightBuf lightOffset:lightOff
-                      clusterBuf:clusterBuf orrery:&orrery contactAoTex:aoTex rippleTex:rippleTex];
+                      clusterBuf:clusterBuf orrery:&orrery mood:&_slotMood[slot] contactAoTex:aoTex rippleTex:rippleTex];
         } else {
             // Legacy ambient pollen & analytic impact bursts only when VFX is OFF.
             [enc setCullMode:MTLCullModeNone];
@@ -2024,6 +3412,9 @@ static MeshBuf build_viewmodel_mesh(void) {
             [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:32 instanceCount:ac];
         }
 
+        // v6 P2 transparents: shrine beams/tethers, guiding wind, allied volleys, 16k motes, orbs, boss seals.
+        [self encodeWeatherAndBeams:enc slot:slot];
+
         [enc updateFence:_fScene afterStages:MTLRenderStageFragment];
         [enc endEncoding];
     }
@@ -2041,14 +3432,25 @@ static MeshBuf build_viewmodel_mesh(void) {
         float invP5 = fabsf(fr->proj_mat[5]) > 1e-6f
             ? (1.0f / fr->proj_mat[5])
             : tanf(fr->fov_rad * 0.5f);
+        const BowMood *md = &_slotMood[slot];
+        BOOL hasMood = (md->sun_col_eclipse[0] + md->sun_col_eclipse[1] + md->sun_col_eclipse[2]) > 0.01f;
+        float scR = hasMood ? md->sun_col_eclipse[0] : 3.25f;
+        float scG = hasMood ? md->sun_col_eclipse[1] : 1.98f;
+        float scB = hasMood ? md->sun_col_eclipse[2] : 0.92f;
+        /* bow.metal composite already multiplies by 0.55 * mood.vol_params[3]; keep base 0.55 here. */
+        float volI = 0.55f;
+        float volD = (hasMood && md->vol_params[0] > 0.0f) ? md->vol_params[0] : 0.0045f;
+        float volF = (hasMood && md->vol_params[1] > 0.0f) ? md->vol_params[1] : 0.065f;
+        float volG = (hasMood && md->vol_params[2] > 0.0f) ? md->vol_params[2] : 0.72f;
+        float gtaoS = (hasMood && md->amb_sky_gtao[3] > 0.0f) ? md->amb_sky_gtao[3] : 1.0f;
         PostAoVolUniforms u = {
             .cam_pos_time        = { fr->cam_x, fr->cam_y, fr->cam_z, fr->time },
             .sun_dir_water_y     = { fr->sun_x, fr->sun_y, fr->sun_z, fr->water_y },
-            .sun_color_intensity = { 3.25f, 1.98f, 0.92f, volOn ? 0.55f : 0.0f },
+            .sun_color_intensity = { scR, scG, scB, volOn ? volI : 0.0f },
             .proj_params         = { invP0, invP5, VFX_NEAR_Z, VFX_FAR_Z },
-            .gtao_params         = { 1.6f, 1.65f, gtaoOn ? 1.0f : 0.0f, 1.0f },
+            .gtao_params         = { 1.6f, 1.65f, gtaoOn ? gtaoS : 0.0f, 1.0f },
             .gtao_fade           = { 80.0f, 180.0f, 0.615f, 128.0f },
-            .vol_params          = { 0.0045f, 0.065f, 0.72f, 160.0f },
+            .vol_params          = { volD, volF, volG, 160.0f },
             .frame_flags         = { fr->tick, 0u, 0u, 0u },
         };
         memcpy(u.inv_view_proj, fr->inv_view_proj, sizeof(u.inv_view_proj));
@@ -2189,6 +3591,7 @@ static MeshBuf build_viewmodel_mesh(void) {
     [enc setDepthStencilState:_dsNone];
     [enc setFragmentBuffer:_frameRing offset:slot * BOW_FRAME_STRIDE atIndex:0];
     [enc setFragmentBytes:&_slotShade[slot] length:sizeof(BowV3ShadeParams) atIndex:8];
+    [enc setFragmentBytes:&_slotMood[slot] length:sizeof(BowMood) atIndex:12];
     [enc setFragmentTexture:_hdrTex atIndex:0];
     [enc setFragmentTexture:(_slotBloomTex[slot] ? _slotBloomTex[slot] : _bloom[0]) atIndex:1];
     [enc setFragmentTexture:(_slotDistortTex[slot] ? _slotDistortTex[slot] : _dummyDistortTex) atIndex:2];
@@ -2197,6 +3600,42 @@ static MeshBuf build_viewmodel_mesh(void) {
     [enc setFragmentTexture:(_slotVolOn[slot]  ? _volA  : _dummyVolTex)  atIndex:7];
     [enc setFragmentSamplerState:_sampLinear atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+
+    if (_hudReady && !_slotHideHud[slot]) {
+        const BowFrame *fr = (const BowFrame *)((const uint8_t *)_frameRing.contents + slot * BOW_FRAME_STRIDE);
+        float bscale = (_window && _window.backingScaleFactor > 0.0) ? (float)_window.backingScaleFactor : 1.0f;
+        BowHudFrameInput hi = {
+            .hud           = &_slotHud[slot],
+            .lore          = &_lore,
+            .shrines       = _slotShrines[slot],
+            .shrine_count  = _slotShrineCount[slot],
+            .relics        = _slotRelics[slot],
+            .relic_count   = _slotRelicCount[slot],
+            .boss          = &_slotBoss[slot],
+            .popups        = _slotPopups[slot],
+            .popup_count   = _slotPopupCount[slot],
+            .view_proj     = fr->view_proj,
+            .cam_x         = fr->cam_x,
+            .cam_y         = fr->cam_y,
+            .cam_z         = fr->cam_z,
+            .cam_yaw       = fr->yaw,
+            .yaw_cw        = true,
+            .draw_w        = (float)target.width,
+            .draw_h        = (float)target.height,
+            .backing_scale = bscale,
+            .safe_top_pt   = 0.0f,
+            .dt_real       = _slotDt[slot],
+            .draw_reticle  = (!_slotHideBow[slot] && !is_menu_mode(_slotHud[slot].mode)),
+            .bow_draw      = fr->draw,
+            .perfect_draw  = fr->perfect_draw,
+            .hit_timer     = fr->hit_timer,
+            .hit_kind      = fr->hit_kind,
+            .muted         = (_muted ? true : false),
+        };
+        if (bow_hud_build(&_hud, &hi, (uint32_t)slot) > 0u) {
+            bow_hud_encode(&_hud, enc, (uint32_t)slot);
+        }
+    }
     [enc endEncoding];
 }
 
@@ -2243,14 +3682,75 @@ static MeshBuf build_viewmodel_mesh(void) {
         }
     }
 
+    if ([_view consumeToggleMute]) {
+        _muted = !_muted;
+        if (_audio) audio_mac_set_muted(_audio, _muted ? true : false);
+    }
+    if ([_view consumeWindPulse]) {
+        _windPulseAge = 0.0f;
+        _windPulseSeed++;
+    }
+
+    /* Menu hover/click, keyboard nav, and Esc pause/resume. */
+    {
+        int navDelta = 0;
+        BOOL navConfirm = NO, escPressed = NO;
+        uint32_t quickKey = 0u;
+        [_view consumeMenuNavDelta:&navDelta confirm:&navConfirm esc:&escPressed quickKey:&quickKey];
+        if (escPressed) {
+            if (_curMode == BOW_MODE_STORY || _curMode == BOW_MODE_SANDBOX) {
+                (void)bow_v6_set_mode(_world, BOW_MODE_PAUSED);
+                _curMode = BOW_MODE_PAUSED;
+                [_view setMenuMode:YES];
+                [self queueSfx:SFX_UI_CLICK gain:0.65f bus:AUDIO_BUS_FEEDBACK prio:AUDIO_PRIO_HIGH flags:BOW_AE_FLAG_DRY];
+            } else if (_curMode == BOW_MODE_PAUSED) {
+                [self handleHudAction:HUD_ACT_RESUME];
+            }
+        }
+        if (is_menu_mode(_curMode)) {
+            [_view setMenuMode:YES];
+            float mx = 0.0f, my = 0.0f;
+            BOOL mclick = NO;
+            if ([_view consumeMenuMouseX:&mx y:&my clicked:&mclick] && _hudReady) {
+                int32_t prevHov = _hud.st.hovered_idx;
+                BowHudAction act = bow_hud_handle_mouse(&_hud, mx, my, mclick ? true : false);
+                if (_hud.st.hovered_idx >= 0 && _hud.st.hovered_idx != prevHov) {
+                    [self queueSfx:SFX_UI_HOVER gain:0.45f bus:AUDIO_BUS_FEEDBACK prio:AUDIO_PRIO_NORMAL flags:BOW_AE_FLAG_DRY];
+                }
+                if (act != HUD_ACT_NONE) [self handleHudAction:act];
+            }
+            if (_curMode == BOW_MODE_TITLE && quickKey == 1u) {
+                [self handleHudAction:HUD_ACT_PLAY_STORY];
+            } else if (_curMode == BOW_MODE_TITLE && quickKey == 2u) {
+                [self handleHudAction:HUD_ACT_PLAY_SANDBOX];
+            } else if ((navDelta != 0 || navConfirm) && _hudReady) {
+                BowHudAction act = bow_hud_handle_nav(&_hud, navDelta, navConfirm ? true : false, false);
+                if (act == HUD_ACT_NONE && navConfirm && _curMode == BOW_MODE_TITLE) {
+                    act = HUD_ACT_PLAY_STORY;
+                }
+                if (act != HUD_ACT_NONE) [self handleHudAction:act];
+            }
+            if (_quit) {
+                dispatch_semaphore_signal(_sem);
+                return;
+            }
+        }
+    }
+
     uint32_t slot = _frameIdx % 3u;
     _frameIdx++;
 
     BowInput in;
     [_view fillInput:&in width:_renderW height:_renderH dt:dt];
+    if (is_menu_mode(_curMode)) {
+        in.look_dx = 0.0f; in.look_dy = 0.0f; in.reserved0 = 0.0f;
+        in.buttons &= BTN_QUIT;
+    }
     BowFrame *frame = [self stepWorldForSlot:slot input:&in];
+    [_view setMenuMode:is_menu_mode(_curMode)];
     if (frame->flags & FLAG_QUIT) {
         dispatch_semaphore_signal(_sem);
+        [self saveProgress];
         [self stopLoop];
         return;
     }
@@ -2291,9 +3791,11 @@ static MeshBuf build_viewmodel_mesh(void) {
         const char *godTag = (frame->flags & FLAG_GOD_MODE) ? "[GOD] " : "";
         char dbgTag[32] = "";
         if (_debugView != 0u) snprintf(dbgTag, sizeof(dbgTag), "[DBG:%s] ", debug_view_label(_debugView));
+        const char *muteTag = _muted ? "[MUTE] " : "";
         _window.title = [NSString stringWithFormat:
-            @"bow %s%s— %.1f fps | GPU %.1f ms | horde %u | kills %u (x%u) | %s | score %u | 1-4 arrow, -/= horde, H refill, G fly, B dbg, Esc cursor",
-            godTag, dbgTag, _fps, _lastStats.gpu_ms, frame->horde_alive, frame->kills, combo,
+            @"SUNSTRING %s%s%s— %.1f fps | GPU %.1f ms | rift %u | dawn %u | freed %u (x%u) | %s | score %u",
+            godTag, dbgTag, muteTag, _fps, _lastStats.gpu_ms,
+            frame->horde_alive, _slotHud[slot].ally_count, frame->kills, combo,
             arrow_kind_label(frame->arrow_kind), frame->score];
     }
 }
@@ -2345,7 +3847,11 @@ static MeshBuf build_viewmodel_mesh(void) {
 
 - (void)windowDidBecomeKey:(NSNotification *)n {
     (void)n;
-    if (!_didInitialLock) { _didInitialLock = YES; [_view setCursorLocked:YES]; }
+    if (!_didInitialLock) {
+        _didInitialLock = YES;
+        if (is_menu_mode(_curMode)) [_view setMenuMode:YES];
+        else [_view setCursorLocked:YES];
+    }
 }
 - (void)windowDidResignKey:(NSNotification *)n {
     (void)n;
@@ -2362,7 +3868,12 @@ static MeshBuf build_viewmodel_mesh(void) {
         for (int i = 0; i < 3; i++) dispatch_semaphore_wait(_sem, DISPATCH_TIME_FOREVER);
         for (int i = 0; i < 3; i++) dispatch_semaphore_signal(_sem);
     }
+    [self saveProgress];
     for (int i = 0; i < 3; i++) { _slotBloomTex[i] = nil; _slotDistortTex[i] = nil; }
+    if (_audio) { audio_mac_destroy(_audio); _audio = NULL; }
+    if (_hudReady) { bow_hud_release(&_hud); _hudReady = NO; }
+    hero_props_release(&_heroProps);
+    _heroWbVB = nil; _ruinVB = nil; _ruinIB = nil;
     platform_mesh_release(&_platMesh);
     world_meshes_v5_release(&_worldMesh);
     pbr_textures_release(&_pbr);
@@ -2384,7 +3895,8 @@ static MeshBuf build_viewmodel_mesh(void) {
     NSWindow *win = [[NSWindow alloc] initWithContentRect:rect
         styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
         backing:NSBackingStoreBuffered defer:NO];
-    win.title = @"bow"; win.delegate = self; win.releasedWhenClosed = NO;
+    win.title = @"SUNSTRING"; win.delegate = self; win.releasedWhenClosed = NO;
+    [_view setMenuMode:is_menu_mode(_curMode)];
     [win setContentMinSize:NSMakeSize(640, 360)];
     [win setAcceptsMouseMovedEvents:YES];
     [win setContentView:_view];
@@ -2593,12 +4105,117 @@ static MeshBuf build_viewmodel_mesh(void) {
     return 0;
 }
 
+- (int32_t)runRecord {
+    const uint32_t fps = (_cfg.record_fps == 30u) ? 30u : 60u;
+    const float dt = 1.0f / (float)fps;
+    const uint32_t samplesPerFrame = BOW_AUDIO_SAMPLE_RATE / fps; /* 800 @ 60, 1600 @ 30 */
+    uint32_t totalFrames = _cfg.frames;
+    if (totalFrames == 0u) {
+        if (_scriptActive && _scriptCount > 0u) {
+            double dur = _scriptKeys[_scriptCount - 1u].t;
+            totalFrames = (uint32_t)MAX(1.0, ceil(dur * (double)fps)) + 1u;
+        } else {
+            totalFrames = fps * 10u;
+        }
+    }
+
+    pid_t pid = getpid();
+    NSString *tmpV = [NSString stringWithFormat:@"%@.tmp_v.%d.mp4", _recordPath, (int)pid];
+    NSString *tmpA = [NSString stringWithFormat:@"%@.tmp_a.%d.wav", _recordPath, (int)pid];
+    NSString *encCmd = [NSString stringWithFormat:
+        @"PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" ffmpeg -y -loglevel error "
+        @"-f rawvideo -pixel_format bgra -video_size %ux%u -framerate %u -i - "
+        @"-c:v libx264 -preset fast -crf 18 -pix_fmt yuv420p -movflags +faststart %@",
+        _drawW, _drawH, fps, shell_quote_path(tmpV)];
+
+    FILE *ff = popen(encCmd.UTF8String, "w");
+    if (!ff) {
+        fprintf(stderr, "bow: --record failed to spawn ffmpeg\n");
+        return 4;
+    }
+    BowAudioWavWriter *wav = audio_wav_open(tmpA.UTF8String);
+    BowAudioDsp *dsp = _audio ? audio_mac_dsp(_audio) : NULL;
+    BOOL ownDsp = NO;
+    if (!dsp) { dsp = audio_dsp_create(_cfg.seed); ownDsp = YES; }
+    else { audio_dsp_reset(dsp, _cfg.seed); }
+
+    const NSUInteger tightBpr = (NSUInteger)_drawW * 4u;
+    const NSUInteger bpr = (tightBpr + 255u) & ~(NSUInteger)255u;
+    uint8_t *px = malloc(bpr * (NSUInteger)_drawH);
+    float *pcm = malloc(sizeof(float) * (size_t)samplesPerFrame * 2u);
+    if (!wav || !dsp || !px || !pcm) {
+        if (wav) (void)audio_wav_close(wav);
+        if (ownDsp && dsp) audio_dsp_destroy(dsp);
+        free(px); free(pcm);
+        (void)pclose(ff);
+        unlink(tmpV.UTF8String);
+        unlink(tmpA.UTF8String);
+        return 3;
+    }
+
+    _recording = YES;
+    BOOL ioOk = YES;
+    for (uint32_t i = 0u; i < totalFrames && ioOk; i++) {
+        @autoreleasepool {
+            double t = (double)i / (double)fps;
+            uint32_t btns = _scriptActive ? [self applyScriptAtTime:t dt:dt] : 0u;
+            uint32_t slot = i % 3u;
+            BowInput in = { dt, 0.0f, 0.0f, 0.0f, btns, _renderW, _renderH, 0u };
+            (void)[self stepWorldForSlot:slot input:&in];
+            (void)[self renderHeadlessSlot:slot];
+
+            [_offTex getBytes:px bytesPerRow:bpr fromRegion:MTLRegionMake2D(0, 0, _drawW, _drawH) mipmapLevel:0];
+            if (bpr == tightBpr) {
+                if (fwrite(px, 1, tightBpr * (size_t)_drawH, ff) != tightBpr * (size_t)_drawH) ioOk = NO;
+            } else {
+                for (uint32_t y = 0u; y < _drawH; y++) {
+                    if (fwrite(px + (size_t)y * bpr, 1, tightBpr, ff) != tightBpr) { ioOk = NO; break; }
+                }
+            }
+            audio_offline_step(dsp, &_slotAudioFrame[slot], _slotAudioEvts[slot],
+                               _slotAudioEvtCount[slot], pcm, samplesPerFrame);
+            if (!audio_wav_write_f32(wav, pcm, samplesPerFrame)) ioOk = NO;
+        }
+    }
+    _recording = NO;
+
+    free(px);
+    free(pcm);
+    bool wavOk = audio_wav_close(wav);
+    if (ownDsp) audio_dsp_destroy(dsp);
+    int ffRc = pclose(ff);
+    if (!ioOk || !wavOk || ffRc != 0) {
+        fprintf(stderr, "bow: --record encode failed (io=%d wav=%d ffmpeg=%d)\n", (int)ioOk, (int)wavOk, ffRc);
+        unlink(tmpV.UTF8String);
+        unlink(tmpA.UTF8String);
+        return 5;
+    }
+
+    NSString *muxCmd = [NSString stringWithFormat:
+        @"PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" ffmpeg -y -loglevel error "
+        @"-i %@ -i %@ -c:v copy -c:a aac -b:a 256k -shortest -movflags +faststart %@",
+        shell_quote_path(tmpV), shell_quote_path(tmpA), shell_quote_path(_recordPath)];
+    int muxRc = system(muxCmd.UTF8String);
+    unlink(tmpV.UTF8String);
+    unlink(tmpA.UTF8String);
+    if (muxRc != 0) {
+        fprintf(stderr, "bow: --record mux failed (rc=%d)\n", muxRc);
+        return 6;
+    }
+    printf("record %s %ux%u fps=%u frames=%u\n", _recordPath.UTF8String, _drawW, _drawH, fps, totalFrames);
+    fflush(stdout);
+    return _shotPath ? [self writeShot] : 0;
+}
+
 - (int32_t)runHeadlessInner {
-    if (_dumpPbrPath && !_shotPath && !_cfg.bench && !_benchHordeCsv &&
+    if (_dumpPbrPath && !_shotPath && !_recordPath && !_cfg.bench && !_benchHordeCsv &&
         !_cfg.demo_orrery && !_cfg.demo_blast && !_cfg.demo_shoot && !_cfg.has_draw && _cfg.frames == 0u) {
         return 0;
     }
     if (![self makeTargetsForDrawW:_drawW height:_drawH]) return 2;
+    if (_recordPath) {
+        return [self runRecord];
+    }
     if (_benchHordeCsv) {
         return [self runBenchHorde];
     }
@@ -2733,8 +4350,21 @@ static MeshBuf build_viewmodel_mesh(void) {
         return _shotPath ? [self writeShot] : 0;
     }
     uint32_t frames = _cfg.frames ? _cfg.frames : 8u;
-    for (uint32_t i = 0; i < frames; i++) {
-        @autoreleasepool { (void)[self stepHeadless:i walk:NO]; }
+    if (_scriptActive) {
+        const float dt = 1.0f / 60.0f;
+        for (uint32_t i = 0; i < frames; i++) {
+            @autoreleasepool {
+                uint32_t btns = [self applyScriptAtTime:(double)i * (double)dt dt:dt];
+                uint32_t slot = i % 3u;
+                BowInput in = { dt, 0.0f, 0.0f, 0.0f, btns, _renderW, _renderH, 0u };
+                (void)[self stepWorldForSlot:slot input:&in];
+                (void)[self renderHeadlessSlot:slot];
+            }
+        }
+    } else {
+        for (uint32_t i = 0; i < frames; i++) {
+            @autoreleasepool { (void)[self stepHeadless:i walk:NO]; }
+        }
     }
     return _shotPath ? [self writeShot] : 0;
 }
@@ -2749,11 +4379,30 @@ static MeshBuf build_viewmodel_mesh(void) {
 int32_t bow_mac_run(const BowConfig *cfg) {
     if (!cfg) return 1;
     @autoreleasepool {
+        if (cfg->dump_wav_path && cfg->dump_wav_path[0]) {
+            BowAudioMix mix = audio_mix_default();
+            bool ok = audio_render_offline_wav(cfg->dump_wav_path, &mix, 60u, 60u * 20u,
+                                               cfg->seed, dump_wav_step_cb, NULL);
+            if (!ok) {
+                fprintf(stderr, "bow: --dump-wav failed writing %s\n", cfg->dump_wav_path);
+                return 1;
+            }
+            printf("dump_wav %s 48000Hz stereo 20.0s\n", cfg->dump_wav_path);
+            fflush(stdout);
+            BOOL onlyWav = !cfg->bench && !cfg->demo_orrery && !cfg->demo_blast &&
+                           !(cfg->shot_path && cfg->shot_path[0]) &&
+                           !(cfg->record_path && cfg->record_path[0]) &&
+                           !(cfg->bench_horde_csv && cfg->bench_horde_csv[0]) &&
+                           !(cfg->dump_pbr_path && cfg->dump_pbr_path[0]);
+            if (onlyWav) return 0;
+        }
         BowRunner *r = [[BowRunner alloc] initWithConfig:cfg];
         if (![r setup]) { fprintf(stderr, "bow: setup failed\n"); return 1; }
         BOOL headless = (cfg->headless || cfg->bench || cfg->demo_orrery || cfg->demo_blast ||
                          (cfg->bench_horde_csv && cfg->bench_horde_csv[0]) ||
-                         (cfg->dump_pbr_path && cfg->dump_pbr_path[0])) ? YES : NO;
+                         (cfg->dump_pbr_path && cfg->dump_pbr_path[0]) ||
+                         (cfg->dump_wav_path && cfg->dump_wav_path[0]) ||
+                         (cfg->record_path && cfg->record_path[0])) ? YES : NO;
         return headless ? [r runHeadless] : [r runWindowed];
     }
 }

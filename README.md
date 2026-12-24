@@ -1,6 +1,16 @@
-# bow (v5)
+# SUNSTRING (`bow` v6)
 
-A native 120 FPS first-person golden-hour alpine valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
+A native 120 FPS first-person alpine-valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
+
+## What's in v6 (*SUNSTRING*)
+
+- **Full Game Loop, Story & Title Screen:** Launches into a live **Title Screen** with a sweeping 48 s valley orbit camera (`PLAY STORY` / `SANDBOX` / `QUIT`, or `Enter` / `1` / `2`). Includes `STORY`, `SANDBOX`, `PAUSED` (`Esc` / `P`), `VICTORY`, and `DEFEAT` modes, 4 Leyline Shrines with shootable resonance pylons, 10 lore monoliths/relics, a multi-phase Helion Orrery finale, and atomic CRC-32 save persistence (`~/Library/Application Support/bow/save.json`).
+- **Art Direction & 5 Dynamic Moods (`BowMood`):** Zero bright blue/cyan crystals. Rift/Unspent forces and corrupted shrines use charred obsidian, soot-stained bone, dried-blood umber, smoldering blood-crimson, and molten magma-ember; Dawn allies, purified shrines, and the player use alabaster-ivory, burnished bronze/gold, and radiant pale sunlight-gold. `BowMood` (384 B, bound at `[[buffer(12)]]` in `P2` VS/FS and `P8` FS) drives Golden Hour (`0`), Amber Dusk (`1`), Storm Twilight (`2`), Blood Eclipse (`3`), and Radiant Dawn (`4`).
+- **8 Creature Archetypes & 2-Faction Army Clashes:** `build-mac.sh` packs `assets/creatures` + `assets/creatures_extra` into `build/creatures.bcr` (`0` Ash Wolf, `1` Wendigo, `2` Wyvern, `3` Blight Beetle, `4` Behemoth, `5` Dawn Sentinel ally, `6` Dawn Stag ally, `7` Rift Archon). Press `K` (or pass `--demo-clash` / `--allies <N|Nk>`) to unleash Dawn vs Rift battles with arcing golden allied arrow volleys.
+- **Hero Props, Ruins, Beams & Weather (`game.metallib`):** Sculpted `.pjson` hero props (`leyline_shrine`, `lore_monolith`, `resonance_pylon`) plus optional `assets/props_ruins/` (`fourth_ring` half-submerged in the Mirror Tarn at `(-12.5, -0.35, -7.5)`, `watcher_statue`, `ruin_arch_broken`, `ancient_brazier`) rendered in `P1` shadow and `P2` opaque, alongside `P2` RGB-only transparent shrine sky-beams/tethers, guiding-wind ribbons (`Z`), allied arrow volleys, 16,384 weather motes, Spirit Orbs, and Finale Phase-2 Boss Seal Nodes.
+- **Native-Retina HUD (`hud_atlas` + `hud.metal`):** CoreText 1024² SDF glyph atlas rendered in a single instanced premultiplied-alpha draw in `P8` at full drawable resolution (hide with `--hide-hud`).
+- **48 kHz Procedural Audio (`audio_dsp.c` + `audio_mac.m`):** Zero-asset 64-voice C23 synth, 8×8 Hadamard FDN canyon reverb, reactive D-modal music, and `AVAudioEngine` host (`N` to mute, `--no-audio` to disable, `--dump-wav <path>` for a 20 s offline escalating demo WAV).
+- **Deterministic Headless MP4/WAV Recording (`--record` + `--script`):** Fixed-timestep (`30` or `60` fps) raw BGRA pipe straight to `ffmpeg` (`libx264`, zero `.ppm` files) paired with sample-exact `audio_offline_step` 48 kHz stereo WAV, muxed to AAC 256 kbps MP4 with optional JSON camera/event scripting (`--script <path.json>`).
 
 ## What's in v5
 
@@ -30,32 +40,42 @@ cd ~/projects/blood-gpu-game/bow
 ./tools/build-mac.sh --run
 ```
 
-`build-mac.sh` runs ShaderForge (`tools/shader_abi_check.py` + `tools/shader_build.py --out build`) to build `bow.metallib`, `vfx.metallib`, `horde.metallib`, `pbr.metallib`, and `shaders.manifest.json` in parallel with `bow_mac`, then atomically moves `bow_mac` (and `creatures.bcr`) into `build/`.
+`build-mac.sh` runs ShaderForge (`tools/shader_abi_check.py` + `tools/shader_build.py --out build`) to build `bow.metallib`, `vfx.metallib`, `horde.metallib`, `pbr.metallib`, `game.metallib`, and `shaders.manifest.json` in parallel with `bow_mac`, then atomically moves `bow_mac` (and 8-archetype `creatures.bcr`) into `build/`.
 
-## Arrow Types
+## Arrow Affinities
 
 | Key | Arrow | Role |
 | --- | --- | --- |
-| `1` | **Piercing** | High-velocity skewer through multiple enemies (default) |
-| `2` | **Solar** | Explosive detonation blast (up to 2 charges) |
+| `1` | **Starlight (Pierce)** | High-velocity skewer through multiple enemies (default) |
+| `2` | **Solar** | Explosive molten-gold detonation blast (up to 2 charges) |
 | `3` | **Vortex** | Gravity well that pulls and clusters the horde (cooldown) |
-| `4` | **Volley** | Multi-arrow spread/rain for crowd clearing (cooldown) |
+| `4` | **Gale (Volley)** | Multi-arrow spread/rain for crowd clearing (cooldown) |
+| `5` | **Storm Arc** | White-gold/crimson chain-lightning arc |
+| `6` | **Astral-Rime** | Slowing/freezing crowd-control shot |
 
-## Enemy Archetypes
+## Creature Archetypes
 
-| ID | Archetype | Profile |
-| --- | --- | --- |
-| 0 | **Cinder Skitterer** | Fast ground-swarm dart |
-| 1 | **Hollow Stalker** | Tall chevron hunter with a cyan headshot weakpoint |
-| 2 | **Rift Manta** | Flying crescent that crashes like a meteor on death |
-| 3 | **Rift Bearer** | Hovering volatile mine that triggers chain blasts |
-| 4 | **Obsidian Colossus** | Heavy armored titan |
+| ID | Archetype | Faction | Profile |
+| --- | --- | --- | --- |
+| 0 | **Ash Wolf** | Rift | Fast ground-swarm pack hunter |
+| 1 | **Wendigo** | Rift | Tall horned stalker with weakpoint |
+| 2 | **Wyvern** | Rift | Flying winged predator |
+| 3 | **Blight Beetle** | Rift | Grounded volatile bug (chain blasts) |
+| 4 | **Behemoth** | Rift | Heavy armored obsidian titan |
+| 5 | **Dawn Sentinel** | Dawn (Ally) | Alabaster-and-bronze shield guardian |
+| 6 | **Dawn Stag** | Dawn (Ally) | Swift radiant antlered charger |
+| 7 | **Rift Archon** | Rift | Hovering/flying elite caster |
 
 ## Controls
 
 - `Hold LMB` / `Release LMB` — draw and loose arrow (click-to-lock does not fire)
 - `RMB` — cancel draw without firing
-- `1`–`4` or `Scroll Wheel` — select / cycle arrow type
+- `1`–`6` or `Scroll Wheel` — select / cycle arrow affinity
+- `Q` / `X` — Gale-Dash
+- `Z` — pulse guiding-wind ribbon
+- `K` — spawn / toggle 2-faction Dawn Ally vs Rift Horde clash
+- `N` — mute / unmute procedural audio
+- `P` / `Esc` — pause / resume (unlocks cursor for clickable menu; `Cmd+Q` quits)
 - `-` / `=` — step horde tier down / up
 - `H` — refill / cycle horde
 - `0` — clear horde to 0
@@ -64,10 +84,9 @@ cd ~/projects/blood-gpu-game/bow
 - `B` — cycle ShaderForge debug view (`0` Off, `1` Albedo, `2` Normal, `3` Roughness, `4` AO, `5` Shadow, `6` Lighting, `7` LOD, `8` Clusters)
 - `WASD` / Arrow keys — walk (`Shift` sprint, `Space` jump)
 - `G` — toggle **God Mode** free-fly (shows `[GOD]` in window title): `WASD` move, `Space` / `E` fly up, `C` / `Ctrl` fly down, `Shift` fast fly
-- `Mouse` — look (locks on focus/click)
+- `Mouse` — look (locks in gameplay; free cursor on Title/Pause/Victory/Defeat)
 - `R` — respawn at the overlook `(0, 34)` and reset state
 - `F` — toggle fullscreen
-- `Esc` — unlock cursor (press again while unlocked, or `Q`, to quit)
 
 Target rings score **10** (gold bullseye), **8** (crimson), **6** (slate), and **4** (cream).
 
@@ -80,7 +99,21 @@ Target rings score **10** (gold bullseye), **8** (crimson), **6** (slate), and *
 | `--no-vfx` | Disable GPU VFX subsystem (falls back to 3-mip bloom & legacy pollen/bursts) |
 | `--vfx-showcase` | Enable showcase A0/A1 particle density |
 | `--native-res` | Disable the `1920×1080` internal 3D/VFX cap in windowed mode |
-| `--arrow <1..4>` | Starting arrow type (`1` Pierce, `2` Solar, `3` Vortex, `4` Volley) |
+| `--story` / `--sandbox` / `--no-title` | Skip the Title Screen and launch straight into Story or Sandbox |
+| `--mood <0..4>` | Override `BowMood` (`0` Golden Hour, `1` Amber Dusk, `2` Storm Twilight, `3` Blood Eclipse, `4` Radiant Dawn) |
+| `--allies <N\|Nk>` | Initial allied Dawn army count |
+| `--demo-title` | Start on the live-orbit Title Screen (including headless `--shot`) |
+| `--demo-clash` | Spawn 4,000 Dawn Allies vs 16,000 Rift Horde clashing in the valley |
+| `--demo-shrine <0..3>` | Frame Leyline Shrine `0..3` with its pylons and sky-beam |
+| `--demo-finale <1\|2\|3\|4>` | Jump to Eclipse finale phase `1..3` or `4` (Radiant Dawn) |
+| `--no-audio` | Disable live `AVAudioEngine` output |
+| `--dump-wav <path>` | Render a 20 s offline escalating 48 kHz stereo demo WAV and exit |
+| `--record <out.mp4>` | Deterministic headless MP4 capture with synced 48 kHz procedural audio |
+| `--record-fps <30\|60>` | Fixed framerate for `--record` (default `60`) |
+| `--script <path.json>` | Timed JSON camera/mood/horde/ally/action keyframe script |
+| `--trailer-intensity <0..1>` | Override procedural music/audio `trailer_intensity` |
+| `--hide-hud` / `--hide-bow` | Hide the Retina HUD and/or first-person bow viewmodel |
+| `--arrow <1..6>` | Starting arrow affinity (`1` Starlight .. `6` Rime) |
 | `--shot <path>` | Render headless and write a PPM (`P6`) screenshot |
 | `--frames <n>` | Frame count (default `8` shot, `120` bench, `60` bench-horde) |
 | `--width <n>` / `--height <n>` | Window or headless resolution (default `1280×720`) |
@@ -113,6 +146,22 @@ blood test --release bow_core
 ```
 
 ## Benchmarks (Apple M1 Pro, 16-core GPU, 1920×1080)
+
+### v6 (*SUNSTRING*: 8/8 Creatures, 2-Faction Army, Hero Props/Beams/Weather, SDF HUD, 5 Moods, Perf)
+
+Measured headless on **v6** (8/8 GPU BAT-skinned `creatures.bcr` at 1,561.9 KiB, 4× aniso, hex-grad/triplanar fast paths, 2×4 `half` GTAO, 12-step volumetrics, `game.metallib` hero props/ruins/beams/16k weather motes, and CoreText SDF HUD) with `--bench-horde 0,1k,5k,20k,50k,100k --frames 60 --width 1920 --height 1080` (15 warmup + 60 frames, `MTL_DEBUG_LAYER` off, Blood 0.0.21, Metal 3.2):
+
+| Config | Alive | VFX | p50 (ms) | p95 (ms) | p99 (ms) | Implied FPS | vs v5 p50 | `budget_q` | `lod_bias` | VRAM (MB) |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `0` | 0 | on | 9.947 | 10.257 | 10.270 | 100.5 | -1.364 ms (-12.1%) | 0.150 | 0.650 | 335.1 |
+| `1k` | 1,000 | on | 10.520 | 10.870 | 10.907 | 95.1 | -1.517 ms (-12.6%) | 0.150 | 0.650 | 335.1 |
+| `5k` | 5,000 | on | 11.037 | 11.353 | 11.453 | 90.6 | -1.258 ms (-10.2%) | 0.150 | 0.650 | 335.1 |
+| `20k` | 20,000 | on | 12.041 | 12.345 | 12.380 | 83.0 | -1.153 ms (-8.7%) | 0.150 | 0.650 | 335.1 |
+| `50k` | 50,000 | on | 14.118 | 15.661 | 15.754 | 70.8 | -0.726 ms (-4.9%) | 0.150 | 0.650 | 335.1 |
+| `100k` | 100,000 | on | 17.300 | 17.527 | 17.585 | 57.8 | -0.219 ms (-1.3%) | 0.150 | 0.650 | 335.1 |
+
+- **vs v5 base (11.311 ms / 88.4 FPS):** v6 cuts 1.364 ms (-12.1%, +12.1 FPS) at 0 horde and beats v5 across every tier through 100k for only +9.5 MB VRAM (1.61 ms remains above the 8.33 ms / 120 FPS target at 1080p with full PBR + GTAO + volumetrics).
+- **Audio & capture smoke:** `--dump-wav` (20.0 s, 48 kHz stereo `pcm_f32le`): 0 NaN/Inf, mean `-15.5 dB`, peak `-1.47 dBFS`. `--record` (1280×720, 30 fps, 60 frames): valid H.264 + AAC (48 kHz stereo) MP4, 2.00 s.
 
 ### v5 (AAA PBR, Foliage Cards, 85k Grass, GTAO, Volumetrics, ShaderForge)
 

@@ -1,0 +1,746 @@
+/// bow Wave 8 — 18-function `bow_ed_*` Blood FFI C ABI (mirrors `bow_mac/mac/ed_core.h` §9).
+/// Main-thread only; returns 1/0 (or element count). Zero heap allocations on warm path
+/// (terrain delta grid is lazily allocated once on the first `bow_ed_terrain_patch` call).
+namespace bow_core;
+
+pub const ED_ENTITY_CAP: u32        = 64u32
+pub const ED_MAX_SHRINES: u32       = 16u32
+pub const ED_TERR_DIM: u32          = 221u32
+pub const ED_TERR_TILE: u32         = 16u32
+pub const ED_TERR_TILES_X: u32      = 14u32
+pub const ED_TERR_TILES_Z: u32      = 14u32
+pub const ED_TERR_VERT_COUNT: u32   = 48_841u32 // 221 * 221
+pub const ED_TERR_HALF_M: f32       = 220.0f32
+pub const ED_TERR_STEP_M: f32       = 2.0f32
+
+pub const ED_REBUILD_NONE: u32      = 0u32
+pub const ED_REBUILD_BVH: u32       = 1u32 << 0u32
+pub const ED_REBUILD_OBSTACLES: u32 = 1u32 << 1u32
+pub const ED_REBUILD_FLOW: u32      = 1u32 << 2u32
+pub const ED_REBUILD_TARGETS: u32   = 1u32 << 3u32
+pub const ED_REBUILD_SDF: u32       = 1u32 << 4u32
+pub const ED_REBUILD_TERRAIN: u32   = 1u32 << 5u32
+pub const ED_REBUILD_ALL: u32       = 0x3Fu32
+
+/// 16 B, align 4 (mirrors `BowEdCtrl` in `ed_core.h`).
+@repr(C, nopad) @derive(Copy)
+pub struct BowEdCtrl {
+    pub sys_mask: u32,
+    pub time_scale: f32,
+    pub dirty_flags: u32,
+    pub step_once: u32,
+}
+
+/// 32 B, align 4 (mirrors `BowEdEntityInfo` in `ed_core.h`).
+@repr(C, nopad) @derive(Copy)
+pub struct BowEdEntityInfo {
+    pub id: ecs_core.EntityId,
+    pub parent: ecs_core.EntityId,
+    pub loc: ecs_core.SlotLoc,
+    pub tags: u32,
+    pub pad0: u32,
+}
+
+/// 32 B, align 4 (mirrors `ed_core.h`'s 32 B `BowShrine`, distinct from `game_abi.h`'s 64 B `BowShrine`).
+@repr(C, nopad) @derive(Copy)
+pub struct BowEdShrine {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub yaw: f32,
+    pub radius: f32,
+    pub param0: f32,
+    pub kind: u32,
+    pub flags: u32,
+}
+
+pub fn default_ed_ctrl() -> BowEdCtrl {
+    BowEdCtrl {
+        sys_mask: 0xFFFF_FFFFu32,
+        time_scale: 1.0f32,
+        dirty_flags: 0u32,
+        step_once: 0u32,
+    }
+}
+
+pub fn zero_ed_shrine() -> BowEdShrine {
+    BowEdShrine {
+        x: 0.0f32, y: 0.0f32, z: 0.0f32, yaw: 0.0f32,
+        radius: SHRINE_PLAZA_R, param0: 0.0f32, kind: 0u32, flags: 0u32,
+    }
+}
+
+pub fn ed_sync_shrines_from_game(s: ShrineSystem) -> ([BowEdShrine; 16], u32) {
+    let arr: [BowEdShrine; 16] = [zero_ed_shrine(); 16]
+    let i: u32 = 0u32
+    while i < BOW_MAX_SHRINES {
+        let gs: BowShrine = s.shrines[i.to_u64()]
+        arr[i.to_u64()] = BowEdShrine {
+            x: gs.px, y: gs.py, z: gs.pz, yaw: gs.yaw,
+            radius: gs.radius, param0: gs.purity,
+            kind: gs.id, flags: gs.flags,
+        }
+        i += 1u32
+    }
+    (arr, BOW_MAX_SHRINES)
+}
+
+pub fn ed_apply_shrine_to_game(mut w: WorldV3, idx: u32, es: BowEdShrine) {
+    if idx >= BOW_MAX_SHRINES { return }
+    let gs: BowShrine = w.shrines.shrines[idx.to_u64()]
+    gs.px = es.x
+    gs.py = es.y
+    gs.pz = es.z
+    gs.yaw = es.yaw
+    if es.radius > 0.5f32 { gs.radius = es.radius }
+    gs.flags = es.flags
+    w.shrines.shrines[idx.to_u64()] = gs
+}
+
+/// Bilinearly samples the editor terrain height delta over `[-220, +220] m` (0 if unpatched).
+pub fn ed_terrain_delta_sample(w: WorldV3, x: f32, z: f32) -> f32 {
+    if w.ed_terr_delta.len() < ED_TERR_VERT_COUNT.to_u64() { return 0.0f32 }
+    let max_f: f32 = (ED_TERR_DIM - 1u32).to_f32()
+    let gx: f32 = ((x + ED_TERR_HALF_M) / ED_TERR_STEP_M).clamp(0.0f32, max_f)
+    let gz: f32 = ((z + ED_TERR_HALF_M) / ED_TERR_STEP_M).clamp(0.0f32, max_f)
+    let ix0: u32 = gx.floor().to_u32()
+    let iz0: u32 = gz.floor().to_u32()
+    let ix1: u32 = if ix0 + 1u32 < ED_TERR_DIM { ix0 + 1u32 } else { ix0 }
+    let iz1: u32 = if iz0 + 1u32 < ED_TERR_DIM { iz0 + 1u32 } else { iz0 }
+    let fx: f32 = gx - ix0.to_f32()
+    let fz: f32 = gz - iz0.to_f32()
+    let d00: f32 = w.ed_terr_delta[(iz0 * ED_TERR_DIM + ix0).to_u64()]
+    let d10: f32 = w.ed_terr_delta[(iz0 * ED_TERR_DIM + ix1).to_u64()]
+    let d01: f32 = w.ed_terr_delta[(iz1 * ED_TERR_DIM + ix0).to_u64()]
+    let d11: f32 = w.ed_terr_delta[(iz1 * ED_TERR_DIM + ix1).to_u64()]
+    lerp(lerp(d00, d10, fx), lerp(d01, d11, fx), fz)
+}
+
+pub fn ed_ensure_terr_delta(mut w: WorldV3) {
+    let want: u64 = ED_TERR_VERT_COUNT.to_u64()
+    if w.ed_terr_delta.len() >= want { return }
+    let v: Vec<f32> = Vec.with_capacity(want)
+    let i: u64 = 0u64
+    while i < want {
+        v.push(0.0f32)
+        i += 1u64
+    }
+    w.ed_terr_delta = move v
+}
+
+pub fn ed_rebuild_dirty_impl(mut w: WorldV3, rebuild_mask: u32) -> u32 {
+    let mask: u32 = if rebuild_mask == 0u32 { w.ed_ctrl.dirty_flags } else { rebuild_mask }
+    if mask == 0u32 { return 0u32 }
+    let done: u32 = 0u32
+
+    if (mask & ED_REBUILD_OBSTACLES) != 0u32 {
+        w.obstacles.clear()
+        let i: u32 = 0u32
+        while i < w.sim.prop_count {
+            let p: BowProp = w.sim.props[i.to_u64()]
+            if p.kind != PROP_ARCH && p.radius > 0.0f32 {
+                let soft: u32 = if p.kind == PROP_PINE || p.kind == PROP_AUTUMN { 1u32 } else { 0u32 }
+                w.obstacles.push(ecs_core.SdfObstacle {
+                    x: p.x, z: p.z, radius: p.radius, is_soft: soft,
+                })
+            }
+            i += 1u32
+        }
+        done = done | ED_REBUILD_OBSTACLES
+    }
+
+    if (mask & ED_REBUILD_BVH) != 0u32 {
+        let boxes: Vec<ecs_core.Aabb> = Vec.with_capacity(w.sim.prop_count.to_u64())
+        let i: u32 = 0u32
+        while i < w.sim.prop_count {
+            boxes.push(v3_prop_aabb(w.sim.props[i.to_u64()], i))
+            i += 1u32
+        }
+        w.bvh = ecs_core.Bvh4.build(boxes)
+        done = done | ED_REBUILD_BVH
+    }
+
+    if (mask & ED_REBUILD_TARGETS) != 0u32 {
+        let tc: u32 = 0u32
+        let i: u32 = 0u32
+        while i < w.sim.prop_count && tc < V3_MAX_TARGETS {
+            if w.sim.props[i.to_u64()].kind == PROP_TARGET {
+                w.target_prop_idx[tc.to_u64()] = i
+                w.target_rock[tc.to_u64()] = 0.0f32
+                w.target_rock_vel[tc.to_u64()] = 0.0f32
+                tc += 1u32
+            }
+            i += 1u32
+        }
+        w.target_count = tc
+        done = done | ED_REBUILD_TARGETS
+    }
+
+    if (mask & (ED_REBUILD_FLOW | ED_REBUILD_OBSTACLES | ED_REBUILD_TERRAIN)) != 0u32 {
+        ecs_core.FlowField.bake_static_cost(mut w.flow, w.obstacles)
+        platforms_stamp_flow_cost(mut w.flow, w.sim.platforms, w.sim.platform_count)
+        let _vis: u32 = platforms_rebuild_flow(mut w.flow, w.sim.platforms, w.sim.platform_count, w.sim.px, w.sim.pz)
+        w.flow_last_tick = w.sim.tick
+        w.flow_last_x = w.sim.px
+        w.flow_last_z = w.sim.pz
+        w.flow_dirty = 1u32
+        done = done | (mask & (ED_REBUILD_FLOW | ED_REBUILD_TERRAIN))
+    }
+
+    if (mask & ED_REBUILD_SDF) != 0u32 {
+        // Host re-bakes via `bow_v3_bake_terrain_sdf` after clearing this dirty bit.
+        done = done | ED_REBUILD_SDF
+    }
+
+    w.ed_ctrl.dirty_flags = w.ed_ctrl.dirty_flags & (~done)
+    done
+}
+
+// ============================================================================
+// 18 Exported `bow_ed_*` C ABI Functions
+// ============================================================================
+
+@export("bow_ed_set_ctrl")
+pub fn bow_ed_set_ctrl(h: u64, sys_mask: u32, time_scale: f32, step_once: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        w.ed_ctrl.sys_mask = sys_mask
+        w.ed_ctrl.time_scale = time_scale.clamp(0.0f32, 8.0f32)
+        w.ed_ctrl.step_once = step_once
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_get_ctrl")
+pub fn bow_ed_get_ctrl(h: u64, out: Option<std.ffi.MutPtr<BowEdCtrl>>) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+        match out {
+            Option.Some(p) => {
+                if p.raw() == 0u64 { return 0u32 }
+                provide { std.Unsafe } {
+                    let c: BowEdCtrl = w.ed_ctrl
+                    p.write(move c)
+                }
+                1u32
+            },
+            Option.None => 0u32,
+        }
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_entity_list")
+pub fn bow_ed_entity_list(
+    h: u64,
+    start_slot: u32,
+    out: Option<std.ffi.MutPtr<BowEdEntityInfo>>,
+    max_n: u32,
+) -> u32 {
+    if h == 0u64 || max_n == 0u32 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+        let op: std.ffi.MutPtr<BowEdEntityInfo> = match out {
+            Option.Some(p) => if p.raw() == 0u64 { return 0u32 } else { p },
+            Option.None => return 0u32,
+        }
+        let sc: u32 = ecs_core.Entities.slot_count(w.entities)
+        let written: u32 = 0u32
+        let s: u32 = start_slot
+        provide { std.Unsafe } {
+            while s < sc && written < max_n {
+                let id: ecs_core.EntityId = ecs_core.Entities.handle(w.entities, s.to_u64())
+                if ecs_core.Entities.is_alive(w.entities, id) {
+                    let loc: ecs_core.SlotLoc = ecs_core.Entities.loc(w.entities, s)
+                    let pid: ecs_core.EntityId = if s < w.hier.cap && ecs_core.HierarchyTable.is_alive(w.hier, s) {
+                        let ps: u32 = w.hier.parent[s.to_u64()]
+                        if ps != ecs_core.SLOT_NIL && ps < sc {
+                            ecs_core.Entities.handle(w.entities, ps.to_u64())
+                        } else {
+                            ecs_core.EntityId.nil()
+                        }
+                    } else {
+                        ecs_core.EntityId.nil()
+                    }
+                    let tags: u32 = if s < ED_ENTITY_CAP { w.ed_tags[s.to_u64()] } else { 0u32 }
+                    let info: BowEdEntityInfo = BowEdEntityInfo {
+                        id: id, parent: pid, loc: loc, tags: tags, pad0: 0u32,
+                    }
+                    op.write_at(written.to_u64(), move info)
+                    written += 1u32
+                }
+                s += 1u32
+            }
+        }
+        written
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_entity_spawn")
+pub fn bow_ed_entity_spawn(
+    h: u64,
+    arch: u32,
+    tier: u32,
+    parent: ecs_core.EntityId,
+    trs: Option<std.ffi.Ptr<ecs_core.Trs32>>,
+    out_id: Option<std.ffi.MutPtr<ecs_core.EntityId>>,
+) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        let a16: u16 = (arch & 0xFFFFu32).to_u16()
+        let t8: u8 = (tier & 0xFFu32).to_u8()
+        let id: ecs_core.EntityId = ecs_core.Entities.spawn_with(mut w.entities, a16, t8)
+        if ecs_core.EntityId.is_nil(id) { return 0u32 }
+        let local: ecs_core.Trs32 = provide { std.Unsafe } {
+            match trs {
+                Option.Some(p) => if p.raw() == 0u64 { ecs_core.Trs32.identity() } else { p.read() },
+                Option.None => ecs_core.Trs32.identity(),
+            }
+        }
+        let _ok: bool = ecs_core.HierarchyTable.spawn_root(mut w.hier, id.index, t8, local)
+        if !ecs_core.EntityId.is_nil(parent) && ecs_core.Entities.is_alive(w.entities, parent) {
+            let _pe: u32 = ecs_core.HierarchyTable.set_parent(mut w.hier, id.index, parent.index)
+        }
+        let _pn: u32 = ecs_core.HierarchyTable.propagate(mut w.hier)
+        if id.index < ED_ENTITY_CAP { w.ed_tags[id.index.to_u64()] = 0u32 }
+        match out_id {
+            Option.Some(op) => {
+                if op.raw() != 0u64 {
+                    provide { std.Unsafe } {
+                        let copy_id: ecs_core.EntityId = id
+                        op.write(move copy_id)
+                    }
+                }
+            },
+            Option.None => {},
+        }
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_entity_despawn")
+pub fn bow_ed_entity_despawn(h: u64, id: ecs_core.EntityId) -> u32 {
+    if h == 0u64 || ecs_core.EntityId.is_nil(id) { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        // Protect core Orrery root & gimbal rings from accidental deletion.
+        if id.index == w.orrery_root.index && id.gen == w.orrery_root.gen { return 0u32 }
+        if !ecs_core.Entities.is_alive(w.entities, id) { return 0u32 }
+        let _n: u32 = ecs_core.HierarchyTable.despawn_orphan(mut w.hier, id.index)
+        let ok: bool = ecs_core.Entities.despawn(mut w.entities, id)
+        if ok && id.index < ED_ENTITY_CAP { w.ed_tags[id.index.to_u64()] = 0u32 }
+        if ok { 1u32 } else { 0u32 }
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_entity_get_trs")
+pub fn bow_ed_entity_get_trs(
+    h: u64,
+    id: ecs_core.EntityId,
+    out_local: Option<std.ffi.MutPtr<ecs_core.Trs32>>,
+    out_world: Option<std.ffi.MutPtr<ecs_core.Trs32>>,
+) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+        if !ecs_core.Entities.is_alive(w.entities, id) { return 0u32 }
+        if !ecs_core.HierarchyTable.is_alive(w.hier, id.index) { return 0u32 }
+        provide { std.Unsafe } {
+            match out_local {
+                Option.Some(p) => {
+                    if p.raw() != 0u64 {
+                        let lt: ecs_core.Trs32 = ecs_core.HierarchyTable.get_local(w.hier, id.index)
+                        p.write(move lt)
+                    }
+                },
+                Option.None => {},
+            }
+            match out_world {
+                Option.Some(p) => {
+                    if p.raw() != 0u64 {
+                        let wt: ecs_core.Trs32 = ecs_core.HierarchyTable.get_world(w.hier, id.index)
+                        p.write(move wt)
+                    }
+                },
+                Option.None => {},
+            }
+        }
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_entity_set_trs")
+pub fn bow_ed_entity_set_trs(
+    h: u64,
+    id: ecs_core.EntityId,
+    local: Option<std.ffi.Ptr<ecs_core.Trs32>>,
+    parent: ecs_core.EntityId,
+) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        if !ecs_core.Entities.is_alive(w.entities, id) { return 0u32 }
+        if !ecs_core.HierarchyTable.is_alive(w.hier, id.index) { return 0u32 }
+        match local {
+            Option.Some(p) => {
+                if p.raw() != 0u64 {
+                    let lt: ecs_core.Trs32 = provide { std.Unsafe } { p.read() }
+                    ecs_core.HierarchyTable.set_local(mut w.hier, id.index, lt)
+                }
+            },
+            Option.None => {},
+        }
+        if ecs_core.EntityId.is_nil(parent) {
+            let _d: bool = ecs_core.HierarchyTable.detach(mut w.hier, id.index)
+        } else if ecs_core.Entities.is_alive(w.entities, parent) && parent.index != id.index {
+            let _pe: u32 = ecs_core.HierarchyTable.set_parent(mut w.hier, id.index, parent.index)
+        }
+        let _pn: u32 = ecs_core.HierarchyTable.propagate(mut w.hier)
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_entity_tags")
+pub fn bow_ed_entity_tags(
+    h: u64,
+    id: ecs_core.EntityId,
+    set_mask: u32,
+    clr_mask: u32,
+    out_mask: Option<std.ffi.MutPtr<u32>>,
+) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        if !ecs_core.Entities.is_alive(w.entities, id) || id.index >= ED_ENTITY_CAP { return 0u32 }
+        let cur: u32 = w.ed_tags[id.index.to_u64()]
+        let next: u32 = (cur | set_mask) & (~clr_mask)
+        w.ed_tags[id.index.to_u64()] = next
+        match out_mask {
+            Option.Some(p) => {
+                if p.raw() != 0u64 {
+                    provide { std.Unsafe } {
+                        let v: u32 = next
+                        p.write(move v)
+                    }
+                }
+            },
+            Option.None => {},
+        }
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_props_replace")
+pub fn bow_ed_props_replace(h: u64, items: Option<std.ffi.Ptr<BowProp>>, count: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        let n: u32 = if count < MAX_PROPS { count } else { MAX_PROPS }
+        if n > 0u32 {
+            let ip: std.ffi.Ptr<BowProp> = match items {
+                Option.Some(p) => if p.raw() == 0u64 { return 0u32 } else { p },
+                Option.None => return 0u32,
+            }
+            provide { std.Unsafe } {
+                let i: u32 = 0u32
+                while i < n {
+                    w.sim.props[i.to_u64()] = ip.read_at(i.to_u64())
+                    i += 1u32
+                }
+            }
+        }
+        w.sim.prop_count = n
+        w.ed_ctrl.dirty_flags = w.ed_ctrl.dirty_flags | ED_REBUILD_BVH | ED_REBUILD_OBSTACLES | ED_REBUILD_FLOW | ED_REBUILD_TARGETS | ED_REBUILD_SDF
+        n
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_prop_set")
+pub fn bow_ed_prop_set(h: u64, idx: u32, item: Option<std.ffi.Ptr<BowProp>>) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        let has_item: bool = match item {
+            Option.Some(p) => p.raw() != 0u64,
+            Option.None => false,
+        }
+        if !has_item {
+            // NULL = swap-remove.
+            if idx >= w.sim.prop_count { return 0u32 }
+            let last: u32 = w.sim.prop_count - 1u32
+            if idx != last {
+                w.sim.props[idx.to_u64()] = w.sim.props[last.to_u64()]
+            }
+            w.sim.props[last.to_u64()] = zero_prop()
+            w.sim.prop_count = last
+        } else {
+            if idx > w.sim.prop_count || idx >= MAX_PROPS { return 0u32 }
+            let val: BowProp = provide { std.Unsafe } {
+                match item {
+                    Option.Some(p) => p.read(),
+                    Option.None => zero_prop(),
+                }
+            }
+            w.sim.props[idx.to_u64()] = val
+            if idx == w.sim.prop_count { w.sim.prop_count += 1u32 }
+        }
+        w.ed_ctrl.dirty_flags = w.ed_ctrl.dirty_flags | ED_REBUILD_BVH | ED_REBUILD_OBSTACLES | ED_REBUILD_FLOW | ED_REBUILD_TARGETS | ED_REBUILD_SDF
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_platforms_replace")
+pub fn bow_ed_platforms_replace(h: u64, items: Option<std.ffi.Ptr<BowPlatform>>, count: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        let n: u32 = if count < BOW_MAX_PLATFORMS { count } else { BOW_MAX_PLATFORMS }
+        if n > 0u32 {
+            let ip: std.ffi.Ptr<BowPlatform> = match items {
+                Option.Some(p) => if p.raw() == 0u64 { return 0u32 } else { p },
+                Option.None => return 0u32,
+            }
+            provide { std.Unsafe } {
+                let i: u32 = 0u32
+                while i < n {
+                    w.sim.platforms[i.to_u64()] = ip.read_at(i.to_u64())
+                    i += 1u32
+                }
+            }
+        }
+        w.sim.platform_count = n
+        w.ed_ctrl.dirty_flags = w.ed_ctrl.dirty_flags | ED_REBUILD_FLOW | ED_REBUILD_SDF
+        n
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_platform_set")
+pub fn bow_ed_platform_set(h: u64, idx: u32, item: Option<std.ffi.Ptr<BowPlatform>>) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        let has_item: bool = match item {
+            Option.Some(p) => p.raw() != 0u64,
+            Option.None => false,
+        }
+        if !has_item {
+            if idx >= w.sim.platform_count { return 0u32 }
+            let last: u32 = w.sim.platform_count - 1u32
+            if idx != last {
+                w.sim.platforms[idx.to_u64()] = w.sim.platforms[last.to_u64()]
+            }
+            w.sim.platforms[last.to_u64()] = zero_platform()
+            w.sim.platform_count = last
+        } else {
+            if idx > w.sim.platform_count || idx >= BOW_MAX_PLATFORMS { return 0u32 }
+            let val: BowPlatform = provide { std.Unsafe } {
+                match item {
+                    Option.Some(p) => p.read(),
+                    Option.None => zero_platform(),
+                }
+            }
+            w.sim.platforms[idx.to_u64()] = val
+            if idx == w.sim.platform_count { w.sim.platform_count += 1u32 }
+        }
+        w.ed_ctrl.dirty_flags = w.ed_ctrl.dirty_flags | ED_REBUILD_FLOW | ED_REBUILD_SDF
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_shrines_replace")
+pub fn bow_ed_shrines_replace(h: u64, items: Option<std.ffi.Ptr<BowEdShrine>>, count: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        let n: u32 = if count < ED_MAX_SHRINES { count } else { ED_MAX_SHRINES }
+        if n > 0u32 {
+            let ip: std.ffi.Ptr<BowEdShrine> = match items {
+                Option.Some(p) => if p.raw() == 0u64 { return 0u32 } else { p },
+                Option.None => return 0u32,
+            }
+            provide { std.Unsafe } {
+                let i: u32 = 0u32
+                while i < n {
+                    let es: BowEdShrine = ip.read_at(i.to_u64())
+                    w.ed_shrines[i.to_u64()] = es
+                    ed_apply_shrine_to_game(mut w, i, es)
+                    i += 1u32
+                }
+            }
+        }
+        w.ed_shrine_count = n
+        n
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_shrine_set")
+pub fn bow_ed_shrine_set(h: u64, idx: u32, item: Option<std.ffi.Ptr<BowEdShrine>>) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        let has_item: bool = match item {
+            Option.Some(p) => p.raw() != 0u64,
+            Option.None => false,
+        }
+        if !has_item {
+            if idx >= w.ed_shrine_count { return 0u32 }
+            let last: u32 = w.ed_shrine_count - 1u32
+            if idx != last {
+                w.ed_shrines[idx.to_u64()] = w.ed_shrines[last.to_u64()]
+            }
+            w.ed_shrines[last.to_u64()] = zero_ed_shrine()
+            w.ed_shrine_count = last
+        } else {
+            if idx > w.ed_shrine_count || idx >= ED_MAX_SHRINES { return 0u32 }
+            let es: BowEdShrine = provide { std.Unsafe } {
+                match item {
+                    Option.Some(p) => p.read(),
+                    Option.None => zero_ed_shrine(),
+                }
+            }
+            w.ed_shrines[idx.to_u64()] = es
+            ed_apply_shrine_to_game(mut w, idx, es)
+            if idx == w.ed_shrine_count { w.ed_shrine_count += 1u32 }
+        }
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_terrain_patch")
+pub fn bow_ed_terrain_patch(h: u64, tx: u32, tz: u32, delta_256: Option<std.ffi.Ptr<f32>>) -> u32 {
+    if h == 0u64 || tx >= ED_TERR_TILES_X || tz >= ED_TERR_TILES_Z { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        let dp: std.ffi.Ptr<f32> = match delta_256 {
+            Option.Some(p) => if p.raw() == 0u64 { return 0u32 } else { p },
+            Option.None => return 0u32,
+        }
+        ed_ensure_terr_delta(mut w)
+        let bx: u32 = tx * ED_TERR_TILE
+        let bz: u32 = tz * ED_TERR_TILE
+        provide { std.Unsafe } {
+            let lz: u32 = 0u32
+            while lz < ED_TERR_TILE {
+                let gz: u32 = bz + lz
+                if gz < ED_TERR_DIM {
+                    let lx: u32 = 0u32
+                    while lx < ED_TERR_TILE {
+                        let gx: u32 = bx + lx
+                        if gx < ED_TERR_DIM {
+                            let val: f32 = dp.read_at((lz * ED_TERR_TILE + lx).to_u64())
+                            w.ed_terr_delta[(gz * ED_TERR_DIM + gx).to_u64()] = val
+                        }
+                        lx += 1u32
+                    }
+                }
+                lz += 1u32
+            }
+        }
+        w.ed_ctrl.dirty_flags = w.ed_ctrl.dirty_flags | ED_REBUILD_TERRAIN | ED_REBUILD_FLOW | ED_REBUILD_SDF
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_terrain_sample")
+pub fn bow_ed_terrain_sample(h: u64, x: f32, z: f32) -> f32 {
+    let base: f32 = terrain_height(x, z)
+    if h == 0u64 { return base }
+    match std.hot.try_with_box<WorldV3, f32>(h, |w: WorldV3| -> f32 {
+        base + ed_terrain_delta_sample(w, x, z)
+    }) {
+        Option.Some(v) => v,
+        Option.None => base,
+    }
+}
+
+@export("bow_ed_vfx_set_desc")
+pub fn bow_ed_vfx_set_desc(
+    h: u64,
+    fx_id: u32,
+    desc: Option<std.ffi.Ptr<vfx_core.VfxEffectDesc>>,
+    count: u32,
+) -> u32 {
+    if h == 0u64 || count == 0u32 || fx_id >= VFX_MAX_EFFECTS { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        let dp: std.ffi.Ptr<vfx_core.VfxEffectDesc> = match desc {
+            Option.Some(p) => if p.raw() == 0u64 { return 0u32 } else { p },
+            Option.None => return 0u32,
+        }
+        let room: u32 = VFX_MAX_EFFECTS - fx_id
+        let n: u32 = if count < room { count } else { room }
+        provide { std.Unsafe } {
+            let i: u32 = 0u32
+            while i < n {
+                w.ed_vfx_catalog[(fx_id + i).to_u64()] = dp.read_at(i.to_u64())
+                i += 1u32
+            }
+        }
+        w.ed_vfx_dirty = 1u32
+        n
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_rebuild_dirty")
+pub fn bow_ed_rebuild_dirty(h: u64, rebuild_mask: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        ed_rebuild_dirty_impl(mut w, rebuild_mask)
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+test "ed_ffi ABI sizes, terrain delta sampling, and dirty rebuild" {
+    assert std.mem.size_of<BowEdCtrl>() == 16u64 && std.mem.align_of<BowEdCtrl>() == 4u64
+    assert std.mem.size_of<BowEdEntityInfo>() == 32u64 && std.mem.align_of<BowEdEntityInfo>() == 4u64
+    assert std.mem.size_of<BowEdShrine>() == 32u64 && std.mem.align_of<BowEdShrine>() == 4u64
+
+    let w: WorldV3 = WorldV3.init(0xED01u32, 0u32, 0u32)
+    assert ed_terrain_delta_sample(w, 0.0f32, 0.0f32) == 0.0f32
+    ed_ensure_terr_delta(mut w)
+    // Vertex (110, 110) is exactly (0, 0) m on [-220, +220] with step 2 m.
+    w.ed_terr_delta[(110u32 * ED_TERR_DIM + 110u32).to_u64()] = 2.0f32
+    assert (ed_terrain_delta_sample(w, 0.0f32, 0.0f32) - 2.0f32).abs() < 0.001f32
+    assert (ed_terrain_delta_sample(w, 1.0f32, 0.0f32) - 1.0f32).abs() < 0.001f32
+
+    w.ed_ctrl.dirty_flags = ED_REBUILD_BVH | ED_REBUILD_OBSTACLES | ED_REBUILD_TARGETS | ED_REBUILD_FLOW
+    let done: u32 = ed_rebuild_dirty_impl(mut w, 0u32)
+    assert done == (ED_REBUILD_BVH | ED_REBUILD_OBSTACLES | ED_REBUILD_TARGETS | ED_REBUILD_FLOW)
+    assert w.ed_ctrl.dirty_flags == 0u32 && w.flow_dirty == 1u32
+}

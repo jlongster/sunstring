@@ -638,3 +638,372 @@ pub fn bow_v3_bake_heightfield(
     }
     if wrote_any { 1u32 } else { 0u32 }
 }
+
+// ============================================================================
+// bow v6 (SUNSTRING) C ABI exports — all nullable pointers use Option<Ptr/MutPtr>
+// ============================================================================
+
+@export("bow_v6_set_mode")
+pub fn bow_v6_set_mode(h: u64, mode: u32) -> u32 {
+    if h == 0u64 || mode >= BOW_MODE_COUNT { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        WorldV3.set_mode(mut w, mode)
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_set_mood_override")
+pub fn bow_v6_set_mood_override(h: u64, mood_idx: i32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        WorldV3.set_mood_override(mut w, mood_idx)
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_set_ally_target")
+pub fn bow_v6_set_ally_target(h: u64, ally_count: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        WorldV3.set_ally_target(mut w, ally_count)
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_jump_chapter")
+pub fn bow_v6_jump_chapter(h: u64, chapter_1_to_5: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        WorldV3.jump_chapter(mut w, chapter_1_to_5)
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_purify_shrine")
+pub fn bow_v6_purify_shrine(h: u64, shrine_0_to_3: u32) -> u32 {
+    if h == 0u64 || shrine_0_to_3 >= BOW_MAX_SHRINES { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        WorldV3.purify_shrine(mut w, shrine_0_to_3)
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_unlock_all")
+pub fn bow_v6_unlock_all(h: u64) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        WorldV3.unlock_all(mut w)
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_trigger_boss_phase")
+pub fn bow_v6_trigger_boss_phase(h: u64, phase_1_to_4: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        WorldV3.trigger_boss_phase(mut w, phase_1_to_4)
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_fill_hud")
+pub fn bow_v6_fill_hud(
+    h: u64,
+    out_hud: Option<std.ffi.MutPtr<BowHudState>>,
+    out_mood: Option<std.ffi.MutPtr<BowMood>>,
+    out_boss: Option<std.ffi.MutPtr<BowBossState>>,
+) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } {
+            match out_hud {
+                Option.Some(p) => {
+                    if p.raw() != 0u64 {
+                        let hs: BowHudState = w.hud
+                        p.write(move hs)
+                    }
+                },
+                Option.None => {},
+            }
+            match out_mood {
+                Option.Some(p) => {
+                    if p.raw() != 0u64 {
+                        let m: BowMood = w.mood.current
+                        p.write(move m)
+                    }
+                },
+                Option.None => {},
+            }
+            match out_boss {
+                Option.Some(p) => {
+                    if p.raw() != 0u64 {
+                        let bs: BowBossState = BossState.to_abi(w.boss)
+                        p.write(move bs)
+                    }
+                },
+                Option.None => {},
+            }
+        }
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+priv fn ffi_write_shrines(w: WorldV3, out: Option<std.ffi.MutPtr<BowShrine>>, max_n: u32) -> u32 needs { std.Unsafe } {
+    if max_n == 0u32 { return 0u32 }
+    let p: std.ffi.MutPtr<BowShrine> = match out {
+        Option.Some(q) => if q.raw() == 0u64 { return 0u32 } else { q },
+        Option.None => return 0u32,
+    }
+    let n: u32 = if max_n < BOW_MAX_SHRINES { max_n } else { BOW_MAX_SHRINES }
+    let i: u32 = 0u32
+    while i < n {
+        let item: BowShrine = w.shrines.shrines[i.to_u64()]
+        p.write_at(i.to_u64(), move item)
+        i += 1u32
+    }
+    n
+}
+
+priv fn ffi_write_nodes(w: WorldV3, out: Option<std.ffi.MutPtr<BowShrineNode>>, max_n: u32) -> u32 needs { std.Unsafe } {
+    if max_n == 0u32 { return 0u32 }
+    let p: std.ffi.MutPtr<BowShrineNode> = match out {
+        Option.Some(q) => if q.raw() == 0u64 { return 0u32 } else { q },
+        Option.None => return 0u32,
+    }
+    let n: u32 = if max_n < BOW_MAX_SHRINE_NODES { max_n } else { BOW_MAX_SHRINE_NODES }
+    let i: u32 = 0u32
+    while i < n {
+        let item: BowShrineNode = w.shrines.nodes[i.to_u64()]
+        p.write_at(i.to_u64(), move item)
+        i += 1u32
+    }
+    n
+}
+
+priv fn ffi_write_relics(w: WorldV3, out: Option<std.ffi.MutPtr<BowRelic>>, max_n: u32) -> u32 needs { std.Unsafe } {
+    if max_n == 0u32 { return 0u32 }
+    let p: std.ffi.MutPtr<BowRelic> = match out {
+        Option.Some(q) => if q.raw() == 0u64 { return 0u32 } else { q },
+        Option.None => return 0u32,
+    }
+    let n: u32 = if max_n < BOW_MAX_RELICS { max_n } else { BOW_MAX_RELICS }
+    let i: u32 = 0u32
+    while i < n {
+        let item: BowRelic = w.shrines.relics[i.to_u64()]
+        p.write_at(i.to_u64(), move item)
+        i += 1u32
+    }
+    n
+}
+
+priv fn ffi_write_orbs(w: WorldV3, out: Option<std.ffi.MutPtr<BowOrb>>, max_n: u32) -> u32 needs { std.Unsafe } {
+    if max_n == 0u32 { return 0u32 }
+    let p: std.ffi.MutPtr<BowOrb> = match out {
+        Option.Some(q) => if q.raw() == 0u64 { return 0u32 } else { q },
+        Option.None => return 0u32,
+    }
+    let written: u32 = 0u32
+    let i: u32 = 0u32
+    while i < BOW_MAX_ORBS && written < max_n {
+        let item: BowOrb = w.orbs.orbs[i.to_u64()]
+        if orb_kind(item.meta) != ORB_KIND_FREE {
+            p.write_at(written.to_u64(), move item)
+            written += 1u32
+        }
+        i += 1u32
+    }
+    written
+}
+
+priv fn ffi_write_popups(w: WorldV3, out: Option<std.ffi.MutPtr<BowPopup>>, max_n: u32) -> u32 needs { std.Unsafe } {
+    if max_n == 0u32 { return 0u32 }
+    let p: std.ffi.MutPtr<BowPopup> = match out {
+        Option.Some(q) => if q.raw() == 0u64 { return 0u32 } else { q },
+        Option.None => return 0u32,
+    }
+    let written: u32 = 0u32
+    let i: u32 = 0u32
+    while i < BOW_MAX_POPUPS && written < max_n {
+        let item: BowPopup = w.rpg.popups.items[i.to_u64()]
+        if item.kind != POPUP_KIND_NONE && item.age < item.ttl {
+            p.write_at(written.to_u64(), move item)
+            written += 1u32
+        }
+        i += 1u32
+    }
+    written
+}
+
+@export("bow_v6_fill_shrines")
+pub fn bow_v6_fill_shrines(h: u64, out: Option<std.ffi.MutPtr<BowShrine>>, max_s: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } { ffi_write_shrines(w, out, max_s) }
+    }) { Option.Some(v) => v, Option.None => 0u32 }
+}
+
+@export("bow_v6_fill_nodes")
+pub fn bow_v6_fill_nodes(h: u64, out: Option<std.ffi.MutPtr<BowShrineNode>>, max_n: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } { ffi_write_nodes(w, out, max_n) }
+    }) { Option.Some(v) => v, Option.None => 0u32 }
+}
+
+@export("bow_v6_fill_relics")
+pub fn bow_v6_fill_relics(h: u64, out: Option<std.ffi.MutPtr<BowRelic>>, max_r: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } { ffi_write_relics(w, out, max_r) }
+    }) { Option.Some(v) => v, Option.None => 0u32 }
+}
+
+@export("bow_v6_fill_orbs")
+pub fn bow_v6_fill_orbs(h: u64, out: Option<std.ffi.MutPtr<BowOrb>>, max_o: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } { ffi_write_orbs(w, out, max_o) }
+    }) { Option.Some(v) => v, Option.None => 0u32 }
+}
+
+@export("bow_v6_fill_popups")
+pub fn bow_v6_fill_popups(h: u64, out: Option<std.ffi.MutPtr<BowPopup>>, max_p: u32) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } { ffi_write_popups(w, out, max_p) }
+    }) { Option.Some(v) => v, Option.None => 0u32 }
+}
+
+/// Fills all 5 world-item arrays in one call. Returns packed counts:
+/// `shrines:3 | nodes:5 | relics:4 | orbs:9 | popups:6` (bits 0..26).
+@export("bow_v6_fill_world_items")
+pub fn bow_v6_fill_world_items(
+    h: u64,
+    shrines: Option<std.ffi.MutPtr<BowShrine>>,
+    max_s: u32,
+    nodes: Option<std.ffi.MutPtr<BowShrineNode>>,
+    max_n: u32,
+    relics: Option<std.ffi.MutPtr<BowRelic>>,
+    max_r: u32,
+    orbs: Option<std.ffi.MutPtr<BowOrb>>,
+    max_o: u32,
+    popups: Option<std.ffi.MutPtr<BowPopup>>,
+    max_p: u32,
+) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } {
+            let ns: u32 = ffi_write_shrines(w, shrines, max_s)
+            let nn: u32 = ffi_write_nodes(w, nodes, max_n)
+            let nr: u32 = ffi_write_relics(w, relics, max_r)
+            let no: u32 = ffi_write_orbs(w, orbs, max_o)
+            let np: u32 = ffi_write_popups(w, popups, max_p)
+            (ns & 0x7u32)
+                | ((nn & 0x1Fu32) << 3u32)
+                | ((nr & 0xFu32) << 8u32)
+                | ((no & 0x1FFu32) << 12u32)
+                | ((np & 0x3Fu32) << 21u32)
+        }
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_fill_audio")
+pub fn bow_v6_fill_audio(
+    h: u64,
+    out_frame: Option<std.ffi.MutPtr<BowAudioFrame>>,
+    out_evts: Option<std.ffi.MutPtr<BowAudioEvent>>,
+    max_evts: u32,
+) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box<WorldV3, u32>(h, |w: WorldV3| -> u32 {
+        provide { std.Unsafe } {
+            match out_frame {
+                Option.Some(fp) => {
+                    if fp.raw() != 0u64 {
+                        let af: BowAudioFrame = w.audio_frame
+                        fp.write(move af)
+                    }
+                },
+                Option.None => {},
+            }
+            match out_evts {
+                Option.Some(ep) => {
+                    if ep.raw() == 0u64 || max_evts == 0u32 { return 0u32 }
+                    let buf: [BowAudioEvent; 64] = [zero_audio_event(); 64]
+                    let total: u32 = AudioQueue.compact(w.audio, mut buf)
+                    let n: u32 = if total < max_evts { total } else { max_evts }
+                    let i: u32 = 0u32
+                    while i < n {
+                        let ev: BowAudioEvent = buf[i.to_u64()]
+                        ep.write_at(i.to_u64(), move ev)
+                        i += 1u32
+                    }
+                    n
+                },
+                Option.None => 0u32,
+            }
+        }
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_export_save")
+pub fn bow_v6_export_save(h: u64, out_save: Option<std.ffi.MutPtr<BowSaveState>>) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        match out_save {
+            Option.Some(p) => {
+                if p.raw() == 0u64 { return 0u32 }
+                let sv: BowSaveState = WorldV3.export_save(mut w)
+                provide { std.Unsafe } { p.write(move sv) }
+                1u32
+            },
+            Option.None => 0u32,
+        }
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_import_save")
+pub fn bow_v6_import_save(h: u64, in_save: Option<std.ffi.Ptr<BowSaveState>>) -> u32 {
+    if h == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(h, |mut w: WorldV3| -> u32 {
+        match in_save {
+            Option.Some(p) => {
+                if p.raw() == 0u64 { return 0u32 }
+                let sv: BowSaveState = provide { std.Unsafe } { p.read() }
+                if WorldV3.import_save(mut w, sv) { 1u32 } else { 0u32 }
+            },
+            Option.None => 0u32,
+        }
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}

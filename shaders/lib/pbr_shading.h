@@ -442,65 +442,85 @@ inline PbrSample pbr_sample_hex_grad(
         v2 = vid + float2(0.0f, 1.0f);
     }
 
-    float3 h0 = pbrs_hash23(v0);
-    float3 h1 = pbrs_hash23(v1);
-    float3 h2 = pbrs_hash23(v2);
+    /* Skip negligible simplex corners (explicit gradient2d keeps branching quad-safe).
+     * At contrast >= 0.45 (exp_k >= 3.7), w < 0.12 contributes < 0.5% after sharpening. */
+    const float skip_w = (contrast >= 0.45f) ? 0.12f : 0.02f;
+    half4 aa0 = half4(0.0h), aa1 = half4(0.0h), aa2 = half4(0.0h);
+    half4 nr0 = half4(0.5h, 0.5h, 0.5h, 0.5h);
+    half4 nr1 = half4(0.5h, 0.5h, 0.5h, 0.5h);
+    half4 nr2 = half4(0.5h, 0.5h, 0.5h, 0.5h);
+    half3 n0  = half3(0.0h, 0.0h, 1.0h);
+    half3 n1  = half3(0.0h, 0.0h, 1.0h);
+    half3 n2  = half3(0.0h, 0.0h, 1.0h);
+    float3 w_act = float3(0.0f);
 
-    float a0 = (h0.z * 2.0f - 1.0f) * kPbrsPi * rot_strength;
-    float a1 = (h1.z * 2.0f - 1.0f) * kPbrsPi * rot_strength;
-    float a2 = (h2.z * 2.0f - 1.0f) * kPbrsPi * rot_strength;
-    float c0 = cos(a0), s0 = sin(a0);
-    float c1 = cos(a1), s1 = sin(a1);
-    float c2 = cos(a2), s2 = sin(a2);
+    if (w.x >= skip_w) {
+        float3 h0 = pbrs_hash23(v0);
+        float a0 = (h0.z * 2.0f - 1.0f) * kPbrsPi * rot_strength;
+        float c0 = cos(a0), s0 = sin(a0);
+        float2 uv0 = pbrs_rot2(uv, c0, s0) + h0.xy;
+        gradient2d g0(pbrs_rot2(ddx_uv, c0, s0), pbrs_rot2(ddy_uv, c0, s0));
+        aa0 = half4(albedo_ao.sample(samp, uv0, layer, g0));
+        nr0 = half4(nrm_rh.sample(samp, uv0, layer, g0));
+        float3 tn = pbr_unpack_normal_rg(float2(nr0.rg));
+        tn.xy = pbrs_rot2_inv(tn.xy, c0, s0);
+        n0 = half3(tn);
+        w_act.x = w.x;
+    }
+    if (w.y >= skip_w) {
+        float3 h1 = pbrs_hash23(v1);
+        float a1 = (h1.z * 2.0f - 1.0f) * kPbrsPi * rot_strength;
+        float c1 = cos(a1), s1 = sin(a1);
+        float2 uv1 = pbrs_rot2(uv, c1, s1) + h1.xy;
+        gradient2d g1(pbrs_rot2(ddx_uv, c1, s1), pbrs_rot2(ddy_uv, c1, s1));
+        aa1 = half4(albedo_ao.sample(samp, uv1, layer, g1));
+        nr1 = half4(nrm_rh.sample(samp, uv1, layer, g1));
+        float3 tn = pbr_unpack_normal_rg(float2(nr1.rg));
+        tn.xy = pbrs_rot2_inv(tn.xy, c1, s1);
+        n1 = half3(tn);
+        w_act.y = w.y;
+    }
+    if (w.z >= skip_w) {
+        float3 h2 = pbrs_hash23(v2);
+        float a2 = (h2.z * 2.0f - 1.0f) * kPbrsPi * rot_strength;
+        float c2 = cos(a2), s2 = sin(a2);
+        float2 uv2 = pbrs_rot2(uv, c2, s2) + h2.xy;
+        gradient2d g2(pbrs_rot2(ddx_uv, c2, s2), pbrs_rot2(ddy_uv, c2, s2));
+        aa2 = half4(albedo_ao.sample(samp, uv2, layer, g2));
+        nr2 = half4(nrm_rh.sample(samp, uv2, layer, g2));
+        float3 tn = pbr_unpack_normal_rg(float2(nr2.rg));
+        tn.xy = pbrs_rot2_inv(tn.xy, c2, s2);
+        n2 = half3(tn);
+        w_act.z = w.z;
+    }
 
-    float2 uv0 = pbrs_rot2(uv, c0, s0) + h0.xy;
-    float2 uv1 = pbrs_rot2(uv, c1, s1) + h1.xy;
-    float2 uv2 = pbrs_rot2(uv, c2, s2) + h2.xy;
+    /* Height-aware sharpened weights + Heitz & Neyret variance-preserving blend (FP16). */
+    half3 wb = half3(pbrs_hex_weights(w_act, float3(float(nr0.a), float(nr1.a), float(nr2.a)), contrast));
+    half  inv_std = rsqrt(max(dot(wb, wb), 1e-3h));
+    half  c_sat   = half(saturate(contrast));
+    half  var_k   = mix(1.0h, inv_std, c_sat * 0.85h);
 
-    gradient2d g0(pbrs_rot2(ddx_uv, c0, s0), pbrs_rot2(ddy_uv, c0, s0));
-    gradient2d g1(pbrs_rot2(ddx_uv, c1, s1), pbrs_rot2(ddy_uv, c1, s1));
-    gradient2d g2(pbrs_rot2(ddx_uv, c2, s2), pbrs_rot2(ddy_uv, c2, s2));
+    half4 aa_out = aa0 * wb.x + aa1 * wb.y + aa2 * wb.z;
+    half2 rh_out = nr0.ba * wb.x + nr1.ba * wb.y + nr2.ba * wb.z;
 
-    float4 aa0 = albedo_ao.sample(samp, uv0, layer, g0);
-    float4 aa1 = albedo_ao.sample(samp, uv1, layer, g1);
-    float4 aa2 = albedo_ao.sample(samp, uv2, layer, g2);
-
-    float4 nr0 = nrm_rh.sample(samp, uv0, layer, g0);
-    float4 nr1 = nrm_rh.sample(samp, uv1, layer, g1);
-    float4 nr2 = nrm_rh.sample(samp, uv2, layer, g2);
-
-    float3 n0 = pbr_unpack_normal_rg(nr0.rg);
-    float3 n1 = pbr_unpack_normal_rg(nr1.rg);
-    float3 n2 = pbr_unpack_normal_rg(nr2.rg);
-    n0.xy = pbrs_rot2_inv(n0.xy, c0, s0);
-    n1.xy = pbrs_rot2_inv(n1.xy, c1, s1);
-    n2.xy = pbrs_rot2_inv(n2.xy, c2, s2);
-
-    /* Height-aware sharpened weights + Heitz & Neyret variance-preserving blend. */
-    float3 wb = pbrs_hex_weights(w, float3(nr0.a, nr1.a, nr2.a), contrast);
-    float  inv_std = rsqrt(max(dot(wb, wb), 1e-4f));
-    float  var_k   = mix(1.0f, inv_std, saturate(contrast) * 0.85f);
-
-    /* Single L1-cached 1x1 mean-mip fetch for unbiased variance preservation. */
-    float4 aa_mean = albedo_ao.sample(samp, float2(0.5f), layer, level(kPbrTexMeanMip));
-    float4 nr_mean = nrm_rh.sample(samp, float2(0.5f), layer, level(kPbrTexMeanMip));
-
-    float4 aa_lin = aa0 * wb.x + aa1 * wb.y + aa2 * wb.z;
-    float4 aa_out = aa_mean + (aa_lin - aa_mean) * var_k;
-
-    float2 rh_lin = nr0.ba * wb.x + nr1.ba * wb.y + nr2.ba * wb.z;
-    float2 rh_out = nr_mean.ba + (rh_lin - nr_mean.ba) * var_k;
+    /* Fetch 1x1 mean mip only in blend zones where variance preservation actually acts. */
+    if (var_k > 1.03h) {
+        half4 aa_mean = half4(albedo_ao.sample(samp, float2(0.5f), layer, level(kPbrTexMeanMip)));
+        half2 rh_mean = half2(nrm_rh.sample(samp, float2(0.5f), layer, level(kPbrTexMeanMip)).ba);
+        aa_out = aa_mean + (aa_out - aa_mean) * var_k;
+        rh_out = rh_mean + (rh_out - rh_mean) * var_k;
+    }
 
     /* Tangent normal XY is zero-mean; boost XY slightly to preserve bump variance. */
-    float2 n_xy = (n0.xy * wb.x + n1.xy * wb.y + n2.xy * wb.z) * mix(1.0f, inv_std, saturate(contrast) * 0.65f);
-    float  n_z  = n0.z * wb.x + n1.z * wb.y + n2.z * wb.z;
+    half2 n_xy = (n0.xy * wb.x + n1.xy * wb.y + n2.xy * wb.z) * mix(1.0h, inv_std, c_sat * 0.65h);
+    half  n_z  = n0.z * wb.x + n1.z * wb.y + n2.z * wb.z;
 
     PbrSample out;
-    out.albedo    = saturate(aa_out.rgb);
-    out.ao        = saturate(aa_out.a);
-    out.normal_ts = pbr_safe_normalize(float3(n_xy, max(n_z, 0.05f)), float3(0.0f, 0.0f, 1.0f));
-    out.roughness = clamp(rh_out.x, kPbrMinRoughness, kPbrMaxRoughness);
-    out.height    = saturate(rh_out.y);
+    out.albedo    = float3(saturate(aa_out.rgb));
+    out.ao        = float(saturate(aa_out.a));
+    out.normal_ts = pbr_safe_normalize(float3(float2(n_xy), max(float(n_z), 0.05f)), float3(0.0f, 0.0f, 1.0f));
+    out.roughness = clamp(float(rh_out.x), kPbrMinRoughness, kPbrMaxRoughness);
+    out.height    = float(saturate(rh_out.y));
     return out;
 }
 
@@ -626,10 +646,9 @@ inline PbrTriplanarSample pbr_sample_triplanar(
     bool                   use_whiteout    = false
 ) {
     float3 N  = pbr_safe_normalize(n_ws, float3(0.0f, 1.0f, 0.0f));
-    float3 bw = pow(max(abs(N), float3(1e-4f)), float3(max(sharpness, 0.5f)));
-    bw /= max(bw.x + bw.y + bw.z, 1e-5f);
+    float3 aN = abs(N);
 
-    /* Compute derivatives before axis-sign flip so 2x2 quads never spike mips. */
+    /* Compute derivatives before any branch or axis-sign flip so 2x2 quads never spike mips. */
     float3 p  = wp * scale;
     float3 dx = dfdx(p);
     float3 dy = dfdy(p);
@@ -638,45 +657,94 @@ inline PbrTriplanarSample pbr_sample_triplanar(
                         N.y < 0.0f ? -1.0f : 1.0f,
                         N.z < 0.0f ? -1.0f : 1.0f);
 
-    float2 uv_x = float2(p.z * sgn.x, p.y);
-    float2 uv_y = float2(p.x * sgn.y, p.z);
-    float2 uv_z = float2(-p.x * sgn.z, p.y);
+    /* Dominant-axis fast path (3x fewer TMU fetches on walls, decks, steps & flat faces). */
+    float max_a = max(aN.x, max(aN.y, aN.z));
+    if (max_a > 0.82f) {
+        PbrSample s;
+        float3 n_out;
+        if (aN.y >= aN.x && aN.y >= aN.z) {
+            s = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                   float2(p.x * sgn.y, p.z),
+                                   float2(dx.x * sgn.y, dx.z), float2(dy.x * sgn.y, dy.z), layer);
+            float3 tn = pbr_scale_normal_ts(s.normal_ts, normal_strength);
+            tn.x *= sgn.y;
+            float3 b = use_whiteout ? float3(tn.xy + N.xz, abs(tn.z) * N.y) : float3(tn.xy + N.xz, N.y);
+            n_out = b.xzy;
+        } else if (aN.x >= aN.z) {
+            s = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                   float2(p.z * sgn.x, p.y),
+                                   float2(dx.z * sgn.x, dx.y), float2(dy.z * sgn.x, dy.y), layer);
+            float3 tn = pbr_scale_normal_ts(s.normal_ts, normal_strength);
+            tn.x *= sgn.x;
+            float3 b = use_whiteout ? float3(tn.xy + N.zy, abs(tn.z) * N.x) : float3(tn.xy + N.zy, N.x);
+            n_out = b.zyx;
+        } else {
+            s = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                   float2(-p.x * sgn.z, p.y),
+                                   float2(-dx.x * sgn.z, dx.y), float2(-dy.x * sgn.z, dy.y), layer);
+            float3 tn = pbr_scale_normal_ts(s.normal_ts, normal_strength);
+            tn.x *= -sgn.z;
+            n_out = use_whiteout ? float3(tn.xy + N.xy, abs(tn.z) * N.z) : float3(tn.xy + N.xy, N.z);
+        }
+        PbrTriplanarSample out;
+        out.albedo    = s.albedo;
+        out.ao        = saturate(s.ao);
+        out.roughness = clamp(s.roughness, kPbrMinRoughness, kPbrMaxRoughness);
+        out.height    = saturate(s.height);
+        out.normal_ws = pbr_safe_normalize(n_out, N);
+        return out;
+    }
 
-    float2 dx_x = float2(dx.z * sgn.x, dx.y),  dy_x = float2(dy.z * sgn.x, dy.y);
-    float2 dx_y = float2(dx.x * sgn.y, dx.z),  dy_y = float2(dy.x * sgn.y, dy.z);
-    float2 dx_z = float2(-dx.x * sgn.z, dx.y), dy_z = float2(-dy.x * sgn.z, dy.y);
+    float3 bw = pow(max(aN, float3(1e-4f)), float3(max(sharpness, 0.5f)));
+    bw = select(float3(0.0f), bw, bw > float3(0.02f * (bw.x + bw.y + bw.z)));
+    bw /= max(bw.x + bw.y + bw.z, 1e-5f);
 
-    PbrSample sx = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp, uv_x, dx_x, dy_x, layer);
-    PbrSample sy = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp, uv_y, dx_y, dy_y, layer);
-    PbrSample sz = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp, uv_z, dx_z, dy_z, layer);
+    float3 acc_alb = float3(0.0f);
+    float  acc_ao  = 0.0f;
+    float  acc_r   = 0.0f;
+    float  acc_h   = 0.0f;
+    float3 acc_n   = float3(0.0f);
 
-    float3 tnx = pbr_scale_normal_ts(sx.normal_ts, normal_strength);
-    float3 tny = pbr_scale_normal_ts(sy.normal_ts, normal_strength);
-    float3 tnz = pbr_scale_normal_ts(sz.normal_ts, normal_strength);
-
-    /* Undo UV-mirror sign on tangent X. */
-    tnx.x *= sgn.x;
-    tny.x *= sgn.y;
-    tnz.x *= -sgn.z;
-
-    if (use_whiteout) {
-        tnx = float3(tnx.xy + N.zy, abs(tnx.z) * N.x);
-        tny = float3(tny.xy + N.xz, abs(tny.z) * N.y);
-        tnz = float3(tnz.xy + N.xy, abs(tnz.z) * N.z);
-    } else {
-        /* UDN blend: crisp, artifact-free on steep alpine cliffs & boulders. */
-        tnx = float3(tnx.xy + N.zy, N.x);
-        tny = float3(tny.xy + N.xz, N.y);
-        tnz = float3(tnz.xy + N.xy, N.z);
+    if (bw.x > 0.0f) {
+        PbrSample sx = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                          float2(p.z * sgn.x, p.y),
+                                          float2(dx.z * sgn.x, dx.y), float2(dy.z * sgn.x, dy.y), layer);
+        float3 tnx = pbr_scale_normal_ts(sx.normal_ts, normal_strength);
+        tnx.x *= sgn.x;
+        tnx = use_whiteout ? float3(tnx.xy + N.zy, abs(tnx.z) * N.x) : float3(tnx.xy + N.zy, N.x);
+        acc_alb += sx.albedo * bw.x; acc_ao += sx.ao * bw.x;
+        acc_r   += sx.roughness * bw.x; acc_h += sx.height * bw.x;
+        acc_n   += tnx.zyx * bw.x;
+    }
+    if (bw.y > 0.0f) {
+        PbrSample sy = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                          float2(p.x * sgn.y, p.z),
+                                          float2(dx.x * sgn.y, dx.z), float2(dy.x * sgn.y, dy.z), layer);
+        float3 tny = pbr_scale_normal_ts(sy.normal_ts, normal_strength);
+        tny.x *= sgn.y;
+        tny = use_whiteout ? float3(tny.xy + N.xz, abs(tny.z) * N.y) : float3(tny.xy + N.xz, N.y);
+        acc_alb += sy.albedo * bw.y; acc_ao += sy.ao * bw.y;
+        acc_r   += sy.roughness * bw.y; acc_h += sy.height * bw.y;
+        acc_n   += tny.xzy * bw.y;
+    }
+    if (bw.z > 0.0f) {
+        PbrSample sz = pbr_sample_uv_grad(albedo_ao, nrm_rh, samp,
+                                          float2(-p.x * sgn.z, p.y),
+                                          float2(-dx.x * sgn.z, dx.y), float2(-dy.x * sgn.z, dy.y), layer);
+        float3 tnz = pbr_scale_normal_ts(sz.normal_ts, normal_strength);
+        tnz.x *= -sgn.z;
+        tnz = use_whiteout ? float3(tnz.xy + N.xy, abs(tnz.z) * N.z) : float3(tnz.xy + N.xy, N.z);
+        acc_alb += sz.albedo * bw.z; acc_ao += sz.ao * bw.z;
+        acc_r   += sz.roughness * bw.z; acc_h += sz.height * bw.z;
+        acc_n   += tnz.xyz * bw.z;
     }
 
     PbrTriplanarSample out;
-    out.albedo    = sx.albedo * bw.x + sy.albedo * bw.y + sz.albedo * bw.z;
-    out.ao        = saturate(sx.ao * bw.x + sy.ao * bw.y + sz.ao * bw.z);
-    out.roughness = clamp(sx.roughness * bw.x + sy.roughness * bw.y + sz.roughness * bw.z,
-                          kPbrMinRoughness, kPbrMaxRoughness);
-    out.height    = saturate(sx.height * bw.x + sy.height * bw.y + sz.height * bw.z);
-    out.normal_ws = pbr_safe_normalize(tnx.zyx * bw.x + tny.xzy * bw.y + tnz.xyz * bw.z, N);
+    out.albedo    = acc_alb;
+    out.ao        = saturate(acc_ao);
+    out.roughness = clamp(acc_r, kPbrMinRoughness, kPbrMaxRoughness);
+    out.height    = saturate(acc_h);
+    out.normal_ws = pbr_safe_normalize(acc_n, N);
     return out;
 }
 

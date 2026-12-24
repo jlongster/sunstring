@@ -75,7 +75,7 @@ fn zero_horde_header() -> ecs_core.HordeBatchHeader {
     ecs_core.HordeBatchHeader {
         tick: 0u32, flags: 0u32, target_count: 0u32, active_cap: 0u32,
         delta_count: 0u32, arrow_count: 0u32, blast_count: 0u32, vortex_count: 0u32,
-        attach_count: 0u32, seed: 0u32, bulk_seed_count: 0u32, pad0: 0u32,
+        attach_count: 0u32, seed: 0u32, bulk_seed_count: 0u32, bulk_ally_count: 0u32,
         sim_dt: 0.0f32, sim_time: 0.0f32, lod_bias: 0.0f32, player_radius: PLAYER_RADIUS,
     }
 }
@@ -132,6 +132,86 @@ pub struct WorldV3 {
     pub arrow_meta: [ArrowMeta; 64],
     pub vfx_batch: vfx_core.VfxBatch,
     pub horde_batch: ecs_core.HordeBatch,
+    // v6 (SUNSTRING) full-game state
+    pub story: StoryState,
+    pub mood: MoodController,
+    pub shrines: ShrineSystem,
+    pub mods: PlayerMods,
+    pub orbs: OrbRing,
+    pub rpg: PlayerRpg,
+    pub boss: BossState,
+    pub audio: AudioQueue,
+    pub audio_frame: BowAudioFrame,
+    pub hud: BowHudState,
+    pub save_meta: BowSaveState,
+    pub orrery_hits: u32,
+    pub total_shots: u32,
+    pub total_hits: u32,
+    pub crit_hits: u32,
+    pub combos_triggered: u32,
+    pub prev_perfect: u32,
+    pub has_ally_override: u32,
+    pub story_ally_override: u32,
+    pub siphon_used: f32,
+    pub wind_active_s: f32,
+    pub dash_sim_t: f32,
+    pub dash_sim_vx: f32,
+    pub dash_sim_vz: f32,
+    pub focus_blend: f32,
+    // Wave 8 editor state (zero-alloc on warm path)
+    pub ed_ctrl: BowEdCtrl,
+    pub ed_tags: [u32; 64],
+    pub ed_shrines: [BowEdShrine; 16],
+    pub ed_shrine_count: u32,
+    pub ed_vfx_dirty: u32,
+    pub ed_terr_delta: Vec<f32>,
+    pub ed_vfx_catalog: [vfx_core.VfxEffectDesc; 128],
+}
+
+pub fn v6_zero_hud_state() -> BowHudState {
+    BowHudState {
+        mode: BOW_MODE_SANDBOX, prev_mode: BOW_MODE_SANDBOX, chapter: 1u32, hud_flags: 0u32,
+        hp: 100.0f32, max_hp: 100.0f32, hp_trail: 100.0f32, stamina: 100.0f32,
+        focus: 100.0f32, max_focus: 100.0f32, focus_time_blend: 0.0f32, dash_cd: 0.0f32,
+        blink_cd: 0.0f32, cam_roll: 0.0f32, dash_charges: 2u32, arrow_kind: 0u32,
+        arrow_cd_s: [0.0f32; 6], arrow_meta: [0u32; 6],
+        unlocked_mask: BOW_ARROW_MASK_ALL, shrines_lit_mask: 0u32, relics_mask: 0u32,
+        active_shrine_idx: BOW_INDEX_NONE,
+        run_flags: 0u32, ally_count: 0u32, freed_count: 0u32, score: 0u32,
+        wp_x: 0.0f32, wp_y: 0.0f32, wp_z: 0.0f32, wp_dist: 0.0f32,
+        toast_id: 0u32, toast_timer: 0.0f32, lore_id: 0u32, lore_timer: 0.0f32,
+        prompt_id: 0u32, prompt_timer: 0.0f32, chapter_timer: 0.0f32, title_swoop: 1.0f32,
+        dmg_dir: [0.0f32; 4], dmg_alpha: [0.0f32; 4],
+        boss_active: 0u32, boss_phase: BOSS_PHASE_IDLE, boss_hp_frac: 0.0f32, trauma: 0.0f32,
+        combo: 1u32, combo_timer: 0.0f32, grade: BOW_GRADE_NONE, elapsed_s: 0.0f32,
+    }
+}
+
+/// Dawn Ally awakening curve: 1st=60, 2nd=180, 3rd=500, 4th/Finale=2,500.
+pub fn v6_dawn_allies_for_lit(lit_count: u32) -> u32 {
+    if lit_count == 0u32 { 0u32 }
+    else if lit_count == 1u32 { 60u32 }
+    else if lit_count == 2u32 { 180u32 }
+    else if lit_count == 3u32 { 500u32 }
+    else { 2500u32 }
+}
+
+/// Story-mode calm-to-epic Rift horde pacing:
+/// 0 on opening overlook -> 10 first skirmish -> 60 -> 180 -> 450 -> 1,200 -> 8,000 Act III clash!
+pub fn v6_story_rift_target(story: StoryState, boss: BossState, pz: f32) -> u32 {
+    if story.mode == BOW_MODE_VICTORY { return 0u32 }
+    if boss.phase == BOSS_PHASE_DAWN || boss.phase == BOSS_PHASE_PEACE { return 0u32 }
+    if story.shrines_lit_count >= 4u32 || story.finale_active != 0u32 || BossState.is_active(boss) {
+        return 8000u32
+    }
+    if story.shrines_lit_count == 3u32 { return 1200u32 }
+    if story.shrines_lit_count == 2u32 { return 450u32 }
+    if story.shrines_lit_count == 1u32 { return 180u32 }
+    if story.onb_beat == ONB_BEAT_DONE { return 60u32 }
+    if story.skirmish_spawned != 0u32 || story.l1_lit != 0u32 || pz < 18.0f32 {
+        return 10u32
+    }
+    0u32
 }
 
 fn v3_prop_aabb(p: BowProp, idx: u32) -> ecs_core.Aabb {
@@ -301,7 +381,22 @@ pub fn WorldV3.init(seed: u32, initial_horde: u32, vfx_on: u32) -> WorldV3 {
     let start_x: f32 = sim.px
     let start_z: f32 = sim.pz
 
-    WorldV3 {
+    // Default to SANDBOX so all 6 arrows & v3/bench/shot flows work immediately;
+    // host_mac.m calls bow_v6_set_mode(TITLE) on normal windowed launch.
+    let story: StoryState = StoryState.init()
+    StoryState.skip_title(mut story, true)
+    let mood: MoodController = MoodController.init(seed, BOW_MOOD_GOLDEN_HOUR)
+    let shrines: ShrineSystem = ShrineSystem.init()
+    let mods: PlayerMods = PlayerMods.base()
+    let orbs: OrbRing = OrbRing.init(seed)
+    let rpg: PlayerRpg = PlayerRpg.init()
+    rpg.unlocked_mask = BOW_ARROW_MASK_ALL
+    let boss: BossState = BossState.init(seed)
+    let audio: AudioQueue = AudioQueue.init()
+    let ed_sh: ([BowEdShrine; 16], u32) = ed_sync_shrines_from_game(shrines)
+    let ed_terr_delta: Vec<f32> = Vec.with_capacity(0u64)
+
+    let w: WorldV3 = WorldV3 {
         sim: sim,
         orrery: orrery,
         combat: combat,
@@ -332,7 +427,41 @@ pub fn WorldV3.init(seed: u32, initial_horde: u32, vfx_on: u32) -> WorldV3 {
         arrow_meta: [zero_arrow_meta(); 64],
         vfx_batch: vfx_core.VfxBatch.zero(),
         horde_batch: zero_horde_batch(),
+        story: story,
+        mood: mood,
+        shrines: shrines,
+        mods: mods,
+        orbs: orbs,
+        rpg: rpg,
+        boss: boss,
+        audio: audio,
+        audio_frame: zero_audio_frame(),
+        hud: v6_zero_hud_state(),
+        save_meta: save_default(seed),
+        orrery_hits: 0u32,
+        total_shots: 0u32,
+        total_hits: 0u32,
+        crit_hits: 0u32,
+        combos_triggered: 0u32,
+        prev_perfect: 0u32,
+        has_ally_override: 0u32,
+        story_ally_override: 0u32,
+        siphon_used: 0.0f32,
+        wind_active_s: 0.0f32,
+        dash_sim_t: 0.0f32,
+        dash_sim_vx: 0.0f32,
+        dash_sim_vz: 0.0f32,
+        focus_blend: 0.0f32,
+        ed_ctrl: default_ed_ctrl(),
+        ed_tags: [0u32; 64],
+        ed_shrines: ed_sh.0,
+        ed_shrine_count: ed_sh.1,
+        ed_vfx_dirty: 0u32,
+        ed_terr_delta: move ed_terr_delta,
+        ed_vfx_catalog: cat,
     }
+    v6_refresh_hud(mut w, false)
+    w
 }
 
 pub fn WorldV3.set_pose(mut w: WorldV3, x: f32, z: f32, yaw_rad: f32, pitch_rad: f32) {
@@ -351,11 +480,588 @@ pub fn WorldV3.bake_terrain_sdf(w: WorldV3) -> Vec<f32> {
 }
 
 pub fn WorldV3.set_arrow_kind(mut w: WorldV3, kind: u32) {
+    if kind >= ARROW_KIND_COUNT_V6 { return }
+    if w.story.mode == BOW_MODE_STORY && (w.story.unlocked_mask & (1u32 << kind)) == 0u32 {
+        return
+    }
     CombatState.select_arrow(mut w.combat, kind)
+    let _ok: bool = PlayerRpg.select_arrow(mut w.rpg, kind)
 }
 
 pub fn WorldV3.set_horde_target(mut w: WorldV3, count: u32) {
     HordeDirector.set_target(mut w.director, count)
+}
+
+fn v6_sync_progression(mut w: WorldV3) {
+    let lit_mask: u32 = w.shrines.shrines_lit_mask | w.story.shrines_lit_mask
+    let rel_mask: u32 = w.shrines.relics_mask | w.story.relics_mask
+    let sec_mask: u32 = w.shrines.secrets_mask | w.story.secrets_mask
+    w.mods = PlayerMods.rebuild(rel_mask, lit_mask, sec_mask, 0u32)
+    let lit_cnt: u32 = story_popcount(lit_mask)
+    let base_hp: f32 = STORY_BASE_MAX_HP + lit_cnt.to_f32() * STORY_HP_PER_SHRINE
+    let rel_hp: f32 = if w.mods.max_hp > base_hp { w.mods.max_hp - base_hp } else { 0.0f32 }
+    let rel_foc: f32 = if w.mods.max_focus > 100.0f32 { w.mods.max_focus - 100.0f32 } else { 0.0f32 }
+    PlayerRpg.set_bonuses(mut w.rpg, lit_cnt, rel_hp, rel_foc)
+    let um: u32 = if w.story.mode == BOW_MODE_SANDBOX {
+        BOW_ARROW_MASK_ALL
+    } else {
+        let m: u32 = w.story.unlocked_mask | w.shrines.unlocked_arrow_mask | (1u32 << ARROW_STARLIGHT)
+        if lit_cnt >= 4u32 { m | (1u32 << ARROW_RIME) } else { m }
+    }
+    w.story.unlocked_mask = um
+    w.shrines.unlocked_arrow_mask = um
+    w.rpg.unlocked_mask = um
+    if (um & (1u32 << w.combat.arrow_kind)) == 0u32 {
+        w.combat.arrow_kind = ARROW_STARLIGHT
+        w.rpg.active_arrow = ARROW_STARLIGHT
+    }
+    w.save_meta.ever_relics = w.save_meta.ever_relics | rel_mask
+}
+
+fn v6_sync_story_armies(mut w: WorldV3) {
+    if w.story.mode == BOW_MODE_TITLE {
+        if w.director.title_flock == 0u32 {
+            HordeDirector.set_title_flock(mut w.director, true)
+        }
+        return
+    }
+    if w.story.mode == BOW_MODE_VICTORY {
+        let ally_v: u32 = if w.has_ally_override != 0u32 { w.story_ally_override } else { 2500u32 }
+        HordeDirector.set_story_targets(mut w.director, 0u32, ally_v)
+        return
+    }
+    if w.story.mode != BOW_MODE_STORY { return }
+    let rift: u32 = v6_story_rift_target(w.story, w.boss, w.sim.pz)
+    let ally: u32 = if w.has_ally_override != 0u32 {
+        w.story_ally_override
+    } else {
+        let lit: u32 = story_popcount(w.story.shrines_lit_mask | w.shrines.shrines_lit_mask)
+        if w.story.finale_active != 0u32 || BossState.is_active(w.boss) { 2500u32 } else { v6_dawn_allies_for_lit(lit) }
+    }
+    HordeDirector.set_story_targets(mut w.director, rift, ally)
+}
+
+fn v6_respawn_player(mut w: WorldV3) {
+    let rp: StoryRespawn = StoryState.respawn_at_shrine(mut w.story, w.sim.px, w.sim.pz)
+    if rp.valid != 0u32 {
+        Sim.set_pose(mut w.sim, rp.x, rp.z, rp.yaw, rp.pitch)
+    } else {
+        let cp: StoryRespawn = StoryState.nearest_checkpoint(w.story, w.sim.px, w.sim.pz)
+        Sim.set_pose(mut w.sim, cp.x, cp.z, cp.yaw, cp.pitch)
+        w.story.mode = BOW_MODE_STORY
+    }
+    PlayerRpg.respawn(mut w.rpg)
+    ShrineSystem.on_player_respawn(mut w.shrines)
+    if BossState.is_active(w.boss) {
+        BossState.respawn_checkpoint(mut w.boss)
+    }
+    CombatState.reset_cooldowns(mut w.combat)
+    w.dash_sim_t = 0.0f32
+    w.focus_blend = 0.0f32
+    v6_sync_progression(mut w)
+}
+
+fn v6_emit_shrine_purify_vfx(mut w: WorldV3, x: f32, y: f32, z: f32) {
+    if w.vfx_on == 0u32 { return }
+    let _b0: bool = vfx_core.VfxBatch.push_burst(
+        mut w.vfx_batch, mut w.vfx_state,
+        VFX_FX_SOLAR_EMBERS, 2400u32, VFX_PRIO_HERO, VFX_MAT_GOLD, VFX_CMD_SHELL,
+        x, y + 1.2f32, z, 2.2f32, 1.35f32,
+        0.0f32, 9.5f32, 0.0f32, 1.2f32,
+        0.0f32, 1.0f32, 0.0f32, 0.5f32,
+    )
+    let _b1: bool = vfx_core.VfxBatch.push_burst(
+        mut w.vfx_batch, mut w.vfx_state,
+        VFX_FX_ORRERY_SPARK, 360u32, VFX_PRIO_HERO, VFX_MAT_GOLD, 0u32,
+        x, y + 2.0f32, z, 1.6f32, 1.2f32,
+        0.0f32, 14.0f32, 0.0f32, 1.3f32,
+        0.0f32, 1.0f32, 0.0f32, 0.5f32,
+    )
+    let _pl: bool = vfx_core.VfxBatch.push_light_scored(
+        mut w.vfx_batch,
+        vfx_core.VfxProxyLight.make(x, y + 3.0f32, z, 36.0f32, 22.0f32, 17.5f32, 7.5f32, 2.5f32),
+        w.sim.px, w.sim.py + EYE_HEIGHT, w.sim.pz,
+    )
+}
+
+fn v6_on_shrine_purified(mut w: WorldV3, sid: u32) {
+    if sid >= BOW_MAX_SHRINES { return }
+    let _changed: bool = StoryState.on_shrine_purified(mut w.story, sid)
+    let _pd: (u32, u32) = StoryState.take_pending_dawn(mut w.story)
+    let sh: BowShrine = w.shrines.shrines[sid.to_u64()]
+    v6_sync_progression(mut w)
+    let _h: f32 = PlayerRpg.heal_frac(mut w.rpg, 1.0f32)
+    PlayerRpg.add_focus(mut w.rpg, w.rpg.max_focus)
+    PlayerRpg.reset_all_cooldowns(mut w.rpg)
+    CombatState.reset_cooldowns(mut w.combat)
+    OrbRing.spawn_purify_burst(mut w.orbs, sh.px, sh.py + 1.8f32, sh.pz, 12u32)
+    v6_emit_shrine_purify_vfx(mut w, sh.px, sh.py, sh.pz)
+    let _s1: bool = AudioQueue.emit_hero(mut w.audio, SFX_SHRINE_PURIFY, sh.px, sh.py + 2.0f32, sh.pz, 1.0f32, 1.0f32, sid.to_f32(), false, true)
+    let _s2: bool = AudioQueue.emit_hero(mut w.audio, SFX_DAWN_HORN, sh.px, sh.py + 2.0f32, sh.pz, 0.95f32, 1.0f32, w.story.shrines_lit_count.to_f32(), true, false)
+    let _hs: bool = CombatState.trigger_hitstop(mut w.combat, SHRINE_PURIFY_HITSTOP_S)
+    let _cl: bool = CombatState.push_blast(mut w.combat, ecs_core.BlastSlot {
+        x: sh.px, y: sh.py + 1.0f32, z: sh.pz, radius: SHRINE_CLEANSE_R,
+        impulse: 28.0f32,
+        kind_gen: ecs_core.pack_blast_kg(ecs_core.DEATH_CAUSE_SOLAR, 0u32, 400u32),
+        sparks: 4000u32, src_arrow: ecs_core.HORDE_SLOT_NIL,
+    })
+    if w.story.shrines_lit_count >= 4u32 && w.boss.phase == BOSS_PHASE_IDLE && w.story.mode == BOW_MODE_STORY {
+        StoryState.trigger_finale(mut w.story)
+        BossState.start_finale(mut w.boss, 4u32)
+        let _bp: bool = AudioQueue.emit_hero(mut w.audio, SFX_BOSS_PHASE, ORRERY_CX, ORRERY_CY, ORRERY_CZ, 1.0f32, 1.0f32, 1.0f32, true, true)
+    }
+    v6_sync_story_armies(mut w)
+}
+
+pub fn WorldV3.set_mode(mut w: WorldV3, mode: u32) -> u32 {
+    if mode >= BOW_MODE_COUNT { return 0u32 }
+    let prev: u32 = w.story.mode
+    if mode == BOW_MODE_TITLE {
+        StoryState.return_to_title(mut w.story)
+        w.has_ally_override = 0u32
+        HordeDirector.set_title_flock(mut w.director, true)
+        MoodController.snap(mut w.mood, BOW_MOOD_GOLDEN_HOUR)
+    } else if mode == BOW_MODE_STORY {
+        if prev == BOW_MODE_PAUSED && w.story.prev_mode == BOW_MODE_STORY {
+            let _tp: bool = StoryState.toggle_pause(mut w.story)
+        } else if prev == BOW_MODE_DEFEAT {
+            v6_respawn_player(mut w)
+        } else {
+            let swoop: bool = prev == BOW_MODE_TITLE
+            StoryState.start_story(mut w.story, swoop)
+            w.shrines = ShrineSystem.init()
+            w.rpg = PlayerRpg.init_story(1u32 << ARROW_STARLIGHT)
+            w.boss = BossState.init(w.sim.seed)
+            OrbRing.clear(mut w.orbs)
+            w.combat.arrow_kind = ARROW_STARLIGHT
+            w.orrery_hits = 0u32
+            w.total_shots = 0u32
+            w.total_hits = 0u32
+            w.crit_hits = 0u32
+            w.combos_triggered = 0u32
+            w.has_ally_override = 0u32
+            Sim.set_pose(mut w.sim, SPAWN_X, SPAWN_Z, STORY_SPAWN_YAW, STORY_SPAWN_PITCH)
+            HordeDirector.clear(mut w.director)
+            MoodController.snap(mut w.mood, BOW_MOOD_GOLDEN_HOUR)
+            v6_sync_progression(mut w)
+        }
+    } else if mode == BOW_MODE_SANDBOX {
+        if prev == BOW_MODE_PAUSED && w.story.prev_mode == BOW_MODE_SANDBOX {
+            let _tp: bool = StoryState.toggle_pause(mut w.story)
+        } else {
+            let was_title: bool = prev == BOW_MODE_TITLE || w.director.title_flock != 0u32
+            StoryState.start_sandbox(mut w.story, false)
+            w.story.unlocked_mask = BOW_ARROW_MASK_ALL
+            w.shrines.unlocked_arrow_mask = BOW_ARROW_MASK_ALL
+            w.rpg.unlocked_mask = BOW_ARROW_MASK_ALL
+            if was_title {
+                HordeDirector.set_title_flock(mut w.director, false)
+                if w.initial_horde > 0u32 {
+                    HordeDirector.set_target(mut w.director, w.initial_horde)
+                }
+            }
+        }
+    } else if mode == BOW_MODE_PAUSED {
+        if prev != BOW_MODE_PAUSED {
+            let ok: bool = StoryState.toggle_pause(mut w.story)
+            if !ok {
+                w.story.prev_mode = prev
+                w.story.mode = BOW_MODE_PAUSED
+            }
+        }
+    } else if mode == BOW_MODE_VICTORY {
+        let ok: bool = StoryState.complete_victory(mut w.story)
+        if !ok {
+            w.story.prev_mode = prev
+            w.story.mode = BOW_MODE_VICTORY
+            w.story.target_mood = BOW_MOOD_RADIANT_DAWN
+        }
+        MoodController.set_target(mut w.mood, BOW_MOOD_RADIANT_DAWN)
+        v6_sync_story_armies(mut w)
+        let _sv: bool = AudioQueue.emit_hero(mut w.audio, SFX_DAWN_HORN, ORRERY_CX, ORRERY_CY, ORRERY_CZ, 1.0f32, 1.0f32, 4.0f32, true, false)
+    } else if mode == BOW_MODE_DEFEAT {
+        let ok: bool = StoryState.on_player_death(mut w.story)
+        if !ok {
+            w.story.prev_mode = prev
+            w.story.mode = BOW_MODE_DEFEAT
+        }
+    }
+    v6_refresh_hud(mut w, false)
+    1u32
+}
+
+pub fn WorldV3.set_mood_override(mut w: WorldV3, mood_idx: i32) -> u32 {
+    if mood_idx < 0i32 {
+        MoodController.clear_override(mut w.mood)
+        return 1u32
+    }
+    let idx: u32 = mood_idx.to_u32()
+    if idx >= BOW_MOOD_COUNT { return 0u32 }
+    MoodController.set_override(mut w.mood, idx, 0.0f32)
+    1u32
+}
+
+pub fn WorldV3.set_ally_target(mut w: WorldV3, ally_count: u32) {
+    w.has_ally_override = 1u32
+    w.story_ally_override = ally_count
+    HordeDirector.set_ally_target(mut w.director, ally_count)
+    v6_refresh_hud(mut w, false)
+}
+
+pub fn WorldV3.jump_chapter(mut w: WorldV3, chapter_1_to_5: u32) -> u32 {
+    if chapter_1_to_5 < 1u32 || chapter_1_to_5 > 5u32 { return 0u32 }
+    StoryState.jump_to_chapter(mut w.story, chapter_1_to_5)
+    let sv: BowSaveState = save_default(w.sim.seed)
+    sv.shrines_lit = w.story.shrines_lit_mask
+    sv.shrines_puz = w.story.shrines_lit_mask
+    sv.arrow_mask = w.story.unlocked_mask
+    sv.relics_mask = w.story.relics_mask
+    sv.secrets_mask = w.story.secrets_mask
+    sv.cp_x = w.sim.px; sv.cp_y = w.sim.py; sv.cp_z = w.sim.pz; sv.cp_yaw = w.sim.yaw
+    w.shrines = ShrineSystem.init()
+    ShrineSystem.restore_from_save(mut w.shrines, sv)
+    v6_sync_progression(mut w)
+    MoodController.snap(mut w.mood, w.story.target_mood)
+    if chapter_1_to_5 >= 5u32 {
+        StoryState.trigger_finale(mut w.story)
+        BossState.start_finale(mut w.boss, 4u32)
+    } else {
+        w.boss = BossState.init(w.sim.seed)
+    }
+    w.has_ally_override = 0u32
+    v6_sync_story_armies(mut w)
+    v6_refresh_hud(mut w, false)
+    1u32
+}
+
+pub fn WorldV3.purify_shrine(mut w: WorldV3, idx: u32) -> u32 {
+    if idx >= BOW_MAX_SHRINES { return 0u32 }
+    let si: u64 = idx.to_u64()
+    let bit: u32 = 1u32 << idx
+    w.shrines.shrines_lit_mask = w.shrines.shrines_lit_mask | bit
+    w.shrines.shrines_puz_mask = w.shrines.shrines_puz_mask | bit
+    let sh: BowShrine = w.shrines.shrines[si]
+    sh.phase = SHRINE_PHASE_LIT
+    sh.progress = 1.0f32
+    sh.purity = 1.0f32
+    sh.beam_t = 1.0f32
+    sh.overdrive_s = SHRINE_OVERDRIVE_S
+    sh.node_mask = SHRINE_NODE_FULL_MASK
+    sh.flags = sh.flags | SHRINE_FLAG_PUZ_DONE | SHRINE_FLAG_CHECKPOINT
+    w.shrines.shrines[si] = sh
+    w.shrines.unlocked_arrow_mask = w.shrines.unlocked_arrow_mask | (1u32 << sh.unlock_arrow)
+    w.shrines.overdrive_arrow = sh.unlock_arrow
+    w.shrines.overdrive_s = SHRINE_OVERDRIVE_S
+    w.shrines.dawn_awakened = 1u32
+    w.shrines.intro_done = 1u32
+    w.shrines.cp_x = sh.px; w.shrines.cp_y = sh.py; w.shrines.cp_z = sh.pz; w.shrines.cp_yaw = sh.yaw
+    let base: u32 = idx * SHRINE_NODES_PER
+    let k: u32 = 0u32
+    while k < SHRINE_NODES_PER {
+        let ni: u64 = (base + k).to_u64()
+        let st: u32 = if idx == SHRINE_SPIRE { SNODE_STATE_BROKEN } else { SNODE_STATE_LIT }
+        w.shrines.nodes[ni].meta = snode_with_state(w.shrines.nodes[ni].meta, st)
+        k += 1u32
+    }
+    if w.shrines.shrines_lit_mask == SHRINE_ALL_MASK {
+        w.shrines.unlocked_arrow_mask = w.shrines.unlocked_arrow_mask | (1u32 << ARROW_RIME)
+        w.shrines.rime_attuned = 1u32
+    }
+    v6_on_shrine_purified(mut w, idx)
+    v6_refresh_hud(mut w, false)
+    1u32
+}
+
+pub fn WorldV3.unlock_all(mut w: WorldV3) {
+    StoryState.unlock_all(mut w.story)
+    if w.story.mode == BOW_MODE_SANDBOX {
+        w.story.chapter_timer = 0.0f32
+    }
+    w.shrines.unlocked_arrow_mask = BOW_ARROW_MASK_ALL
+    w.rpg.unlocked_mask = BOW_ARROW_MASK_ALL
+    PlayerRpg.reset_all_cooldowns(mut w.rpg)
+    CombatState.reset_cooldowns(mut w.combat)
+    v6_refresh_hud(mut w, false)
+}
+
+pub fn WorldV3.trigger_boss_phase(mut w: WorldV3, phase_1_to_4: u32) -> u32 {
+    if phase_1_to_4 < 1u32 || phase_1_to_4 > 4u32 { return 0u32 }
+    let bp: u32 = if phase_1_to_4 == 1u32 { BOSS_PHASE_P1_VAEL }
+        else if phase_1_to_4 == 2u32 { BOSS_PHASE_P2_SEALS }
+        else if phase_1_to_4 == 3u32 { BOSS_PHASE_P3_HEART }
+        else { BOSS_PHASE_DAWN }
+    // Ensure all 4 Leyline Shrines render purified (radiant gold beams/beacons) during the Finale.
+    w.shrines.shrines_lit_mask = SHRINE_ALL_MASK
+    w.shrines.shrines_puz_mask = SHRINE_ALL_MASK
+    let si: u32 = 0u32
+    while si < BOW_MAX_SHRINES {
+        let idx: u64 = si.to_u64()
+        w.shrines.shrines[idx].phase = SHRINE_PHASE_LIT
+        w.shrines.shrines[idx].progress = 1.0f32
+        w.shrines.shrines[idx].purity = 1.0f32
+        w.shrines.shrines[idx].beam_t = 1.0f32
+        si += 1u32
+    }
+    BossState.enter_phase(mut w.boss, bp)
+    StoryState.on_boss_phase(mut w.story, bp)
+    if phase_1_to_4 == 4u32 {
+        // Jump straight to the expanding Radiant Dawn supernova wave!
+        w.story.finale_active = 0u32
+        w.story.chapter_timer = 0.0f32
+        w.boss.phase_t = BOSS_DAWN_START_S + 0.05f32
+        w.boss.dawn_wave_r = boss_dawn_wave_radius(0.05f32)
+        MoodController.set_target(mut w.mood, BOW_MOOD_RADIANT_DAWN)
+        let _sn: bool = AudioQueue.emit_hero(mut w.audio, SFX_SUNSTRING_SNAP, ORRERY_CX, ORRERY_CY, ORRERY_CZ, 1.0f32, 1.0f32, 1.0f32, true, true)
+        let _dh: bool = AudioQueue.emit_hero(mut w.audio, SFX_DAWN_HORN, ORRERY_CX, ORRERY_CY, ORRERY_CZ, 1.0f32, 1.0f32, 4.0f32, true, false)
+    } else {
+        w.story.finale_active = 1u32
+        MoodController.set_target(mut w.mood, BOW_MOOD_BLOOD_ECLIPSE)
+        let _s: bool = AudioQueue.emit_hero(mut w.audio, SFX_BOSS_PHASE, ORRERY_CX, ORRERY_CY, ORRERY_CZ, 1.0f32, 1.0f32, phase_1_to_4.to_f32(), true, true)
+    }
+    v6_sync_story_armies(mut w)
+    v6_refresh_hud(mut w, false)
+    1u32
+}
+
+pub fn WorldV3.export_save(mut w: WorldV3) -> BowSaveState {
+    let sv: BowSaveState = w.save_meta
+    sv.magic = BOW_SAVE_MAGIC
+    sv.version = BOW_SAVE_VERSION
+    sv.seed = w.sim.seed
+    sv.mode = if w.story.mode == BOW_MODE_PAUSED { w.story.prev_mode } else { w.story.mode }
+    sv.shrines_lit = w.shrines.shrines_lit_mask | w.story.shrines_lit_mask
+    sv.shrines_puz = w.shrines.shrines_puz_mask | sv.shrines_lit
+    sv.arrow_mask = w.story.unlocked_mask | w.shrines.unlocked_arrow_mask
+    sv.relics_mask = w.shrines.relics_mask | w.story.relics_mask
+    sv.secrets_mask = w.shrines.secrets_mask | w.story.secrets_mask
+    sv.ever_relics = sv.ever_relics | sv.relics_mask
+    sv.onboarding_done = w.story.onboarding_done
+    sv.cp_x = w.shrines.cp_x
+    sv.cp_y = w.shrines.cp_y
+    sv.cp_z = w.shrines.cp_z
+    sv.cp_yaw = w.shrines.cp_yaw
+    sv.hp = w.rpg.hp
+    sv.run_time_s = w.story.elapsed_s
+    sv.score = w.sim.score
+    sv.freed = w.combat.total_kills
+    save_seal(mut sv)
+    w.save_meta = sv
+    w.story.run_flags = w.story.run_flags & (~RUN_FLAG_SAVE_DIRTY)
+    sv
+}
+
+pub fn WorldV3.import_save(mut w: WorldV3, raw: BowSaveState) -> bool {
+    let loaded: (BowSaveState, bool) = save_load_or_default(raw, w.sim.seed)
+    if !loaded.1 { return false }
+    let sv: BowSaveState = loaded.0
+    w.save_meta = sv
+    StoryState.load_save(mut w.story, sv)
+    w.shrines = ShrineSystem.init()
+    ShrineSystem.restore_from_save(mut w.shrines, sv)
+    v6_sync_progression(mut w)
+    w.rpg.hp = sv.hp.clamp(1.0f32, w.rpg.max_hp)
+    w.rpg.hp_trail = w.rpg.hp
+    w.sim.score = sv.score
+    w.combat.score = sv.score
+    w.combat.total_kills = sv.freed
+    Sim.set_pose(mut w.sim, sv.cp_x, sv.cp_z, sv.cp_yaw, 0.0f32)
+    MoodController.snap(mut w.mood, w.story.target_mood)
+    v6_sync_story_armies(mut w)
+    v6_refresh_hud(mut w, false)
+    true
+}
+
+fn v6_pack_arrow_meta(chg: u32, max_chg: u32, cd_s: f32, max_cd: f32, unlocked: bool) -> u32 {
+    let frac: f32 = if max_cd > 0.001f32 { (cd_s / max_cd).clamp(0.0f32, 1.0f32) } else { 0.0f32 }
+    let cd_q8: u32 = (frac * 255.0f32 + 0.5f32).floor().to_u32() & 0xFFu32
+    let fl: u32 = if unlocked { AMETA_FLAG_UNLOCKED } else { 0u32 }
+    (chg & 0xFFu32) | ((max_chg & 0xFFu32) << AMETA_MAX_CHG_SHIFT) | (cd_q8 << AMETA_CD_Q8_SHIFT) | (fl << AMETA_FLAGS_SHIFT)
+}
+
+fn v6_refresh_hud(mut w: WorldV3, is_perfect: bool) {
+    let h: BowHudState = v6_zero_hud_state()
+    PlayerRpg.fill_hud(w.rpg, mut h)
+    StoryState.write_hud(w.story, mut h, w.sim.px, w.sim.pz)
+    h.focus_time_blend = w.focus_blend
+    h.arrow_kind = w.combat.arrow_kind
+    let um: u32 = w.rpg.unlocked_mask
+    h.unlocked_mask = um
+    h.arrow_cd_s = [0.0f32, w.combat.solar_cd, w.combat.vortex_cd, w.combat.volley_cd, w.combat.storm_cd, w.combat.rime_cd]
+    h.arrow_meta = [
+        v6_pack_arrow_meta(1u32, 1u32, 0.0f32, 0.0f32, (um & 1u32) != 0u32),
+        v6_pack_arrow_meta(w.combat.solar_charges, SOLAR_MAX_CHARGES, w.combat.solar_cd, SOLAR_COOLDOWN, (um & 2u32) != 0u32),
+        v6_pack_arrow_meta(if w.combat.vortex_cd <= 0.0f32 { 1u32 } else { 0u32 }, 1u32, w.combat.vortex_cd, VORTEX_COOLDOWN, (um & 4u32) != 0u32),
+        v6_pack_arrow_meta(if w.combat.volley_cd <= 0.0f32 { 1u32 } else { 0u32 }, 1u32, w.combat.volley_cd, VOLLEY_COOLDOWN, (um & 8u32) != 0u32),
+        v6_pack_arrow_meta(if w.combat.storm_cd <= 0.0f32 { 1u32 } else { 0u32 }, 1u32, w.combat.storm_cd, STORM_COOLDOWN, (um & 16u32) != 0u32),
+        v6_pack_arrow_meta(if w.combat.rime_cd <= 0.0f32 { 1u32 } else { 0u32 }, 1u32, w.combat.rime_cd, RIME_COOLDOWN, (um & 32u32) != 0u32),
+    ]
+    h.shrines_lit_mask = w.shrines.shrines_lit_mask | w.story.shrines_lit_mask
+    h.relics_mask = w.shrines.relics_mask | w.story.relics_mask
+    h.active_shrine_idx = w.shrines.active_shrine_idx
+    h.ally_count = if w.combat.last_ally_alive > 0u32 { w.combat.last_ally_alive } else { w.director.ally_target }
+    h.freed_count = w.combat.total_kills
+    h.score = w.sim.score
+    h.boss_active = if BossState.is_active(w.boss) { 1u32 } else { 0u32 }
+    h.boss_phase = w.boss.phase
+    h.boss_hp_frac = BossState.hp_frac(w.boss)
+    h.combo = if w.combat.combo_mult == 0u32 { 1u32 } else { w.combat.combo_mult }
+    h.combo_timer = w.combat.combo_timer
+    h.elapsed_s = w.story.elapsed_s
+    let hf: u32 = h.hud_flags
+    if w.sim.god_mode != 0u32 { hf = hf | HUD_FLAG_GOD_MODE }
+    if is_perfect { hf = hf | HUD_FLAG_PERFECT_DRAW }
+    if w.combat.vortex_active > 0u32 { hf = hf | HUD_FLAG_VORTEX_LOCK }
+    if PlayerRpg.in_combat(w.rpg) || w.combat.combo_timer > 0.0f32 { hf = hf | HUD_FLAG_IN_COMBAT }
+    if w.wind_active_s > 0.0f32 { hf = hf | HUD_FLAG_WIND_ACTIVE }
+    if PlayerRpg.is_low_hp(w.rpg) { hf = hf | HUD_FLAG_LOW_HP }
+    h.hud_flags = hf
+    if w.story.mode == BOW_MODE_VICTORY {
+        let gb: GradeBreakdown = eval_run_grade(GradeInput {
+            score: w.sim.score,
+            run_time_s: w.story.elapsed_s,
+            perfect_shots: w.rpg.perfect_draws,
+            total_shots: w.total_shots,
+            crit_hits: w.crit_hits,
+            total_hits: w.total_hits,
+            combos_triggered: w.combos_triggered,
+            max_combo: w.combat.best_combo_mult,
+            deaths: w.story.death_count,
+            hits_taken: w.rpg.hits_taken,
+            relics_count: story_popcount(h.relics_mask),
+            pad0: 0u32,
+        })
+        h.grade = gb.grade
+    }
+    w.hud = h
+}
+
+fn v6_emit_storm_vfx(mut w: WorldV3, x: f32, y: f32, z: f32, in_water: bool) {
+    if w.vfx_on == 0u32 { return }
+    let sc: f32 = if in_water { 1.6f32 } else { 1.0f32 }
+    let _b0: bool = vfx_core.VfxBatch.push_burst(
+        mut w.vfx_batch, mut w.vfx_state,
+        VFX_FX_ORRERY_ARC, if in_water { 220u32 } else { 120u32 }, VFX_PRIO_HERO, VFX_MAT_ENERGY, 0u32,
+        x, y + 0.5f32, z, 2.0f32 * sc, sc,
+        0.0f32, 3.0f32, 0.0f32, 1.2f32,
+        0.0f32, 1.0f32, 0.0f32, 0.5f32,
+    )
+    // White-gold / crimson lightning (zero cyan/blue!).
+    let _pl: bool = vfx_core.VfxBatch.push_light_scored(
+        mut w.vfx_batch,
+        vfx_core.VfxProxyLight.make(x, y + 1.4f32, z, 24.0f32 * sc, 20.0f32, 15.0f32, 8.5f32, 1.6f32),
+        w.sim.px, w.sim.py + EYE_HEIGHT, w.sim.pz,
+    )
+}
+
+fn v6_emit_rime_vfx(mut w: WorldV3, x: f32, y: f32, z: f32) {
+    if w.vfx_on == 0u32 { return }
+    let _b0: bool = vfx_core.VfxBatch.push_burst(
+        mut w.vfx_batch, mut w.vfx_state,
+        VFX_FX_ORRERY_SPARK, 320u32, VFX_PRIO_HERO, VFX_MAT_GOLD, VFX_CMD_SHELL,
+        x, y + 0.4f32, z, 2.4f32, 1.15f32,
+        0.0f32, 2.2f32, 0.0f32, 0.9f32,
+        0.0f32, 1.0f32, 0.0f32, 0.5f32,
+    )
+    // Pale alabaster-ivory / starlight-gold glow (zero bright blue/cyan!).
+    let _pl: bool = vfx_core.VfxBatch.push_light_scored(
+        mut w.vfx_batch,
+        vfx_core.VfxProxyLight.make(x, y + 1.0f32, z, 20.0f32, 12.0f32, 11.2f32, 9.2f32, 1.4f32),
+        w.sim.px, w.sim.py + EYE_HEIGHT, w.sim.pz,
+    )
+}
+
+fn v6_detonate_arrow_at(mut w: WorldV3, kind: u32, aoe_r: f32, arrow_id: u32, x: f32, y: f32, z: f32, vortex_lift: f32) -> bool {
+    if kind == ecs_core.ARROW_KIND_SOLAR {
+        let _qb: bool = CombatState.queue_solar_blast(mut w.combat, x, y, z, aoe_r * w.mods.blast_radius_mult, arrow_id)
+        v3_emit_solar_blast_vfx(mut w, x, y, z, aoe_r)
+        let _s: bool = AudioQueue.emit_3d(mut w.audio, SFX_ARROW_SOLAR, x, y, z, 0.95f32, 1.0f32, 0.0f32)
+        if CombatState.check_thermal_shatter(mut w.combat, x, y, z, arrow_id) {
+            w.combos_triggered += 1u32
+            PlayerRpg.add_focus(mut w.rpg, 18.0f32)
+            let _pp: u32 = PopupRing.push_combo(mut w.rpg.popups, x, y + 1.6f32, z, ELEM_COMBO_THERMAL_SHATTER, ARROW_SOLAR)
+            let _cs: bool = AudioQueue.emit_hero(mut w.audio, SFX_COMBO_GEN, x, y, z, 1.0f32, 1.05f32, ELEM_COMBO_THERMAL_SHATTER.to_f32(), false, true)
+            v3_emit_solar_blast_vfx(mut w, x, y, z, THERMAL_SHATTER_R)
+        }
+        true
+    } else if kind == ecs_core.ARROW_KIND_VORTEX {
+        let _vs: u32 = CombatState.spawn_vortex(mut w.combat, x, y + vortex_lift, z)
+        let _s: bool = AudioQueue.emit_3d(mut w.audio, SFX_ARROW_VORTEX, x, y, z, 0.95f32, 1.0f32, 0.0f32)
+        true
+    } else if kind == ARROW_STORM {
+        let wet: bool = is_in_tarn_water(x, y, z)
+        let _qb: bool = CombatState.queue_storm_blast(mut w.combat, x, y, z, aoe_r, wet, arrow_id)
+        v6_emit_storm_vfx(mut w, x, y, z, wet)
+        if wet {
+            w.combos_triggered += 1u32
+            PlayerRpg.add_focus(mut w.rpg, 16.0f32)
+            let _pp: u32 = PopupRing.push_combo(mut w.rpg.popups, x, y + 1.5f32, z, ELEM_COMBO_ELECTRIFIED_TARN, ARROW_STORM)
+            let _s: bool = AudioQueue.emit_hero(mut w.audio, SFX_WATER_SHOCK, x, y, z, 1.0f32, 1.0f32, 0.0f32, false, false)
+        } else {
+            let _s: bool = AudioQueue.emit_3d(mut w.audio, SFX_ARROW_STORM, x, y, z, 0.95f32, 1.0f32, 0.0f32)
+        }
+        true
+    } else if kind == ARROW_RIME {
+        let _qb: bool = CombatState.queue_rime_blast(mut w.combat, x, y, z, aoe_r, arrow_id)
+        v6_emit_rime_vfx(mut w, x, y, z)
+        let _s: bool = AudioQueue.emit_3d(mut w.audio, SFX_ARROW_RIME, x, y, z, 0.90f32, 1.0f32, 0.0f32)
+        true
+    } else {
+        false
+    }
+}
+
+fn v6_handle_shrine_step_out(mut w: WorldV3, out: ShrineStepOut) {
+    if out.sanctuary_heal > 0.0f32 {
+        let _h: f32 = PlayerRpg.heal(mut w.rpg, out.sanctuary_heal)
+    }
+    if out.bonus_score > 0u32 {
+        w.sim.score = v3_sat_add_u32(w.sim.score, out.bonus_score)
+    }
+    if out.hitstop_s > 0.0f32 {
+        let _hs: bool = CombatState.trigger_hitstop(mut w.combat, out.hitstop_s)
+    }
+    if (out.events & SEVT_RELIC_CLAIMED) != 0u32 && out.relic_id < BOW_MAX_RELICS {
+        let _rc: bool = StoryState.on_relic_collected(mut w.story, out.relic_id)
+        v6_sync_progression(mut w)
+        let rl: BowRelic = w.shrines.relics[out.relic_id.to_u64()]
+        let _s: bool = AudioQueue.emit_hero(mut w.audio, SFX_RELIC, rl.px, rl.py, rl.pz, 0.95f32, 1.0f32, out.relic_id.to_f32(), true, false)
+        v6_emit_shrine_purify_vfx(mut w, rl.px, rl.py, rl.pz)
+    }
+    if (out.events & SEVT_RIME_ATTUNED) != 0u32 {
+        w.story.unlocked_mask = w.story.unlocked_mask | (1u32 << ARROW_RIME)
+        v6_sync_progression(mut w)
+        let _s: bool = AudioQueue.emit_hero(mut w.audio, SFX_SHRINE_PURIFY, POND_X, 2.0f32, POND_Z, 1.0f32, 1.15f32, 5.0f32, true, false)
+    }
+    if (out.events & SEVT_PURIFY_START) != 0u32 && out.shrine_id < BOW_MAX_SHRINES {
+        v6_on_shrine_purified(mut w, out.shrine_id)
+    }
+    if (out.events & SEVT_STALL_CHIME) != 0u32 && out.shrine_id < BOW_MAX_SHRINES {
+        let sh: BowShrine = w.shrines.shrines[out.shrine_id.to_u64()]
+        let _s: bool = AudioQueue.emit_3d(mut w.audio, SFX_SHRINE_NODE, sh.px, sh.py + 2.0f32, sh.pz, 0.7f32, 1.0f32, 0.0f32)
+    }
+    if (out.events & SEVT_WIND_AUTO) != 0u32 {
+        w.wind_active_s = WIND_CALL_DUR_S
+    }
+    if out.full_restore != 0u32 {
+        let _h: f32 = PlayerRpg.heal_frac(mut w.rpg, 1.0f32)
+        PlayerRpg.add_focus(mut w.rpg, w.rpg.max_focus)
+    }
+}
+
+fn v6_cycle_unlocked_arrow(cur: u32, mask: u32, step: i32) -> u32 {
+    let m: u32 = if (mask & BOW_ARROW_MASK_ALL) == 0u32 { 1u32 } else { mask & BOW_ARROW_MASK_ALL }
+    let idx: u32 = cur % ARROW_KIND_COUNT_V6
+    let tries: u32 = 0u32
+    while tries < ARROW_KIND_COUNT_V6 {
+        idx = if step >= 0i32 {
+            (idx + 1u32) % ARROW_KIND_COUNT_V6
+        } else {
+            (idx + ARROW_KIND_COUNT_V6 - 1u32) % ARROW_KIND_COUNT_V6
+        }
+        if (m & (1u32 << idx)) != 0u32 { return idx }
+        tries += 1u32
+    }
+    ARROW_STARLIGHT
 }
 
 pub fn WorldV3.trigger_orrery_hit(mut w: WorldV3, is_core: u32) {
@@ -444,9 +1150,10 @@ fn v3_emit_vortex_det_vfx(mut w: WorldV3, det: VortexDetEvent) {
             3.0f32, 0.16f32, 0.0f32, 1.2f32, sd,
         ),
     )
-    let lr: f32 = if is_solar { 24.0f32 } else { 5.0f32 }
-    let lg: f32 = if is_solar { 16.0f32 } else { 14.0f32 }
-    let lb: f32 = if is_solar { 10.0f32 } else { 22.0f32 }
+    let is_tempest: bool = det.kind == VORTEX_DET_TEMPEST_MAELSTROM
+    let lr: f32 = if is_solar { 26.0f32 } else if is_tempest { 24.0f32 } else { 22.0f32 }
+    let lg: f32 = if is_solar { 16.0f32 } else if is_tempest { 18.0f32 } else { 6.5f32 }
+    let lb: f32 = if is_solar { 5.5f32 } else if is_tempest { 9.0f32 } else { 2.8f32 }
     let _pl: bool = vfx_core.VfxBatch.push_light_scored(
         mut w.vfx_batch,
         vfx_core.VfxProxyLight.make(det.x, det.y + 0.5f32, det.z, det.radius * 1.8f32, lr, lg, lb, 2.4f32),
@@ -481,7 +1188,7 @@ fn v3_emit_platform_vfx(mut w: WorldV3, sim_dt: f32) {
         )
         let _jl: bool = vfx_core.VfxBatch.push_light_scored(
             mut w.vfx_batch,
-            vfx_core.VfxProxyLight.make(jx, jy + 1.2f32, jz, 14.0f32, 3.2f32, 7.5f32, 8.5f32, 0.9f32),
+            vfx_core.VfxProxyLight.make(jx, jy + 1.2f32, jz, 14.0f32, 9.5f32, 6.8f32, 2.2f32, 0.9f32),
             ex, ey, ez,
         )
     }
@@ -597,7 +1304,17 @@ fn v3_emit_arrow_trail_vfx(
         } else if meta.kind == ecs_core.ARROW_KIND_VORTEX {
             let _l: bool = vfx_core.VfxBatch.push_arrow_light(
                 mut w.vfx_batch,
-                vfx_core.VfxProxyLight.make(p1x, p1y, p1z, 10.0f32, 0.9f32, 3.0f32, 6.0f32, 0.25f32),
+                vfx_core.VfxProxyLight.make(p1x, p1y, p1z, 10.0f32, 6.0f32, 1.2f32, 0.65f32, 0.25f32),
+            )
+        } else if meta.kind == ARROW_STORM {
+            let _l: bool = vfx_core.VfxBatch.push_arrow_light(
+                mut w.vfx_batch,
+                vfx_core.VfxProxyLight.make(p1x, p1y, p1z, 10.0f32, 6.5f32, 5.2f32, 2.8f32, 0.25f32),
+            )
+        } else if meta.kind == ARROW_RIME {
+            let _l: bool = vfx_core.VfxBatch.push_arrow_light(
+                mut w.vfx_batch,
+                vfx_core.VfxProxyLight.make(p1x, p1y, p1z, 9.0f32, 4.8f32, 4.5f32, 3.6f32, 0.22f32),
             )
         } else if meta.kind == ecs_core.ARROW_KIND_PIERCE && meta.perfect != 0u32 {
             let _l: bool = vfx_core.VfxBatch.push_arrow_light(
@@ -751,6 +1468,37 @@ fn v3_fire_arrow(mut w: WorldV3) {
         k += 1u32
     }
 
+    // 10 s post-shrine Overdrive trims cooldown on the newly unlocked arrow!
+    if ShrineSystem.is_overdrive(w.shrines) && fire_kind == w.shrines.overdrive_arrow {
+        if fire_kind == ecs_core.ARROW_KIND_SOLAR { w.combat.solar_charges = SOLAR_MAX_CHARGES; w.combat.solar_cd = 0.0f32 }
+        else if fire_kind == ecs_core.ARROW_KIND_VORTEX && w.combat.vortex_cd > SHRINE_OVERDRIVE_CD_S { w.combat.vortex_cd = SHRINE_OVERDRIVE_CD_S }
+        else if fire_kind == ecs_core.ARROW_KIND_VOLLEY && w.combat.volley_cd > SHRINE_OVERDRIVE_CD_S { w.combat.volley_cd = SHRINE_OVERDRIVE_CD_S }
+        else if fire_kind == ARROW_STORM && w.combat.storm_cd > SHRINE_OVERDRIVE_CD_S { w.combat.storm_cd = SHRINE_OVERDRIVE_CD_S }
+        else if fire_kind == ARROW_RIME && w.combat.rime_cd > SHRINE_OVERDRIVE_CD_S { w.combat.rime_cd = SHRINE_OVERDRIVE_CD_S }
+    }
+    w.total_shots = v3_sat_add_u32(w.total_shots, 1u32)
+    if sp.perfect != 0u32 {
+        w.rpg.perfect_draws = v3_sat_add_u32(w.rpg.perfect_draws, 1u32)
+        PlayerRpg.add_focus(mut w.rpg, 10.0f32)
+        StoryState.mark_hint_done(mut w.story, ONB_HINT_GLINT, STORY_PROMPT_GLINT)
+    }
+    StoryState.mark_hint_done(mut w.story, ONB_HINT_DRAW, STORY_PROMPT_DRAW)
+    if w.focus_blend > 0.25f32 {
+        let _sf: bool = PlayerRpg.try_spend_focus(mut w.rpg, RPG_FOCUS_SHOT_COST)
+    }
+    let _sl: bool = AudioQueue.emit_2d(mut w.audio, SFX_BOW_LOOSE, 0.55f32 + 0.45f32 * d, 0.92f32 + 0.16f32 * d, fire_kind.to_f32())
+    if fire_kind == ecs_core.ARROW_KIND_PIERCE {
+        let _sa: bool = AudioQueue.emit_2d(mut w.audio, SFX_ARROW_STARLIGHT, 0.45f32 + 0.35f32 * d, if sp.perfect != 0u32 { 1.15f32 } else { 1.0f32 }, d)
+    } else if fire_kind == ecs_core.ARROW_KIND_VOLLEY {
+        let _sa: bool = AudioQueue.emit_2d(mut w.audio, SFX_ARROW_GALE, 0.80f32, 1.0f32, d)
+    }
+    if w.boss.phase == BOSS_PHASE_FINAL_SHOT {
+        if BossState.apply_final_shot(mut w.boss, d) {
+            StoryState.on_boss_phase(mut w.story, w.boss.phase)
+            let _sn: bool = AudioQueue.emit_hero(mut w.audio, SFX_SUNSTRING_SNAP, ORRERY_CX, ORRERY_CY, ORRERY_CZ, 1.0f32, 1.0f32, 1.0f32, true, true)
+        }
+    }
+
     w.sim.twang_t = 0.0001f32
     w.sim.twang_amp = 0.35f32 + 0.65f32 * d
     w.sim.recoil = 0.30f32 + 0.70f32 * d
@@ -759,6 +1507,7 @@ fn v3_fire_arrow(mut w: WorldV3) {
     w.sim.draw_t = 0.0f32
     w.sim.draw = 0.0f32
     w.draw_sec = 0.0f32
+    w.prev_perfect = 0u32
 }
 
 fn v3_step_arrows_sub(mut w: WorldV3, dt: f32) {
@@ -808,6 +1557,19 @@ fn v3_step_arrows_sub(mut w: WorldV3, dt: f32) {
                 w.arrow_meta[i.to_u64()] = m
                 v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
                 v3_emit_vortex_det_vfx(mut w, vdet)
+                w.combos_triggered += 1u32
+                PlayerRpg.add_focus(mut w.rpg, 14.0f32)
+                if vdet.kind == VORTEX_DET_SOLAR_COLLAPSE {
+                    let _s: bool = AudioQueue.emit_hero(mut w.audio, SFX_SOLAR_COLLAPSE, vdet.x, vdet.y, vdet.z, 1.0f32, 1.0f32, 0.0f32, false, true)
+                    let _pp: u32 = PopupRing.push_combo(mut w.rpg.popups, vdet.x, vdet.y + 1.5f32, vdet.z, ELEM_COMBO_SOLAR_COLLAPSE, ARROW_SOLAR)
+                } else if vdet.kind == VORTEX_DET_TEMPEST_MAELSTROM {
+                    let _s: bool = AudioQueue.emit_hero(mut w.audio, SFX_COMBO_GEN, vdet.x, vdet.y, vdet.z, 1.0f32, 1.0f32, ELEM_COMBO_TEMPEST_MAELSTROM.to_f32(), false, true)
+                    let _pp: u32 = PopupRing.push_combo(mut w.rpg.popups, vdet.x, vdet.y + 1.5f32, vdet.z, ELEM_COMBO_TEMPEST_MAELSTROM, ARROW_STORM)
+                    v6_emit_storm_vfx(mut w, vdet.x, vdet.y, vdet.z, true)
+                } else {
+                    let _s: bool = AudioQueue.emit_hero(mut w.audio, SFX_SUPERNOVA, vdet.x, vdet.y, vdet.z, 1.0f32, 1.0f32, 0.0f32, false, true)
+                    let _pp: u32 = PopupRing.push_combo(mut w.rpg.popups, vdet.x, vdet.y + 1.5f32, vdet.z, ELEM_COMBO_SUPERNOVA, ARROW_STARLIGHT)
+                }
                 i += 1u32
                 continue
             }
@@ -852,12 +1614,24 @@ fn v3_step_arrows_sub(mut w: WorldV3, dt: f32) {
                 }
             }
 
+            // 3b. Cleat-Shrine nodes, L1/L2 resonance lanterns, Tarn prism & shootable Relics.
+            let sh_hit: ShrineHit = ShrineSystem.trace_arrow_vs_nodes(w.shrines, ax, ay, az, nx, ny, nz, SHRINE_NODE_SOFT_MAG)
+            let hit_shrine: bool = sh_hit.kind != SHIT_NONE && sh_hit.t <= 1.0f32 && sh_hit.t < best.t
+
+            // 3c. Boss Finale (Vael P1, Three Seals P2, Heart P3, Wyverns, Motes).
+            let bh: BossHit = if BossState.is_active(w.boss) {
+                BossState.trace_segment(w.boss, ax, ay, az, nx, ny, nz)
+            } else {
+                BossHit { kind: BOSS_HIT_NONE, index: 0u32, t: 2.0f32, hx: 0.0f32, hy: 0.0f32, hz: 0.0f32, is_weakpoint: 0u32, pad0: 0u32 }
+            }
+            let hit_boss: bool = bh.kind != BOSS_HIT_NONE && bh.t <= 1.0f32 && bh.t < best.t && (!hit_shrine || bh.t < sh_hit.t)
+
             // 4. Helion Orrery 2-tier hitbox (ring spark vs core 4-phase eruption).
             let oh: OrreryHit = OrrerySim.trace_segment(ax, ay, az, nx, ny, nz)
-            let hit_orrery: bool = oh.kind != ORRERY_HIT_NONE && oh.t <= 1.0f32 && oh.t < best.t
+            let hit_orrery: bool = !hit_boss && oh.kind != ORRERY_HIT_NONE && oh.t <= 1.0f32 && oh.t < best.t && (!hit_shrine || oh.t < sh_hit.t)
 
-            // 5. Pond water surface crossing.
-            let t_cap: f32 = if hit_orrery { oh.t } else { best.t }
+            // 5. Pond water surface crossing (+ Storm + Water = Electrified Tarn!).
+            let t_cap: f32 = if hit_boss { bh.t } else if hit_orrery { oh.t } else if hit_shrine { sh_hit.t } else { best.t }
             if a.splashed == 0u32 && ay > WATER_Y && ny <= WATER_Y {
                 let tw: f32 = (ay - WATER_Y) / (ay - ny)
                 if tw >= 0.0f32 && tw < t_cap {
@@ -865,7 +1639,19 @@ fn v3_step_arrows_sub(mut w: WorldV3, dt: f32) {
                     let wz: f32 = az + dz * tw
                     if terrain_height(wx, wz) < WATER_Y {
                         let spd_w: f32 = (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz).sqrt()
-                        push_event(mut w.sim, wx, WATER_Y, wz, 0.0f32, 1.0f32, 0.0f32, EVT_WATER, (spd_w / PIERCE_SPEED_FULL).clamp(0.25f32, 1.0f32))
+                        let wi: f32 = (spd_w / PIERCE_SPEED_FULL).clamp(0.25f32, 1.0f32)
+                        push_event(mut w.sim, wx, WATER_Y, wz, 0.0f32, 1.0f32, 0.0f32, EVT_WATER, wi)
+                        let _sw: bool = AudioQueue.emit_3d(mut w.audio, SFX_HIT_WATER, wx, WATER_Y, wz, wi * 0.85f32, 1.0f32, 0.0f32)
+                        let _pe: u32 = ShrineSystem.on_pond_impact(mut w.shrines, wx, wz, m.kind)
+                        if m.kind == ARROW_STORM && m.detonated == 0u32 {
+                            m.detonated = 1u32
+                            let _qb: bool = CombatState.queue_storm_blast(mut w.combat, wx, WATER_Y + 0.2f32, wz, STORM_WATER_R, true, a.id)
+                            v6_emit_storm_vfx(mut w, wx, WATER_Y + 0.2f32, wz, true)
+                            w.combos_triggered += 1u32
+                            PlayerRpg.add_focus(mut w.rpg, 16.0f32)
+                            let _pp: u32 = PopupRing.push_combo(mut w.rpg.popups, wx, WATER_Y + 1.5f32, wz, ELEM_COMBO_ELECTRIFIED_TARN, ARROW_STORM)
+                            let _es: bool = AudioQueue.emit_hero(mut w.audio, SFX_WATER_SHOCK, wx, WATER_Y, wz, 1.0f32, 1.0f32, 0.0f32, false, false)
+                        }
                         a.splashed = 1u32
                         a.vx = a.vx * 0.52f32; a.vy = a.vy * 0.52f32; a.vz = a.vz * 0.52f32
                     }
@@ -878,11 +1664,101 @@ fn v3_step_arrows_sub(mut w: WorldV3, dt: f32) {
             }
             m.moved = 1u32
 
-            if hit_orrery {
+            if hit_boss {
+                a.px = bh.hx; a.py = bh.hy; a.pz = bh.hz
+                a.vx = 0.0f32; a.vy = 0.0f32; a.vz = 0.0f32
+                a.state = ARROW_NONE
+                let raw_dmg: f32 = if m.damage > 0i32 { m.damage.to_f32() } else { 40.0f32 }
+                let bres: BossHitResult = BossState.apply_hit(
+                    mut w.boss, bh.kind, bh.index, raw_dmg, m.kind, w.sim.grounded == 0u32, 1.0f32,
+                )
+                w.total_hits = v3_sat_add_u32(w.total_hits, 1u32)
+                if bres.damage_dealt > 0.5f32 {
+                    let du: u32 = bres.damage_dealt.floor().to_u32()
+                    if bres.is_crit != 0u32 {
+                        w.crit_hits = v3_sat_add_u32(w.crit_hits, 1u32)
+                        v3_bump_hitmarker(mut w.sim, HIT_KIND_CRIT)
+                        let _pp: u32 = PopupRing.push_crit(mut w.rpg.popups, bh.hx, bh.hy + 0.6f32, bh.hz, du, m.kind, 0u32)
+                        let _sc: bool = AudioQueue.emit_2d(mut w.audio, SFX_CRIT_PING, 0.9f32, 1.05f32, 0.0f32)
+                    } else {
+                        v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
+                        let _pp: u32 = PopupRing.push_damage(mut w.rpg.popups, bh.hx, bh.hy + 0.6f32, bh.hz, du, m.kind, 0u32)
+                    }
+                } else {
+                    let _pp: u32 = PopupRing.push_immune(mut w.rpg.popups, bh.hx, bh.hy + 0.6f32, bh.hz)
+                    let _si: bool = AudioQueue.emit_3d(mut w.audio, SFX_IMMUNE, bh.hx, bh.hy, bh.hz, 0.8f32, 1.0f32, 0.0f32)
+                }
+                if bres.heal_player > 0.0f32 { let _hp: f32 = PlayerRpg.heal(mut w.rpg, bres.heal_player) }
+                if bres.grant_solar_chg > 0u32 && w.combat.solar_charges < SOLAR_MAX_CHARGES { w.combat.solar_charges += 1u32 }
+                if bres.hitstop_s > 0.0f32 { let _hs: bool = CombatState.trigger_hitstop(mut w.combat, bres.hitstop_s) }
+                if m.detonated == 0u32 {
+                    if v6_detonate_arrow_at(mut w, m.kind, m.aoe_radius, a.id, bh.hx, bh.hy, bh.hz, 0.0f32) {
+                        m.detonated = 1u32
+                    }
+                }
+            } else if hit_shrine && !hit_orrery {
+                a.px = sh_hit.hx; a.py = sh_hit.hy; a.pz = sh_hit.hz
+                a.vx = 0.0f32; a.vy = 0.0f32; a.vz = 0.0f32
+                a.state = ARROW_NONE
+                let prev_l1: u32 = w.shrines.l1_lit
+                let prev_l2: u32 = w.shrines.l2_lit
+                let oc: ShrineHitOutcome = ShrineSystem.apply_arrow_hit(mut w.shrines, sh_hit, m.kind, m.perfect != 0u32, w.sim.py)
+                if prev_l1 == 0u32 && w.shrines.l1_lit != 0u32 { let _l: bool = StoryState.on_lantern1_lit(mut w.story) }
+                if prev_l2 == 0u32 && w.shrines.l2_lit != 0u32 { let _l: bool = StoryState.on_lantern2_lit(mut w.story) }
+                if oc.accepted != 0u32 {
+                    v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
+                    let pitch: f32 = 1.0f32 + oc.pitch_step * 0.18f32
+                    let cue: u32 = if oc.sfx_cue != SFX_NONE { oc.sfx_cue } else { SFX_SHRINE_NODE }
+                    let _ss: bool = AudioQueue.emit_3d(mut w.audio, cue, sh_hit.hx, sh_hit.hy, sh_hit.hz, 0.95f32, pitch, oc.pitch_step)
+                    if oc.lift_vy > 0.0f32 && w.sim.grounded == 0u32 && w.sim.vy < oc.lift_vy {
+                        w.sim.vy = oc.lift_vy
+                    }
+                    if oc.hitstop_s > 0.0f32 { let _hs: bool = CombatState.trigger_hitstop(mut w.combat, oc.hitstop_s) }
+                    if oc.burst_r > 0.0f32 && oc.burst_dmg > 0u32 {
+                        let _bb: bool = CombatState.push_blast(mut w.combat, ecs_core.BlastSlot {
+                            x: sh_hit.hx, y: sh_hit.hy, z: sh_hit.hz, radius: oc.burst_r,
+                            impulse: 16.0f32,
+                            kind_gen: ecs_core.pack_blast_kg(ecs_core.DEATH_CAUSE_CHAIN, 0u32, oc.burst_dmg),
+                            sparks: 2400u32, src_arrow: a.id,
+                        })
+                    }
+                    if w.vfx_on != 0u32 {
+                        let _vb: bool = vfx_core.VfxBatch.push_burst(
+                            mut w.vfx_batch, mut w.vfx_state,
+                            VFX_FX_ORRERY_SPARK, 140u32, VFX_PRIO_HERO, VFX_MAT_GOLD, 0u32,
+                            sh_hit.hx, sh_hit.hy, sh_hit.hz, 0.6f32, 1.1f32,
+                            0.0f32, 4.5f32, 0.0f32, 1.0f32,
+                            sh_hit.nx, sh_hit.ny, sh_hit.nz, 0.5f32,
+                        )
+                    }
+                    if (oc.events & SEVT_RELIC_CLAIMED) != 0u32 && oc.relic_id < BOW_MAX_RELICS {
+                        let _rc: bool = StoryState.on_relic_collected(mut w.story, oc.relic_id)
+                        v6_sync_progression(mut w)
+                        let _sr: bool = AudioQueue.emit_hero(mut w.audio, SFX_RELIC, sh_hit.hx, sh_hit.hy, sh_hit.hz, 0.95f32, 1.0f32, oc.relic_id.to_f32(), true, false)
+                    }
+                    if (oc.events & SEVT_RIME_ATTUNED) != 0u32 {
+                        w.story.unlocked_mask = w.story.unlocked_mask | (1u32 << ARROW_RIME)
+                        v6_sync_progression(mut w)
+                    }
+                    if (oc.events & SEVT_PURIFY_START) != 0u32 && oc.shrine_id < BOW_MAX_SHRINES {
+                        v6_on_shrine_purified(mut w, oc.shrine_id)
+                    }
+                }
+                if m.detonated == 0u32 {
+                    if v6_detonate_arrow_at(mut w, m.kind, m.aoe_radius, a.id, sh_hit.hx, sh_hit.hy, sh_hit.hz, 0.4f32) {
+                        m.detonated = 1u32
+                    }
+                }
+            } else if hit_orrery {
                 a.px = oh.hx; a.py = oh.hy; a.pz = oh.hz
                 a.vx = 0.0f32; a.vy = 0.0f32; a.vz = 0.0f32
                 a.state = ARROW_NONE
                 OrrerySim.apply_hit(mut w.orrery, oh)
+                w.orrery_hits = v3_sat_add_u32(w.orrery_hits, 1u32)
+                let _so: bool = StoryState.on_orrery_hit(mut w.story)
+                let _sho: u32 = ShrineSystem.on_orrery_hit(mut w.shrines, w.sim.px, w.sim.pz, m.perfect != 0u32)
+                PlayerRpg.on_orrery_hit(mut w.rpg)
+                let _ao: bool = AudioQueue.emit_hero(mut w.audio, SFX_ORRERY_HIT, oh.hx, oh.hy, oh.hz, 1.0f32, 1.0f32, w.orrery.charge_tier.to_f32(), false, oh.kind == ORRERY_HIT_CORE)
                 v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
                 if oh.kind == ORRERY_HIT_CORE {
                     let pts: u32 = 50u32 * (if w.orrery.charge_tier > 0u32 { w.orrery.charge_tier } else { 1u32 })
@@ -890,13 +1766,10 @@ fn v3_step_arrows_sub(mut w: WorldV3, dt: f32) {
                     w.sim.last_hit = pts
                     let _hs: bool = CombatState.trigger_hitstop(mut w.combat, ORRERY_HITSTOP_S)
                 }
-                if m.kind == ecs_core.ARROW_KIND_SOLAR && m.detonated == 0u32 {
-                    m.detonated = 1u32
-                    let _qb: bool = CombatState.queue_solar_blast(mut w.combat, oh.hx, oh.hy, oh.hz, m.aoe_radius, a.id)
-                    v3_emit_solar_blast_vfx(mut w, oh.hx, oh.hy, oh.hz, m.aoe_radius)
-                } else if m.kind == ecs_core.ARROW_KIND_VORTEX && m.detonated == 0u32 {
-                    m.detonated = 1u32
-                    let _vs: u32 = CombatState.spawn_vortex(mut w.combat, oh.hx, oh.hy, oh.hz)
+                if m.detonated == 0u32 {
+                    if v6_detonate_arrow_at(mut w, m.kind, m.aoe_radius, a.id, oh.hx, oh.hy, oh.hz, 0.0f32) {
+                        m.detonated = 1u32
+                    }
                 }
             } else if best.kind != EVT_NONE && best.t <= 1.0f32 {
                 let hx: f32 = ax + dx * best.t
@@ -906,23 +1779,28 @@ fn v3_step_arrows_sub(mut w: WorldV3, dt: f32) {
                 a.vx = 0.0f32; a.vy = 0.0f32; a.vz = 0.0f32
                 let inten: f32 = (spd / ARROW_SPEED_MAX).clamp(0.3f32, 1.0f32)
                 push_event(mut w.sim, hx, hy, hz, best.nx, best.ny, best.nz, best.kind, inten)
+                let icue: u32 = if best.kind == EVT_WOOD || best.kind == EVT_TARGET || best.kind == EVT_BULLSEYE { SFX_HIT_WOOD }
+                    else if best.kind == EVT_STONE { SFX_HIT_STONE }
+                    else if best.kind == EVT_WATER { SFX_HIT_WATER }
+                    else { SFX_HIT_DIRT }
+                let _ai: bool = AudioQueue.emit_3d(mut w.audio, icue, hx, hy, hz, inten * 0.8f32, 1.0f32, 0.0f32)
                 if best.pts > 0u32 {
                     w.sim.score = v3_sat_add_u32(w.sim.score, best.pts)
                     w.sim.last_hit = best.pts
                     v3_bump_hitmarker(mut w.sim, if best.pts == 10u32 { HIT_KIND_GOLD } else { HIT_KIND_NORMAL })
+                    if best.pts == 10u32 {
+                        let _cp: bool = AudioQueue.emit_2d(mut w.audio, SFX_CRIT_PING, 0.75f32, 1.0f32, 0.0f32)
+                    }
                 }
                 if hit_prop != ecs_core.HORDE_SLOT_NIL {
                     v3_impulse_target_rock(mut w, hit_prop, inten)
+                    if best.pts > 0u32 {
+                        let _mt: u32 = ShrineSystem.on_meadow_target_hit(mut w.shrines, hit_prop)
+                    }
                 }
-                if m.kind == ecs_core.ARROW_KIND_SOLAR && m.detonated == 0u32 {
+                if m.detonated == 0u32 && v6_detonate_arrow_at(mut w, m.kind, m.aoe_radius, a.id, hx, hy, hz, 1.2f32) {
                     m.detonated = 1u32
                     a.state = ARROW_NONE
-                    let _qb: bool = CombatState.queue_solar_blast(mut w.combat, hx, hy, hz, m.aoe_radius, a.id)
-                    v3_emit_solar_blast_vfx(mut w, hx, hy, hz, m.aoe_radius)
-                } else if m.kind == ecs_core.ARROW_KIND_VORTEX && m.detonated == 0u32 {
-                    m.detonated = 1u32
-                    a.state = ARROW_NONE
-                    let _vs: u32 = CombatState.spawn_vortex(mut w.combat, hx, hy + 1.2f32, hz)
                 } else {
                     a.state = ARROW_STUCK
                     a.wobble = 1.0f32
@@ -951,30 +1829,76 @@ fn v3_ingest_hits(mut w: WorldV3, has_rb: bool, rb: ecs_core.CombatReadback) {
             w.sim.last_hit = delta_score
         }
         if rb.frame_tick != 0u32 && rb.frame_tick != prev_tick {
-            if rb.kills_head > 0u32 || (rb.hit_flags & (ecs_core.HIT_FLAG_CRIT | ecs_core.HIT_FLAG_HEAD_KILL)) != 0u32 {
+            let any_crit: bool = rb.kills_head > 0u32 || (rb.hit_flags & (ecs_core.HIT_FLAG_CRIT | ecs_core.HIT_FLAG_HEAD_KILL)) != 0u32
+            if any_crit {
                 v3_bump_hitmarker(mut w.sim, HIT_KIND_CRIT)
             } else if rb.kills_total > 0u32 || (rb.hit_flags & (ecs_core.HIT_FLAG_KILL | ecs_core.HIT_FLAG_VORTEX_DET | ecs_core.HIT_FLAG_SOLAR_COLLAPSE)) != 0u32 {
                 v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
             } else if (rb.hit_flags & (ecs_core.HIT_FLAG_BODY | ecs_core.HIT_FLAG_PIERCE | ecs_core.HIT_FLAG_BLAST)) != 0u32 {
                 v3_bump_hitmarker(mut w.sim, HIT_KIND_NORMAL)
             }
+            if rb.kills_total > 0u32 {
+                let airborne: bool = w.sim.grounded == 0u32 && w.sim.god_mode == 0u32
+                PlayerRpg.on_kill(mut w.rpg, rb.kills_total, airborne, any_crit)
+                let sh_heal: f32 = PlayerMods.eval_siphon_heal(w.mods, 0u32, rb.kills_total, mut w.siphon_used)
+                if sh_heal > 0.0f32 { let _h: f32 = PlayerRpg.heal(mut w.rpg, sh_heal) }
+                let _kc: bool = AudioQueue.emit_kill_chime(mut w.audio, any_crit, 0.78f32)
+                let _hs: bool = AudioQueue.emit_horde_kill(mut w.audio, w.sim.px, w.sim.py + 1.0f32, w.sim.pz - 12.0f32, rb.kills_total, 0.85f32)
+                if w.shrines.active_shrine_idx < BOW_MAX_SHRINES {
+                    let rso: ShrineStepOut = ShrineSystem.notify_ritual_kill(mut w.shrines, w.shrines.active_shrine_idx, 0u32, rb.kills_total)
+                    v6_handle_shrine_step_out(mut w, rso)
+                }
+            } else if any_crit {
+                PlayerRpg.on_crit(mut w.rpg)
+                let _cp: bool = AudioQueue.emit_2d(mut w.audio, SFX_CRIT_PING, 0.75f32, 1.0f32, 0.0f32)
+            }
+            if rb.player_dmg_u32 > 0u32 && StoryState.damage_allowed(w.story) && w.sim.god_mode == 0u32 {
+                let ang_u16: u32 = rb.player_hit_dir_q & 0xFFFFu32
+                let ang: f32 = (ang_u16.to_f32() / 65535.0f32) * TAU
+                let src_x: f32 = w.sim.px + ang.sin() * 4.0f32
+                let src_z: f32 = w.sim.pz + ang.cos() * 4.0f32
+                let dr: DamageResult = PlayerRpg.apply_damage(
+                    mut w.rpg, rb.player_dmg_u32.to_f32(), w.sim.px, w.sim.pz, w.sim.yaw, src_x, src_z,
+                )
+                if dr.applied > 0.0f32 {
+                    let _ph: bool = AudioQueue.emit_2d(mut w.audio, SFX_PLAYER_HIT, 0.95f32, 1.0f32, dr.applied)
+                }
+                if dr.lethal != 0u32 {
+                    let _pd: bool = StoryState.on_player_death(mut w.story)
+                }
+            }
         }
     }
 
     let n: u64 = w.hit_scratch.len()
     let vfx_emitted: u32 = 0u32
+    let orbs_spawned: u32 = 0u32
     let hi: u64 = 0u64
     while hi < n {
         let ev: ecs_core.HitEvent = w.hit_scratch[hi]
         let is_crit: bool = (ev.meta & 1u32) != 0u32
         let is_kill: bool = ((ev.meta >> 1u32) & 1u32) != 0u32
         let is_aoe: bool = ((ev.meta >> 2u32) & 1u32) != 0u32
+        let arch: u32 = (ev.meta >> 6u32) & 0x7u32
+        let dmg_u16: u32 = (ev.meta >> 16u32) & 0xFFFFu32
+        w.total_hits = v3_sat_add_u32(w.total_hits, 1u32)
         if is_crit {
+            w.crit_hits = v3_sat_add_u32(w.crit_hits, 1u32)
             v3_bump_hitmarker(mut w.sim, HIT_KIND_CRIT)
+            if dmg_u16 > 0u32 && !is_aoe {
+                let _pp: u32 = PopupRing.push_crit(mut w.rpg.popups, ev.hx, ev.hy + 0.5f32, ev.hz, dmg_u16, w.combat.arrow_kind, 0u32)
+            }
         } else if is_kill {
             v3_bump_hitmarker(mut w.sim, HIT_KIND_GOLD)
         } else {
             v3_bump_hitmarker(mut w.sim, HIT_KIND_NORMAL)
+            if dmg_u16 > 0u32 && !is_aoe && hi < 8u64 {
+                let _pp: u32 = PopupRing.push_damage(mut w.rpg.popups, ev.hx, ev.hy + 0.5f32, ev.hz, dmg_u16, w.combat.arrow_kind, 0u32)
+            }
+        }
+        if is_kill && orbs_spawned < 16u32 && !ecs_core.horde_is_ally(arch) {
+            let _os: u32 = OrbRing.spawn_kill_drop(mut w.orbs, arch, ev.hx, ev.hy + 0.6f32, ev.hz, w.rpg.hp)
+            orbs_spawned += 1u32
         }
 
         if w.vfx_on != 0u32 && vfx_emitted < V3_MAX_ENEMY_HIT_VFX && !is_aoe {
@@ -995,19 +1919,12 @@ fn v3_ingest_hits(mut w: WorldV3, has_rb: bool, rb: ecs_core.CombatReadback) {
                 let a: ArrowSlot = w.sim.arrows[si.to_u64()]
                 if a.id == ev.arrow_id {
                     let m: ArrowMeta = w.arrow_meta[si.to_u64()]
-                    if m.kind == ecs_core.ARROW_KIND_SOLAR && m.detonated == 0u32 {
+                    if m.detonated == 0u32 && (m.kind == ecs_core.ARROW_KIND_SOLAR || m.kind == ecs_core.ARROW_KIND_VORTEX || m.kind == ARROW_STORM || m.kind == ARROW_RIME) {
                         m.detonated = 1u32
                         if a.state == ARROW_FLYING { a.state = ARROW_NONE }
                         w.sim.arrows[si.to_u64()] = a
                         w.arrow_meta[si.to_u64()] = m
-                        let _qb: bool = CombatState.queue_solar_blast(mut w.combat, ev.hx, ev.hy, ev.hz, m.aoe_radius, ev.arrow_id)
-                        v3_emit_solar_blast_vfx(mut w, ev.hx, ev.hy, ev.hz, m.aoe_radius)
-                    } else if m.kind == ecs_core.ARROW_KIND_VORTEX && m.detonated == 0u32 {
-                        m.detonated = 1u32
-                        if a.state == ARROW_FLYING { a.state = ARROW_NONE }
-                        w.sim.arrows[si.to_u64()] = a
-                        w.arrow_meta[si.to_u64()] = m
-                        let _vs: u32 = CombatState.spawn_vortex(mut w.combat, ev.hx, ev.hy + 1.2f32, ev.hz)
+                        let _dt: bool = v6_detonate_arrow_at(mut w, m.kind, m.aoe_radius, ev.arrow_id, ev.hx, ev.hy, ev.hz, 1.2f32)
                     } else if a.state == ARROW_FLYING {
                         let hc: u32 = m.hit_cursor & 3u32
                         m.recent_hits[hc.to_u64()] = ev.entity_id
@@ -1113,19 +2030,58 @@ pub fn WorldV3.step_buffered(
     mut frame: BowFrame,
 ) -> u32 {
     let _fps: f32 = stats_in.fps
-    let dt_real: f32 = input.dt_raw.clamp(0.0f32, 0.1f32)
+    let dt_wall: f32 = input.dt_raw.clamp(0.0f32, 0.1f32)
+    let ed_step_one: bool = w.ed_ctrl.step_once > 0u32
+    if ed_step_one { w.ed_ctrl.step_once -= 1u32 }
+    let dt_ed: f32 = if ed_step_one {
+        FIXED_DT
+    } else if w.ed_ctrl.sys_mask == 0u32 {
+        0.0f32
+    } else {
+        (dt_wall * w.ed_ctrl.time_scale).clamp(0.0f32, 0.1f32)
+    }
     if input.width > 0u32 { w.sim.width = input.width }
     if input.height > 0u32 { w.sim.height = input.height }
     let hh: u32 = if w.sim.height == 0u32 { 1u32 } else { w.sim.height }
     w.sim.aspect = w.sim.width.to_f32() / hh.to_f32()
 
-    let buttons: u32 = input.buttons
-    let pressed: u32 = buttons & (~w.sim.prev_buttons)
-    w.sim.prev_buttons = buttons
+    let raw_buttons: u32 = input.buttons
+    let pressed: u32 = raw_buttons & (~w.sim.prev_buttons)
+    w.sim.prev_buttons = raw_buttons
     w.sim.event_count = 0u32
     w.sim.jumppad_fired = 0u32
 
-    let did_reset: bool = (pressed & BTN_RESET) != 0u32
+    // Begin per-frame audio, combat & VFX batches.
+    AudioQueue.begin_frame(mut w.audio, dt_wall)
+
+    // Step StoryState (handles BTN_PAUSE, BTN_WIND_GUIDE/BTN_WIND, 48 s title orbit, swoop, onboarding).
+    let _story_dt: f32 = StoryState.step(mut w.story, StoryTickIn {
+        dt_real: dt_ed,
+        px: w.sim.px, py: w.sim.py, pz: w.sim.pz,
+        buttons: raw_buttons, buttons_pressed: pressed,
+        skirmish_alive: w.combat.last_alive_count,
+        orrery_hits: w.orrery_hits,
+    })
+    let sev: u32 = StoryState.take_events(mut w.story)
+    if w.wind_active_s > 0.0f32 {
+        w.wind_active_s = (w.wind_active_s - dt_wall).clamp(0.0f32, 10.0f32)
+    }
+
+    // DEFEAT respawn: R or Space respawns at nearest purified shrine or (0, 34), keeping all unlocks!
+    let is_defeat: bool = w.story.mode == BOW_MODE_DEFEAT
+    let did_respawn: bool = is_defeat && (pressed & (BTN_RESET | BTN_JUMP)) != 0u32
+    if did_respawn {
+        v6_respawn_player(mut w)
+    }
+
+    let is_paused: bool = w.story.mode == BOW_MODE_PAUSED
+    let is_title: bool = w.story.mode == BOW_MODE_TITLE
+    let can_play: bool = !is_paused && !is_title && w.story.mode != BOW_MODE_DEFEAT
+    let buttons: u32 = if can_play { raw_buttons } else { raw_buttons & BTN_QUIT }
+    let play_pressed: u32 = if can_play { pressed } else { 0u32 }
+    let dt_real: f32 = if is_paused { 0.0f32 } else { dt_ed }
+
+    let did_reset: bool = !did_respawn && (play_pressed & BTN_RESET) != 0u32
     if did_reset {
         Sim.set_pose(mut w.sim, SPAWN_X, SPAWN_Z, 0.0f32, -0.06981317f32)
         reset_bow_state(mut w.sim)
@@ -1135,54 +2091,125 @@ pub fn WorldV3.step_buffered(
             ai += 1u32
         }
         w.draw_sec = 0.0f32
+        w.dash_sim_t = 0.0f32
+        w.focus_blend = 0.0f32
+        w.prev_perfect = 0u32
         let keep_mag: u32 = w.combat.magnet_on
         w.combat = CombatState.init()
         w.combat.magnet_on = keep_mag
         w.orrery = OrrerySim.init(w.sim.seed)
         vfx_core.VfxState.reset(mut w.vfx_state, w.sim.seed)
-        let want_horde: u32 = if w.director.target_count > 0u32 { w.director.target_count } else { w.initial_horde }
-        w.director = HordeDirector.init(w.sim.seed, want_horde)
-        w.director.pending_clear = 1u32
-        if want_horde > 0u32 { w.director.pending_seed = 1u32 }
+        if w.story.mode == BOW_MODE_SANDBOX {
+            let want_horde: u32 = if w.director.target_count > 0u32 { w.director.target_count } else { w.initial_horde }
+            w.director = HordeDirector.init(w.sim.seed, want_horde)
+            w.director.pending_clear = 1u32
+            if want_horde > 0u32 { w.director.pending_seed = 1u32 }
+        }
         w.target_rock = [0.0f32; 4]
         w.target_rock_vel = [0.0f32; 4]
     }
-    let want_quit: bool = (buttons & BTN_QUIT) != 0u32
+    let want_quit: bool = (raw_buttons & BTN_QUIT) != 0u32
 
-    // Arrow selection (1-4 keys + scroll wheel in reserved0).
-    if (pressed & BTN_ARROW1) != 0u32 { CombatState.select_arrow(mut w.combat, ecs_core.ARROW_KIND_PIERCE) }
-    if (pressed & BTN_ARROW2) != 0u32 { CombatState.select_arrow(mut w.combat, ecs_core.ARROW_KIND_SOLAR) }
-    if (pressed & BTN_ARROW3) != 0u32 { CombatState.select_arrow(mut w.combat, ecs_core.ARROW_KIND_VORTEX) }
-    if (pressed & BTN_ARROW4) != 0u32 { CombatState.select_arrow(mut w.combat, ecs_core.ARROW_KIND_VOLLEY) }
-    if input.reserved0 > 0.01f32 {
-        CombatState.select_arrow(mut w.combat, (w.combat.arrow_kind + 1u32) % ecs_core.ARROW_KIND_COUNT)
-    } else if input.reserved0 < -0.01f32 {
-        CombatState.select_arrow(mut w.combat, (w.combat.arrow_kind + ecs_core.ARROW_KIND_COUNT - 1u32) % ecs_core.ARROW_KIND_COUNT)
+    // Arrow selection (1-6 keys + scroll wheel in reserved0), gated by unlocked_mask in STORY.
+    let prev_arrow: u32 = w.combat.arrow_kind
+    let umask: u32 = if w.story.mode == BOW_MODE_SANDBOX { BOW_ARROW_MASK_ALL } else { w.rpg.unlocked_mask }
+    if (play_pressed & BTN_ARROW1) != 0u32 { WorldV3.set_arrow_kind(mut w, ARROW_STARLIGHT) }
+    if (play_pressed & BTN_ARROW2) != 0u32 { WorldV3.set_arrow_kind(mut w, ARROW_SOLAR) }
+    if (play_pressed & BTN_ARROW3) != 0u32 { WorldV3.set_arrow_kind(mut w, ARROW_VORTEX) }
+    if (play_pressed & BTN_ARROW4) != 0u32 { WorldV3.set_arrow_kind(mut w, ARROW_GALE) }
+    if (play_pressed & BTN_ARROW5) != 0u32 { WorldV3.set_arrow_kind(mut w, ARROW_STORM) }
+    if (play_pressed & BTN_ARROW6) != 0u32 { WorldV3.set_arrow_kind(mut w, ARROW_RIME) }
+    if can_play && input.reserved0 > 0.01f32 {
+        WorldV3.set_arrow_kind(mut w, v6_cycle_unlocked_arrow(w.combat.arrow_kind, umask, 1i32))
+    } else if can_play && input.reserved0 < -0.01f32 {
+        WorldV3.set_arrow_kind(mut w, v6_cycle_unlocked_arrow(w.combat.arrow_kind, umask, -1i32))
+    }
+    if w.combat.arrow_kind != prev_arrow {
+        let _as: bool = AudioQueue.emit_2d(mut w.audio, SFX_ARROW_SWAP, 0.55f32, 1.0f32, w.combat.arrow_kind.to_f32())
     }
 
-    // Horde tier controls (- / = / H / 0) & toggles (M / V).
-    if (pressed & BTN_HORDE_DOWN) != 0u32 { HordeDirector.step_tier(mut w.director, -1i32) }
-    if (pressed & BTN_HORDE_UP) != 0u32 { HordeDirector.step_tier(mut w.director, 1i32) }
-    if (pressed & BTN_HORDE_CYCLE) != 0u32 { HordeDirector.cycle_or_refill(mut w.director, w.combat.last_alive_count) }
-    if (pressed & BTN_HORDE_CLEAR) != 0u32 { HordeDirector.clear(mut w.director) }
-    if (pressed & BTN_MAGNET) != 0u32 { CombatState.toggle_magnet(mut w.combat) }
-    if (pressed & BTN_VFX_TOGGLE) != 0u32 { w.vfx_on = if w.vfx_on != 0u32 { 0u32 } else { 1u32 } }
-    if !did_reset && (pressed & BTN_GOD_MODE) != 0u32 { Sim.toggle_god_mode(mut w.sim) }
+    // Horde tier controls (- / = / H / 0), 2-faction Army Clash (K), & toggles (M / V / G).
+    if w.story.mode == BOW_MODE_SANDBOX {
+        if (play_pressed & BTN_HORDE_DOWN) != 0u32 { HordeDirector.step_tier(mut w.director, -1i32) }
+        if (play_pressed & BTN_HORDE_UP) != 0u32 { HordeDirector.step_tier(mut w.director, 1i32) }
+        if (play_pressed & BTN_HORDE_CYCLE) != 0u32 { HordeDirector.cycle_or_refill(mut w.director, w.combat.last_alive_count) }
+        if (play_pressed & BTN_HORDE_CLEAR) != 0u32 { HordeDirector.clear(mut w.director) }
+        if (play_pressed & BTN_ARMY_CLASH) != 0u32 {
+            if HordeDirector.toggle_army_clash(mut w.director) {
+                let _dh: bool = AudioQueue.emit_hero(mut w.audio, SFX_DAWN_HORN, w.sim.px, w.sim.py + 2.0f32, w.sim.pz, 1.0f32, 1.0f32, 2.0f32, true, false)
+            }
+        }
+    } else if (play_pressed & BTN_ARMY_CLASH) != 0u32 {
+        if HordeDirector.toggle_army_clash(mut w.director) {
+            w.has_ally_override = 1u32
+            w.story_ally_override = w.director.ally_target
+            let _dh: bool = AudioQueue.emit_hero(mut w.audio, SFX_DAWN_HORN, w.sim.px, w.sim.py + 2.0f32, w.sim.pz, 1.0f32, 1.0f32, 2.0f32, true, false)
+        } else {
+            w.has_ally_override = 0u32
+        }
+    }
+    if (play_pressed & BTN_MAGNET) != 0u32 { CombatState.toggle_magnet(mut w.combat) }
+    if (play_pressed & BTN_VFX_TOGGLE) != 0u32 { w.vfx_on = if w.vfx_on != 0u32 { 0u32 } else { 1u32 } }
+    if !did_reset && (play_pressed & BTN_GOD_MODE) != 0u32 { Sim.toggle_god_mode(mut w.sim) }
+    PlayerRpg.set_god_mode(mut w.rpg, w.sim.god_mode != 0u32)
 
-    // Begin per-frame combat & VFX batches.
     CombatState.begin_frame(mut w.combat)
     let vfx_flags: u32 = if did_reset { vfx_core.VFX_HDR_RESET } else { 0u32 }
     vfx_core.VfxBatch.begin(mut w.vfx_batch, w.sim.tick, dt_real, w.sim_time, vfx_flags, vfx_budget_q)
     let gust: f32 = 0.5f32 + 0.5f32 * (w.sim_time * 0.65f32).sin()
     vfx_core.VfxBatch.set_env(mut w.vfx_batch, 1.8f32 + gust * 1.1f32, 0.12f32, -0.65f32, gust, WATER_Y)
 
-    // Ingest F-2 GPU combat readback + hit events (skip stale readback on reset frame).
-    if !did_reset {
+    // Guiding-wind ribbon pulse (Z / BTN_WIND_GUIDE).
+    if (sev & STORY_EVT_WIND_PULSE) != 0u32 || (play_pressed & BTN_WIND_GUIDE) != 0u32 {
+        let wt: WindTarget = ShrineSystem.call_guiding_wind(mut w.shrines, w.sim.px, w.sim.py, w.sim.pz, w.orrery_hits)
+        w.wind_active_s = WIND_CALL_DUR_S
+        let _wc: bool = AudioQueue.emit_2d(mut w.audio, SFX_WIND_CALL, 0.85f32, 1.0f32, 0.0f32)
+        if w.vfx_on != 0u32 && wt.active != 0u32 {
+            let wdx: f32 = wt.x - w.sim.px
+            let wdz: f32 = wt.z - w.sim.pz
+            let wl: f32 = (wdx * wdx + wdz * wdz).sqrt()
+            let inv_w: f32 = if wl > 0.01f32 { 1.0f32 / wl } else { 1.0f32 }
+            let _wb: bool = vfx_core.VfxBatch.push_burst(
+                mut w.vfx_batch, mut w.vfx_state,
+                VFX_FX_AUTUMN_LEAF, 48u32, VFX_PRIO_HERO, VFX_MAT_GOLD, 0u32,
+                w.sim.px + wdx * inv_w * 2.5f32, w.sim.py + 1.4f32, w.sim.pz + wdz * inv_w * 2.5f32,
+                1.4f32, 1.0f32,
+                wdx * inv_w * 14.0f32, 1.6f32, wdz * inv_w * 14.0f32, 1.2f32,
+                0.0f32, 1.0f32, 0.0f32, 0.5f32,
+            )
+        }
+    }
+
+    // Ingest F-2 GPU combat readback + hit events (skip stale readback on reset/pause/title).
+    if !did_reset && !is_paused && !is_title {
         v3_ingest_hits(mut w, has_rb, rb)
     }
 
-    // Split-clock hitstop & cooldowns.
-    let sim_dt: f32 = CombatState.step_clock(mut w.combat, dt_real)
+    // Mid-Air Focus-Time (holding LMB while airborne, not God Mode, focus > 5 -> 0.25x sim_dt + 0.22x gravity).
+    let hold_draw_now: bool = (buttons & BTN_DRAW) != 0u32 && w.sim.draw_cancelled == 0u32
+    let want_focus: bool = can_play && w.sim.grounded == 0u32 && w.sim.god_mode == 0u32 && hold_draw_now && w.rpg.focus > FOCUS_MIN_ENTER
+    let f_rate: f32 = if want_focus { 10.0f32 } else { 7.0f32 }
+    let f_alpha: f32 = 1.0f32 - exp_neg(f_rate * dt_real)
+    w.focus_blend = (w.focus_blend + ((if want_focus { 1.0f32 } else { 0.0f32 }) - w.focus_blend) * f_alpha).clamp(0.0f32, 1.0f32)
+    if w.focus_blend < 0.002f32 && !want_focus { w.focus_blend = 0.0f32 }
+    let focus_dt_scale: f32 = lerp(1.0f32, FOCUS_TIME_SCALE, w.focus_blend)
+    let focus_grav_mult: f32 = lerp(1.0f32, FOCUS_GRAV_MULT, w.focus_blend)
+
+    // Step PlayerRpg (vitals, regen, i-frames, dash CD, focus regen/drain, popups).
+    let alt_agl: f32 = (w.sim.py - terrain_height(w.sim.px, w.sim.pz)).clamp(0.0f32, 500.0f32)
+    let cd_mult: f32 = if w.boss.phase == BOSS_PHASE_P3_HEART { 2.0f32 } else { 1.0f32 }
+    let _rpg_out: RpgStepOut = PlayerRpg.step(
+        mut w.rpg, dt_real, w.sim.grounded != 0u32, w.sim.on_platform != 0u32, alt_agl, want_focus, cd_mult,
+    )
+    if want_focus && alt_agl <= RPG_FOCUS_MIN_AGL {
+        w.rpg.focus = (w.rpg.focus - RPG_FOCUS_DRAIN_PER_S * dt_real).clamp(0.0f32, w.rpg.max_focus)
+    }
+    siphon_tick(mut w.siphon_used, dt_real, w.mods.siphon_cap_hps)
+
+    // Split-clock hitstop, Focus-Time, story mode scale & cooldowns.
+    let story_scale: f32 = StoryState.dt_scale(w.story)
+    let mode_scale: f32 = if is_paused { 0.0f32 } else if w.story.mode == BOW_MODE_DEFEAT { STORY_DEFEAT_DT_SCALE } else if story_scale > 0.0f32 { story_scale } else { 1.0f32 }
+    let sim_dt: f32 = CombatState.step_clock(mut w.combat, dt_real) * focus_dt_scale * mode_scale
     w.vfx_batch.header.sim_dt = sim_dt
 
     // Snapshot start-of-frame positions for currently flying arrows.
@@ -1198,9 +2225,9 @@ pub fn WorldV3.step_buffered(
         si += 1u32
     }
 
-    // Immediate responsive mouse look (unscaled by hitstop).
-    let dyaw: f32 = input.look_dx * MOUSE_SENS
-    let dpitch: f32 = -input.look_dy * MOUSE_SENS
+    // Immediate responsive mouse look (unscaled by hitstop; suppressed in TITLE/PAUSED).
+    let dyaw: f32 = if can_play { input.look_dx * MOUSE_SENS } else { 0.0f32 }
+    let dpitch: f32 = if can_play { -input.look_dy * MOUSE_SENS } else { 0.0f32 }
     w.sim.yaw = w.sim.yaw + dyaw
     if w.sim.yaw > PI { w.sim.yaw = w.sim.yaw - TAU }
     if w.sim.yaw < -PI { w.sim.yaw = w.sim.yaw + TAU }
@@ -1210,18 +2237,49 @@ pub fn WorldV3.step_buffered(
     w.sim.sway_x = (w.sim.sway_x * sway_damp - dyaw * 0.42f32).clamp(-0.065f32, 0.065f32)
     w.sim.sway_y = (w.sim.sway_y * sway_damp - dpitch * 0.35f32).clamp(-0.055f32, 0.055f32)
 
-    if (pressed & BTN_JUMP) != 0u32 { w.sim.jump_buf = JUMP_BUFFER }
+    if (play_pressed & BTN_JUMP) != 0u32 { w.sim.jump_buf = JUMP_BUFFER }
 
     let in_fwd: f32 = (if (buttons & BTN_FWD) != 0u32 { 1.0f32 } else { 0.0f32 })
         - (if (buttons & BTN_BACK) != 0u32 { 1.0f32 } else { 0.0f32 })
     let in_right: f32 = (if (buttons & BTN_RIGHT) != 0u32 { 1.0f32 } else { 0.0f32 })
         - (if (buttons & BTN_LEFT) != 0u32 { 1.0f32 } else { 0.0f32 })
+
+    // Gale-Dash (BTN_DASH: 22 m/s directional burst, 0.22 s i-frames, 1.4 s CD, resets on aerial kill).
+    if (play_pressed & BTN_DASH) != 0u32 && w.sim.god_mode == 0u32 {
+        let dsy: f32 = w.sim.yaw.sin()
+        let dcy: f32 = w.sim.yaw.cos()
+        let wx_d: f32 = dsy * in_fwd + dcy * in_right
+        let wz_d: f32 = -dcy * in_fwd + dsy * in_right
+        let db: DashBurst = PlayerRpg.try_dash(mut w.rpg, wx_d, wz_d, w.sim.yaw)
+        if db.started != 0u32 {
+            let dl: f32 = (wx_d * wx_d + wz_d * wz_d).sqrt()
+            let dx_n: f32 = if dl > 0.001f32 { wx_d / dl } else { dsy }
+            let dz_n: f32 = if dl > 0.001f32 { wz_d / dl } else { -dcy }
+            w.dash_sim_t = DASH_DUR_S
+            w.dash_sim_vx = dx_n * DASH_SPEED
+            w.dash_sim_vz = dz_n * DASH_SPEED
+            let _sd: bool = AudioQueue.emit_2d(mut w.audio, SFX_DASH, 0.90f32, 1.0f32, 0.0f32)
+            StoryState.mark_hint_done(mut w.story, ONB_HINT_MOVE, STORY_PROMPT_MOVE)
+            if w.vfx_on != 0u32 {
+                let _dv: bool = vfx_core.VfxBatch.push_burst(
+                    mut w.vfx_batch, mut w.vfx_state,
+                    VFX_FX_DUST_PUFF, 18u32, VFX_PRIO_HERO, VFX_MAT_GOLD, 0u32,
+                    w.sim.px, w.sim.py + 0.6f32, w.sim.pz, 0.7f32, 1.0f32,
+                    -dx_n * 8.0f32, 1.2f32, -dz_n * 8.0f32, 1.1f32,
+                    0.0f32, 1.0f32, 0.0f32, 0.5f32,
+                )
+            }
+        }
+    }
+
     let hold_draw: bool = (buttons & BTN_DRAW) != 0u32
-    let press_cancel: bool = (pressed & BTN_CANCEL) != 0u32
+    let press_cancel: bool = (play_pressed & BTN_CANCEL) != 0u32
     if press_cancel && w.sim.drawing != 0u32 {
         w.sim.drawing = 0u32
         w.sim.draw_cancelled = 1u32
         w.draw_sec = 0.0f32
+        w.prev_perfect = 0u32
+        let _sc: bool = AudioQueue.emit_2d(mut w.audio, SFX_BOW_CANCEL, 0.5f32, 1.0f32, 0.0f32)
     }
     if !hold_draw {
         w.sim.draw_cancelled = 0u32
@@ -1280,13 +2338,37 @@ pub fn WorldV3.step_buffered(
         let aa: f32 = 1.0f32 - exp_neg(aim_rate * FIXED_DT)
         w.sim.aim_blend = w.sim.aim_blend + (w.sim.draw - w.sim.aim_blend) * aa
 
-        Sim.step_player_move(mut w.sim, buttons, in_fwd, in_right, raw_sprint, want_sprint)
+        let dash_now: bool = w.dash_sim_t > 0.0f32
+        if dash_now {
+            w.dash_sim_t = (w.dash_sim_t - FIXED_DT).clamp(0.0f32, DASH_DUR_S)
+        }
+        if can_play {
+            let mev: u32 = Sim.step_player_move_ex(
+                mut w.sim, buttons, in_fwd, in_right, raw_sprint, want_sprint,
+                focus_grav_mult, dash_now, w.dash_sim_vx, w.dash_sim_vz, w.mods.sprint_speed,
+            )
+            if (mev & MOVE_EVT_MANTLE) != 0u32 {
+                let _sm: bool = AudioQueue.emit_2d(mut w.audio, SFX_MANTLE, 0.75f32, 1.0f32, 0.0f32)
+            }
+            if (mev & MOVE_EVT_FOOTSTEP) != 0u32 {
+                let surf: u32 = if w.sim.py < WATER_Y + 0.08f32 { AUDIO_SURF_WATER }
+                    else if w.sim.on_platform != 0u32 { AUDIO_SURF_STONE }
+                    else if path_factor(w.sim.px, w.sim.pz) > 0.35f32 { AUDIO_SURF_DIRT }
+                    else { AUDIO_SURF_GRASS }
+                let _sf: bool = AudioQueue.emit_footstep(mut w.audio, w.sim.px, w.sim.py, w.sim.pz, surf, if want_sprint { 0.55f32 } else { 0.35f32 })
+            }
+        }
 
         w.sim.time = w.sim.time + FIXED_DT
         w.sim.tick += 1u32
         substeps += 1u32
     }
     if substeps == 6u32 && w.sim.acc >= FIXED_DT { w.sim.acc = 0.0f32 }
+    if w.sim.jumppad_fired != 0u32 {
+        PlayerRpg.on_jump_pad(mut w.rpg)
+        StoryState.mark_hint_done(mut w.story, ONB_HINT_PAD, STORY_PROMPT_PAD)
+        let _jp: bool = AudioQueue.emit_3d(mut w.audio, SFX_JUMP_PAD, w.sim.jumppad_fx, w.sim.jumppad_fy, w.sim.jumppad_fz, 0.90f32, 1.0f32, 0.0f32)
+    }
 
     // Step v3 arrows on the hitstop-scaled sim_dt (substepped <= FIXED_DT, max 8).
     if sim_dt > 0.0f32 {
@@ -1301,11 +2383,93 @@ pub fn WorldV3.step_buffered(
     }
     w.sim_time = w.sim_time + sim_dt
 
-    // Step active vortices and Helion Orrery.
+    // Step active vortices, Rime zones, and Helion Orrery.
     let _imploded: u32 = CombatState.step_vortices(mut w.combat, sim_dt)
+    CombatState.step_rime_zones(mut w.combat, sim_dt)
     OrrerySim.step(mut w.orrery, sim_dt)
     if OrrerySim.take_stagger_blast(mut w.orrery) {
         let _sb: bool = CombatState.push_blast(mut w.combat, OrrerySim.make_stagger_blast())
+    }
+
+    // Step 4 Cleat-Shrines + 10 Relics, Spirit Orbs, Boss Finale, and 5-state MoodController.
+    if !is_paused {
+        let sso: ShrineStepOut = ShrineSystem.step(mut w.shrines, sim_dt, w.sim.px, w.sim.py, w.sim.pz)
+        v6_handle_shrine_step_out(mut w, sso)
+
+        let ostep: OrbStepResult = OrbRing.step(
+            mut w.orbs, sim_dt, w.sim.px, w.sim.py + 1.0f32, w.sim.pz,
+            w.sim.grounded != 0u32, want_sprint, w.rpg.hp, w.combat.magnet_on != 0u32,
+        )
+        if ostep.picked_count > 0u32 {
+            if ostep.heal_hp > 0.0f32 {
+                let _oh: f32 = PlayerRpg.heal(mut w.rpg, ostep.heal_hp)
+                let _pp: u32 = PopupRing.push_heal(mut w.rpg.popups, w.sim.px, w.sim.py + 1.8f32, w.sim.pz, ostep.heal_hp.ceil().to_u32())
+            }
+            if ostep.gain_focus > 0.0f32 { PlayerRpg.add_focus(mut w.rpg, ostep.gain_focus) }
+            let _op: bool = AudioQueue.emit_2d(mut w.audio, SFX_ORB_PICKUP, 0.70f32, 1.0f32, ostep.picked_count.to_f32())
+        }
+
+        if w.boss.phase != BOSS_PHASE_IDLE {
+            let allies_now: u32 = if w.combat.last_ally_alive > 0u32 { w.combat.last_ally_alive } else { w.director.ally_target }
+            let bso: BossStepOut = BossState.step(
+                mut w.boss, sim_dt, w.sim.px, w.sim.py, w.sim.pz,
+                alt_agl, w.sim.on_platform != 0u32, PlayerRpg.is_invulnerable(w.rpg), allies_now,
+            )
+            if (bso.events & BOSS_EVT_PHASE_CHANGE) != 0u32 {
+                StoryState.on_boss_phase(mut w.story, bso.phase)
+                let _bp: bool = AudioQueue.emit_hero(mut w.audio, SFX_BOSS_PHASE, ORRERY_CX, ORRERY_CY, ORRERY_CZ, 1.0f32, 1.0f32, bso.phase.to_f32(), true, true)
+            }
+            if (bso.events & BOSS_EVT_ROAR) != 0u32 {
+                let _br: bool = AudioQueue.emit_hero(mut w.audio, SFX_BEHEMOTH_ROAR, w.boss.px, w.boss.py + 3.0f32, w.boss.pz, 1.0f32, 0.9f32, 0.0f32, false, false)
+            }
+            if (bso.events & BOSS_EVT_DAWN_RALLY) != 0u32 {
+                let _dr: bool = AudioQueue.emit_hero(mut w.audio, SFX_DAWN_HORN, w.sim.px, w.sim.py + 2.0f32, w.sim.pz, 0.95f32, 1.0f32, 4.0f32, true, false)
+            }
+            if (bso.events & BOSS_EVT_SUNSTRING_SNAP) != 0u32 {
+                let _sn: bool = AudioQueue.emit_hero(mut w.audio, SFX_SUNSTRING_SNAP, ORRERY_CX, ORRERY_CY, ORRERY_CZ, 1.0f32, 1.0f32, 1.0f32, true, true)
+            }
+            if (bso.events & BOSS_EVT_VICTORY) != 0u32 {
+                let _cv: bool = StoryState.complete_victory(mut w.story)
+                let _vh: bool = AudioQueue.emit_hero(mut w.audio, SFX_DAWN_HORN, ORRERY_CX, ORRERY_CY, ORRERY_CZ, 1.0f32, 1.0f32, 4.0f32, true, false)
+            }
+            if bso.heal_frac > 0.0f32 { let _hf: f32 = PlayerRpg.heal_frac(mut w.rpg, bso.heal_frac) }
+            if bso.reset_cds != 0u32 {
+                PlayerRpg.reset_all_cooldowns(mut w.rpg)
+                CombatState.reset_cooldowns(mut w.combat)
+            }
+            if bso.hitstop_s > 0.0f32 { let _hs: bool = CombatState.trigger_hitstop(mut w.combat, bso.hitstop_s) }
+            if bso.prompt_id != 0u32 { StoryState.show_prompt(mut w.story, bso.prompt_id, 3.5f32) }
+            if StoryState.damage_allowed(w.story) && w.sim.god_mode == 0u32 {
+                if bso.player_dmg > 0.0f32 {
+                    let dr: DamageResult = PlayerRpg.apply_damage(
+                        mut w.rpg, bso.player_dmg, w.sim.px, w.sim.pz, w.sim.yaw, bso.dmg_src_x, bso.dmg_src_z,
+                    )
+                    if dr.applied > 0.0f32 {
+                        let _ph: bool = AudioQueue.emit_2d(mut w.audio, SFX_PLAYER_HIT, 0.95f32, 1.0f32, dr.applied)
+                    }
+                    if dr.lethal != 0u32 {
+                        let _pd: bool = StoryState.on_player_death(mut w.story)
+                    }
+                }
+                if bso.player_dot > 0.0f32 {
+                    let _dt_d: f32 = PlayerRpg.apply_dot(mut w.rpg, bso.player_dot)
+                }
+            }
+        }
+
+        if w.story.mode == BOW_MODE_STORY || w.story.mode == BOW_MODE_TITLE || w.story.mode == BOW_MODE_VICTORY {
+            v6_sync_story_armies(mut w)
+        }
+
+        let want_mood: u32 = if w.boss.phase == BOSS_PHASE_DAWN || w.boss.phase == BOSS_PHASE_PEACE || w.story.mode == BOW_MODE_VICTORY {
+            BOW_MOOD_RADIANT_DAWN
+        } else {
+            w.story.target_mood
+        }
+        MoodController.step(
+            mut w.mood, dt_real, want_mood, w.sim.px, w.sim.pz,
+            w.story.shrines_lit_count, w.story.mode == BOW_MODE_STORY, w.story.night_veil,
+        )
     }
 
     // Update live ECS scene graph (Orrery root + 3 rings + 4 rocking targets).
@@ -1397,9 +2561,12 @@ pub fn WorldV3.step_buffered(
         if vs.flags != 0u32 { vc = vi + 1u32 }
         vi += 1u32
     }
+    let h_flags: u32 = dout.batch_flags
+        | (if is_paused { ecs_core.HORDE_BATCH_PAUSE_SIM } else { 0u32 })
+        | (if w.story.unspent_pause_s > 0.0f32 { ecs_core.HORDE_BATCH_FREEZE_AI } else { 0u32 })
     w.horde_batch.header = ecs_core.HordeBatchHeader {
         tick: w.sim.tick,
-        flags: dout.batch_flags,
+        flags: h_flags,
         target_count: dout.target_count,
         active_cap: dout.active_cap,
         delta_count: dout.delta_count,
@@ -1409,14 +2576,14 @@ pub fn WorldV3.step_buffered(
         attach_count: 0u32,
         seed: w.sim.seed,
         bulk_seed_count: dout.bulk_seed_count,
-        pad0: 0u32,
+        bulk_ally_count: dout.bulk_ally_count,
         sim_dt: sim_dt,
         sim_time: w.sim_time,
         lod_bias: horde_lod_bias,
         player_radius: PLAYER_RADIUS,
     }
 
-    // Build camera matrices & 528 B BowFrame.
+    // Build camera matrices & 528 B BowFrame (uses live 48 s orbit / swoop camera when active).
     let hspd: f32 = if w.sim.god_mode != 0u32 {
         (w.sim.vx * w.sim.vx + w.sim.vy * w.sim.vy + w.sim.vz * w.sim.vz).sqrt()
     } else {
@@ -1436,19 +2603,40 @@ pub fn WorldV3.step_buffered(
     let cam_x: f32 = w.sim.px + rx * bob_x
     let cam_y: f32 = w.sim.py + EYE_HEIGHT + bob_y
     let cam_z: f32 = w.sim.pz + rz * bob_x
+    let cam_yaw: f32 = w.sim.yaw
+    let cam_pitch: f32 = w.sim.pitch
+    let cam_fov: f32 = w.sim.fov_rad
+
+    let scam: StoryCamera = StoryState.camera(w.story)
+    if scam.active != 0u32 {
+        cam_x = scam.px; cam_y = scam.py; cam_z = scam.pz
+        let ldx: f32 = scam.lx - scam.px
+        let ldy: f32 = scam.ly - scam.py
+        let ldz: f32 = scam.lz - scam.pz
+        let ll: f32 = (ldx * ldx + ldy * ldy + ldz * ldz).sqrt()
+        if ll > 0.001f32 {
+            fx = ldx / ll; fy = ldy / ll; fz = ldz / ll
+        }
+        cam_yaw = scam.yaw
+        cam_pitch = scam.pitch
+        cam_fov = scam.fov_rad
+    }
 
     let vp_pair: ([f32; 16], [f32; 16]) = look_at_rh_pair(cam_x, cam_y, cam_z, fx, fy, fz, 0.0f32, 1.0f32, 0.0f32)
     let view: [f32; 16] = vp_pair.0
     let inv_view: [f32; 16] = vp_pair.1
-    let pr_pair: ([f32; 16], [f32; 16]) = perspective_rh_zo_pair(w.sim.fov_rad, w.sim.aspect, NEAR_Z, FAR_Z)
+    let pr_pair: ([f32; 16], [f32; 16]) = perspective_rh_zo_pair(cam_fov, w.sim.aspect, NEAR_Z, FAR_Z)
     let proj: [f32; 16] = pr_pair.0
     let inv_proj: [f32; 16] = pr_pair.1
     let view_proj: [f32; 16] = mat4_mul(proj, view)
     let inv_view_proj: [f32; 16] = mat4_mul(inv_view, inv_proj)
-    let focus_x: f32 = w.sim.px + sy * 26.0f32
-    let focus_z: f32 = w.sim.pz - cy * 26.0f32
-    let focus_y: f32 = if w.sim.god_mode != 0u32 { terrain_height(focus_x, focus_z) } else { w.sim.py }
-    let light_vp: [f32; 16] = build_light_vp(focus_x, focus_y, focus_z)
+    let focus_x: f32 = if scam.active != 0u32 { scam.lx } else { w.sim.px + sy * 26.0f32 }
+    let focus_z: f32 = if scam.active != 0u32 { scam.lz } else { w.sim.pz - cy * 26.0f32 }
+    let focus_y: f32 = if w.sim.god_mode != 0u32 || scam.active != 0u32 { terrain_height(focus_x, focus_z) } else { w.sim.py }
+    let sun_x: f32 = w.mood.current.sun_dir_disc[0u64]
+    let sun_y: f32 = w.mood.current.sun_dir_disc[1u64]
+    let sun_z: f32 = w.mood.current.sun_dir_disc[2u64]
+    let light_vp: [f32; 16] = build_light_vp_dir(focus_x, focus_y, focus_z, sun_x, sun_y, sun_z)
 
     let pd: (f32, bool) = v3_eval_perfect_draw(w.sim.drawing, w.combat.arrow_kind, w.draw_sec)
     let flags: u32 = 0u32
@@ -1459,7 +2647,7 @@ pub fn WorldV3.step_buffered(
     if want_quit { flags = flags | FLAG_QUIT }
     if w.sim.drawing != 0u32 { flags = flags | FLAG_DRAWING }
     if w.vfx_on != 0u32 { flags = flags | FLAG_VFX_ON }
-    if w.director.target_count > 0u32 || w.combat.last_alive_count > 0u32 { flags = flags | FLAG_HORDE_ON }
+    if w.director.target_count > 0u32 || w.director.ally_target > 0u32 || w.combat.last_alive_count > 0u32 { flags = flags | FLAG_HORDE_ON }
     if pd.1 { flags = flags | FLAG_PERFECT_DRAW }
     if w.flow_dirty != 0u32 { flags = flags | FLAG_FLOW_DIRTY }
     if w.sim.god_mode != 0u32 { flags = flags | FLAG_GOD_MODE }
@@ -1484,10 +2672,10 @@ pub fn WorldV3.step_buffered(
     frame.view_mat = view
     frame.proj_mat = proj
     frame.cam_x = cam_x; frame.cam_y = cam_y; frame.cam_z = cam_z; frame.time = w.sim.time
-    frame.sun_x = SUN_X; frame.sun_y = SUN_Y; frame.sun_z = SUN_Z; frame.water_y = WATER_Y
+    frame.sun_x = sun_x; frame.sun_y = sun_y; frame.sun_z = sun_z; frame.water_y = WATER_Y
     frame.player_x = w.sim.px; frame.player_y = w.sim.py; frame.player_z = w.sim.pz; frame.speed = hspd
     frame.sway_x = w.sim.sway_x; frame.sway_y = w.sim.sway_y; frame.bob_x = bob_x; frame.bob_y = bob_y
-    frame.yaw = w.sim.yaw; frame.pitch = w.sim.pitch; frame.fov_rad = w.sim.fov_rad; frame.aspect = w.sim.aspect
+    frame.yaw = cam_yaw; frame.pitch = cam_pitch; frame.fov_rad = cam_fov; frame.aspect = w.sim.aspect
     frame.tick = w.sim.tick; frame.flags = flags; frame.width = w.sim.width; frame.height = w.sim.height
     frame.draw = w.sim.draw; frame.twang = twang; frame.recoil = w.sim.recoil
     frame.reload = (w.sim.reload_t / RELOAD_TIME).clamp(0.0f32, 1.0f32)
@@ -1513,6 +2701,39 @@ pub fn WorldV3.step_buffered(
     frame.hitstop_t = w.combat.hitstop_rem
     frame.shock_r = w.orrery.shock_r
     frame.shock_str = w.orrery.shock_str
+
+    // Perfect-draw glint SFX on rising edge.
+    if pd.1 && w.prev_perfect == 0u32 {
+        let _pg: bool = AudioQueue.emit_2d(mut w.audio, SFX_PERFECT_GLINT, 0.80f32, 1.0f32, 0.0f32)
+    }
+    w.prev_perfect = if pd.1 { 1u32 } else { 0u32 }
+
+    // Refresh v6 HUD & continuous 64 B BowAudioFrame.
+    v6_refresh_hud(mut w, pd.1)
+    let odx: f32 = cam_x - ORRERY_CX
+    let ody: f32 = cam_y - ORRERY_CY
+    let odz: f32 = cam_z - ORRERY_CZ
+    let orr_dist: f32 = (odx * odx + ody * ody + odz * odz).sqrt()
+    let in_water: u32 = if w.sim.py < WATER_Y + 0.05f32 && w.sim.god_mode == 0u32 { 1u32 } else { 0u32 }
+    let af_flags: u32 = (if w.sim.god_mode != 0u32 { BOW_AF_FLAG_GOD } else { 0u32 })
+        | (if pd.1 { BOW_AF_FLAG_PERFECT_DRAW } else { 0u32 })
+        | (if w.sim.grounded != 0u32 && w.sim.on_platform != 0u32 { BOW_AF_FLAG_ON_PLATFORM } else { 0u32 })
+    let ally_live: u32 = if w.combat.last_ally_alive > 0u32 { w.combat.last_ally_alive } else { w.director.ally_target }
+    let c_int: f32 = if is_title { 0.0f32 }
+        else if BossState.is_active(w.boss) { 1.0f32 }
+        else { (w.director.intensity + (if w.combat.combo_timer > 0.0f32 { 0.35f32 } else { 0.0f32 })).clamp(0.0f32, 1.0f32) }
+    w.audio_frame = BowAudioFrame {
+        listener_x: cam_x, listener_y: cam_y, listener_z: cam_z, listener_yaw: cam_yaw,
+        draw: w.sim.draw, speed: hspd, altitude: alt_agl, combat_intensity: c_int,
+        mood_blend: w.mood.blend_t, orrery_dist: orr_dist, focus_time: w.focus_blend, wind_gust: gust,
+        trailer_intensity: if w.boss.phase == BOSS_PHASE_DAWN { 1.0f32 } else { c_int * 0.6f32 },
+        horde_alive: w.combat.last_alive_count,
+        ally_alive: ally_live,
+        state_bits: audio_pack_state(
+            w.mood.target_id, w.orrery.charge_tier, w.story.shrines_lit_count,
+            in_water, w.combat.arrow_kind, w.story.mode, w.boss.phase, af_flags,
+        ),
+    }
 
     w.sim.digest = fnv_state(w.sim.digest, frame)
     w.hit_scratch.clear()
@@ -1986,4 +3207,116 @@ test "God Mode toggle, 3D fly > 100m, Shift boost, set_pose3, shoot while flying
     let _rst: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_RESET, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
     assert (fr.flags & FLAG_GOD_MODE) == 0u32
     assert (w.sim.px - SPAWN_X).abs() < 0.001f32 && (w.sim.pz - SPAWN_Z).abs() < 0.001f32
+}
+
+test "v6 SUNSTRING modes, story pacing, Dawn allies, 6 arrows, combos, save/load, and prop exclusion" {
+    let w: WorldV3 = WorldV3.init(0x5066u32, 4000u32, 1u32)
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    let fr: BowFrame = zero_frame()
+
+    // 1. Shrine (+4.5 m) and Relic (+2.0 m) footprints are excluded from random trees/boulders.
+    let pi: u32 = 0u32
+    while pi < w.sim.prop_count {
+        let pr: BowProp = w.sim.props[pi.to_u64()]
+        if pr.kind == PROP_PINE || pr.kind == PROP_AUTUMN || pr.kind == PROP_BOULDER {
+            assert !shrine_or_relic_excludes(pr.x, pr.z)
+        }
+        pi += 1u32
+    }
+
+    // 2. Default SANDBOX: all 6 arrows unlocked + K toggles 2-faction Army Clash (25% of 4000 = 1000).
+    assert w.story.mode == BOW_MODE_SANDBOX && w.hud.unlocked_mask == BOW_ARROW_MASK_ALL
+    let _s0: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_ARROW5 | BTN_ARMY_CLASH, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert fr.arrow_kind == ARROW_STORM
+    assert w.director.ally_target == 1000u32
+    assert (w.horde_batch.header.flags & ecs_core.HORDE_BATCH_SPAWN_ALLIES) != 0u32
+    assert w.horde_batch.header.bulk_ally_count == 1000u32
+    let _s1: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_ARROW6, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert fr.arrow_kind == ARROW_RIME
+
+    // 3. TITLE mode: live orbit camera + calm 5-Wyvern flock.
+    assert WorldV3.set_mode(mut w, BOW_MODE_TITLE) == 1u32
+    let _t0: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert w.director.title_flock == 1u32 && w.director.target_count == STORY_TITLE_WYVERN_COUNT
+    assert fr.cam_y > 10.0f32
+
+    // 4. STORY mode: Starlight only, 0 enemies on overlook -> 10 on approach -> shrine purify 60/180/500/2500 allies & 8000 Act III clash.
+    assert WorldV3.set_mode(mut w, BOW_MODE_STORY) == 1u32
+    assert w.rpg.unlocked_mask == (1u32 << ARROW_STARLIGHT)
+    let _st0: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_ARROW5, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert fr.arrow_kind == ARROW_STARLIGHT && w.director.target_count == 0u32 && w.director.ally_target == 0u32
+    WorldV3.set_pose(mut w, 0.0f32, 15.0f32, 0.0f32, 0.0f32)
+    let _st1: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert w.director.target_count == 10u32
+
+    assert WorldV3.purify_shrine(mut w, 0u32) == 1u32 && w.director.ally_target == 60u32 && w.director.target_count == 180u32
+    assert WorldV3.purify_shrine(mut w, 1u32) == 1u32 && w.director.ally_target == 180u32 && w.director.target_count == 450u32
+    assert WorldV3.purify_shrine(mut w, 2u32) == 1u32 && w.director.ally_target == 500u32 && w.director.target_count == 1200u32
+    assert WorldV3.purify_shrine(mut w, 3u32) == 1u32 && w.director.ally_target == 2500u32 && w.director.target_count == 8000u32
+    assert w.rpg.unlocked_mask == BOW_ARROW_MASK_ALL
+
+    // 5. DEFEAT -> respawn keeps all unlocks; PAUSE freezes sim; Boss phase 4 -> Radiant Dawn wave.
+    assert WorldV3.set_mode(mut w, BOW_MODE_DEFEAT) == 1u32
+    let _df: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_JUMP, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert w.story.mode == BOW_MODE_STORY && w.rpg.unlocked_mask == BOW_ARROW_MASK_ALL && w.rpg.hp == w.rpg.max_hp
+    let _p0: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_PAUSE, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert w.story.mode == BOW_MODE_PAUSED && (w.horde_batch.header.flags & ecs_core.HORDE_BATCH_PAUSE_SIM) != 0u32
+    let _p1: u32 = WorldV3.step_buffered(mut w, v3_mk_in(0u32, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    let _p2: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_PAUSE, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert w.story.mode == BOW_MODE_STORY
+
+    assert WorldV3.trigger_boss_phase(mut w, 4u32) == 1u32
+    assert w.boss.phase == BOSS_PHASE_DAWN && w.boss.dawn_wave_r > 0.0f32
+
+    // 6. Save export/import CRC32 round-trip.
+    w.sim.score = 12345u32
+    let sv: BowSaveState = WorldV3.export_save(mut w)
+    let w2: WorldV3 = WorldV3.init(0x5066u32, 0u32, 0u32)
+    assert WorldV3.import_save(mut w2, sv)
+    assert w2.sim.score == 12345u32 && w2.shrines.shrines_lit_mask == 0xFu32 && w2.rpg.unlocked_mask == BOW_ARROW_MASK_ALL
+    let bad: BowSaveState = sv
+    bad.score = 99999u32
+    assert !WorldV3.import_save(mut w2, bad)
+}
+
+test "v6 Gale-Dash, Mid-Air Focus-Time, ledge-mantle, and elemental combos" {
+    let w: WorldV3 = WorldV3.init(0x5067u32, 0u32, 1u32)
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    let fr: BowFrame = zero_frame()
+
+    // 1. Gale-Dash: 22 m/s burst + i-frames + SFX_DASH.
+    let _d0: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_FWD | BTN_DASH, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert fr.speed >= 21.5f32 && PlayerRpg.is_invulnerable(w.rpg)
+    assert AudioQueue.total_count(w.audio) > 0u32
+
+    // 2. Mid-Air Focus-Time: holding LMB while airborne blends sim_dt toward 0.25x & drains focus.
+    WorldV3.set_pose3(mut w, 0.0f32, 20.0f32, 34.0f32, 0.0f32, 0.0f32, 0u32)
+    let f0: f32 = w.rpg.focus
+    let i: u32 = 0u32
+    while i < 36u32 {
+        let _n: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_DRAW, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+        i += 1u32
+    }
+    assert w.focus_blend > 0.85f32 && fr.sim_dt < FIXED_DT * 0.40f32 && w.rpg.focus < f0
+
+    // 3. Forgiving ledge-mantle within 0.85 m below tower top_y.
+    let t1: BowPlatform = w.sim.platforms[0u64]
+    WorldV3.set_pose3(mut w, t1.cx + t1.hx + PLAYER_RADIUS + 0.15f32, t1.top_y - 0.70f32, t1.cz, -PI * 0.5f32, 0.0f32, 0u32)
+    w.sim.grounded = 0u32
+    w.sim.vy = -1.0f32
+    let _m0: u32 = WorldV3.step_buffered(mut w, v3_mk_in(BTN_FWD | BTN_JUMP, FIXED_DT), st, false, rb, 1.0f32, 0.0f32, mut fr)
+    assert w.sim.vy > 4.5f32
+
+    // 4. Elemental combos: Vortex+Storm = Tempest Maelstrom, Rime+Solar = Thermal Shatter, Storm+Water = Electrified Tarn.
+    let c: CombatState = CombatState.init()
+    let _vs: u32 = CombatState.spawn_vortex(mut c, 0.0f32, 2.0f32, -10.0f32)
+    let dt_ev: VortexDetEvent = CombatState.check_arrow_vortex_hit(mut c, 0.0f32, 2.0f32, 0.0f32, 0.0f32, 2.0f32, -20.0f32, ARROW_STORM, 1u32)
+    assert dt_ev.kind == VORTEX_DET_TEMPEST_MAELSTROM && (dt_ev.radius - VORTEX_TEMPEST_R).abs() < 0.01f32
+    assert CombatState.queue_rime_blast(mut c, 10.0f32, 2.0f32, 0.0f32, RIME_AOE_R, 2u32)
+    assert CombatState.check_thermal_shatter(mut c, 12.0f32, 2.0f32, 0.0f32, 3u32)
+    assert !CombatState.check_thermal_shatter(mut c, 12.0f32, 2.0f32, 0.0f32, 4u32)
+    assert CombatState.queue_storm_blast(mut c, POND_X, WATER_Y, POND_Z, STORM_AOE_R, true, 5u32)
+    assert (c.blasts[(c.blast_count - 1u32).to_u64()].radius - STORM_WATER_R).abs() < 0.01f32
 }

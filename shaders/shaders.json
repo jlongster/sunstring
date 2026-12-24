@@ -14,7 +14,9 @@
   "abi_headers": [
     "bow_mac/mac/host_mac.h",
     "bow_mac/mac/vfx_abi.h",
-    "bow_mac/mac/horde_abi.h"
+    "bow_mac/mac/horde_abi.h",
+    "bow_mac/mac/game_abi.h",
+    "bow_mac/mac/audio_abi.h"
   ],
   "budgets": {
     "max_air_tus": 32,
@@ -141,6 +143,31 @@
         }
       ],
       "required_entries": []
+    },
+    "game": {
+      "units": [
+        { "src": "shaders/hud.metal", "math": "fast" },
+        { "src": "shaders/weather_beams.metal", "math": "fast" }
+      ],
+      "required_entries": [
+        "hud_vs",
+        "hud_fs",
+        "shrine_beam_vs",
+        "shrine_beam_fs",
+        "wind_guide_vs",
+        "wind_guide_fs",
+        "ally_volley_vs",
+        "ally_volley_fs",
+        "hero_prop_shadow_vs",
+        "hero_prop_vs",
+        "hero_prop_fs",
+        "weather_mote_vs",
+        "weather_mote_fs",
+        "orb_vs",
+        "orb_fs",
+        "seal_node_vs",
+        "seal_node_fs"
+      ]
     }
   },
   "pipelines": {}

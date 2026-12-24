@@ -12,7 +12,7 @@
  *      fragment impostor_bake_fs
  *        color(0): half4 albedo_alpha  (RGBA8Unorm: rgb = linear albedo/tint, a = 1.0)
  *        color(1): half4 normal_emiss  (RGBA8Unorm: rgb = local nrm * 0.5 + 0.5,
- *                                       a = mat code: 0=obs, 1/3=basalt, 2/3=ember, 1=cyan)
+ *                                       a = mat code: 0=obs, 1/3=basalt, 2/3=ember, 1=core)
  *   2. kernel impostor_dilate_cs (16x16 TGs x 16x16 threads per 256x256 slice)
  *        tex(0): texture2d<half, access::read>  src_albedo
  *        tex(1): texture2d<half, access::read>  src_normal
@@ -27,6 +27,7 @@ struct ImpostorBakeVOut {
     float4 pos       [[position]];
     half4  nrm_ao;   /* xyz = local rest-pose normal, w = baked AO */
     uint   mat_id    [[flat]];
+    uint   arch      [[flat]];
 };
 
 struct ImpostorBakeFOut {
@@ -71,6 +72,7 @@ vertex ImpostorBakeVOut impostor_bake_vs(
     out.pos    = float4(ndc_x, ndc_y, ndc_z, 1.0f);
     out.nrm_ao = half4(half3(local_nrm), half(ao));
     out.mat_id = uint(v.meta.y);
+    out.arch   = min(params.arch, HORDE_ARCH_COUNT - 1u);
     return out;
 }
 
@@ -80,22 +82,23 @@ fragment ImpostorBakeFOut impostor_bake_fs(ImpostorBakeVOut in [[stage_in]]) {
     const half3  n     = half3(n_raw / n_len);
     const half   ao    = clamp(in.nrm_ao.w, 0.0h, 1.0h);
 
-    half3 albedo   = half3(0.018h, 0.020h, 0.032h) * ao;
+    const bool is_ally = horde_is_ally(in.arch);
+    half3 albedo   = (is_ally ? half3(0.84h, 0.78h, 0.66h) : half3(0.018h, 0.014h, 0.014h)) * ao;
     half  mat_code = 0.0h;
 
     switch (in.mat_id) {
         case ENEMY_MAT_BASALT:
-            albedo   = half3(0.045h, 0.048h, 0.068h) * ao;
+            albedo   = (is_ally ? half3(0.76h, 0.56h, 0.24h) : half3(0.042h, 0.036h, 0.034h)) * ao;
             mat_code = half(1.0f / 3.0f);
             break;
         case ENEMY_MAT_EMBER:
-            /* Normalized (1.35, 0.32, 0.06) / 1.35 for RGBA8Unorm; HDR restored via mat_code. */
-            albedo   = half3(1.000h, 0.237h, 0.044h);
+            /* Warm golden-white for Dawn, molten ember for Rift; HDR restored via mat_code. */
+            albedo   = is_ally ? half3(1.000h, 0.900h, 0.620h) : half3(1.000h, 0.237h, 0.044h);
             mat_code = half(2.0f / 3.0f);
             break;
         case ENEMY_MAT_CYAN_CORE:
-            /* Normalized (0.30, 3.60, 5.40) / 5.40 for RGBA8Unorm; HDR restored via mat_code. */
-            albedo   = half3(0.056h, 0.667h, 1.000h);
+            /* Smoldering blood-crimson/magma for Rift (NO cyan!), radiant pale-gold for Dawn. */
+            albedo   = is_ally ? half3(1.000h, 0.930h, 0.700h) : half3(1.000h, 0.145h, 0.020h);
             mat_code = 1.0h;
             break;
         default: /* ENEMY_MAT_OBSIDIAN */
@@ -117,6 +120,7 @@ struct ImpostorSkinBakeVOut {
     half4  nrm_ao;   /* xyz = skinned local normal, w = baked AO */
     half4  srgb_em;  /* rgb = sRGB vertex color [0,1], w = emissive [0,1] */
     uint   mat_id    [[flat]];
+    uint   arch      [[flat]];
 };
 
 vertex ImpostorSkinBakeVOut impostor_skin_bake_vs(
@@ -192,6 +196,7 @@ vertex ImpostorSkinBakeVOut impostor_skin_bake_vs(
     out.nrm_ao  = half4(half3(local_nrm), half(ao));
     out.srgb_em = half4(half3(srgb), half(em));
     out.mat_id  = min(uint(v.meta.x), CREATURE_MAT_COUNT - 1u);
+    out.arch    = arch;
     return out;
 }
 
@@ -202,9 +207,20 @@ fragment ImpostorBakeFOut impostor_skin_bake_fs(ImpostorSkinBakeVOut in [[stage_
     const float  ao    = clamp(float(in.nrm_ao.w), 0.25f, 1.0f);
 
     /* Store sRGB-encoded vertex color modulated by gentle AO (keeps 8-bit dark precision). */
+    const bool is_ally = horde_is_ally(in.arch);
     float3 srgb = clamp(float3(in.srgb_em.xyz), float3(0.0f), float3(1.0f));
+    if (!is_ally) {
+        if (in.mat_id == CREATURE_MAT_CYAN_CORE) {
+            /* Smoldering blood-crimson/magma weakpoint — strip any legacy cyan/teal. */
+            srgb = float3(0.95f, 0.22f, 0.06f);
+        } else {
+            srgb.b = min(srgb.b, max(srgb.r, srgb.g) * 0.88f);
+        }
+    } else if (in.mat_id == CREATURE_MAT_CYAN_CORE) {
+        srgb = float3(1.0f, 0.94f, 0.72f);
+    }
     if (in.mat_id != CREATURE_MAT_CYAN_CORE && in.mat_id != CREATURE_MAT_EMBER) {
-        srgb *= pow(mix(0.55f, 1.0f, ao), 1.0f / 2.2f);
+        srgb *= pow(mix(is_ally ? 0.72f : 0.55f, 1.0f, ao), 1.0f / 2.2f);
     }
     const half mat_code = half(float(min(in.mat_id, CREATURE_MAT_COUNT - 1u)) * 0.25f);
 

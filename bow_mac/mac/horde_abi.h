@@ -64,15 +64,32 @@ extern "C" {
 #define HORDE_MAX_CAP              131072u     /* 2^17 default pre-allocated capacity */
 #define HORDE_STRETCH_CAP          262144u     /* 2^18 stretch capacity */
 
-#define HORDE_ARCH_COUNT           5u
-#define HORDE_ARCH_SKITTERER       0u          /* Cinder Skitterer: ground swarm dart */
-#define HORDE_ARCH_STALKER         1u          /* Hollow Stalker: tall chevron, cyan head */
-#define HORDE_ARCH_MANTA           2u          /* Rift Manta: flying crescent, meteor crash */
-#define HORDE_ARCH_BEARER          3u          /* Rift Bearer: hovering volatile mine */
-#define HORDE_ARCH_COLOSSUS        4u          /* Obsidian Colossus: armored titan */
+#define HORDE_ARCH_COUNT           8u
+#define HORDE_ARCH_SKITTERER       0u          /* Ash Wolf (Rift): ground swarm dart */
+#define HORDE_ARCH_STALKER         1u          /* Hollow Wendigo (Rift): tall stalker */
+#define HORDE_ARCH_MANTA           2u          /* Gale Wyvern (Rift): flying, meteor crash */
+#define HORDE_ARCH_BEARER          3u          /* Blight Beetle (Rift): grounded volatile */
+#define HORDE_ARCH_COLOSSUS        4u          /* Elder Behemoth (Rift): armored titan */
+#define HORDE_ARCH_DAWN_SENTINEL   5u          /* Dawn Sentinel (ALLY): melee guardian */
+#define HORDE_ARCH_DAWN_STAG       6u          /* Dawn Stag (ALLY): swift radiant charger */
+#define HORDE_ARCH_RIFT_ARCHON     7u          /* Rift Archon (Rift): hovering/flying caster */
+
+#ifdef __METAL_VERSION__
+inline bool horde_is_ally(h_u32 arch) {
+    return (arch == HORDE_ARCH_DAWN_SENTINEL || arch == HORDE_ARCH_DAWN_STAG);
+}
+#elif defined(__clang__) || defined(__GNUC__)
+static inline __attribute__((unused)) int horde_is_ally(h_u32 arch) {
+    return (arch == HORDE_ARCH_DAWN_SENTINEL || arch == HORDE_ARCH_DAWN_STAG) ? 1 : 0;
+}
+#else
+static inline int horde_is_ally(h_u32 arch) {
+    return (arch == HORDE_ARCH_DAWN_SENTINEL || arch == HORDE_ARCH_DAWN_STAG) ? 1 : 0;
+}
+#endif
 
 #define HORDE_PARTS_PER_ARCH       8u          /* 8 * 16 B = 128 B = 1 cache line / arch */
-#define HORDE_TOTAL_PIVOTS         40u         /* HORDE_ARCH_COUNT * HORDE_PARTS_PER_ARCH */
+#define HORDE_TOTAL_PIVOTS         64u         /* HORDE_ARCH_COUNT * HORDE_PARTS_PER_ARCH */
 
 #define HORDE_LOD_COUNT            4u          /* mesh/impostor LOD0..3 (+ LOD4 compute-splat) */
 #define HORDE_SHADOW_LOD_COUNT     3u          /* S-LOD0..2 */
@@ -115,6 +132,7 @@ extern "C" {
 #define HORDE_ARROW_HEAD_PAD       0.14f
 #define HORDE_PBD_DIST             65.0f       /* <65m Jacobi PBD, >=65m density gradient */
 #define HORDE_PBD_K_MAX            16u
+#define HORDE_HDR_ALPHA_ALLY       (-0.5f)     /* _hdrTex.a signed mask for Dawn ally */
 #define HORDE_HDR_ALPHA_BODY       (-0.7f)     /* _hdrTex.a signed mask for enemy body */
 #define HORDE_HDR_ALPHA_WEAKPOINT  (-1.0f)     /* _hdrTex.a signed mask for weakpoint */
 
@@ -181,8 +199,15 @@ enum {
     ARROW_KIND_SOLAR  = 1u,
     ARROW_KIND_VORTEX = 2u,
     ARROW_KIND_VOLLEY = 3u,
-    ARROW_KIND_COUNT  = 4u
+    ARROW_KIND_COUNT  = 6u
 };
+/* Macros (matching game_abi.h) so both headers compose cleanly in any order. */
+#ifndef ARROW_KIND_STORM
+#define ARROW_KIND_STORM 4u
+#endif
+#ifndef ARROW_KIND_RIME
+#define ARROW_KIND_RIME  5u
+#endif
 
 /*
  * HordeDeltaCmd.op payload conventions:
@@ -302,11 +327,12 @@ enum {
 
 /* HordeBatchHeader.flags */
 enum {
-    HORDE_BATCH_CLEAR_ALL  = 1u << 0,
-    HORDE_BATCH_BULK_SEED  = 1u << 1,
-    HORDE_BATCH_PAUSE_SIM  = 1u << 2,
-    HORDE_BATCH_FREEZE_AI  = 1u << 3,
-    HORDE_BATCH_RUN_DIGEST = 1u << 4
+    HORDE_BATCH_CLEAR_ALL    = 1u << 0,
+    HORDE_BATCH_BULK_SEED    = 1u << 1,
+    HORDE_BATCH_PAUSE_SIM    = 1u << 2,
+    HORDE_BATCH_FREEZE_AI    = 1u << 3,
+    HORDE_BATCH_SPAWN_ALLIES = 1u << 4, /* seed Dawn allies [rift, rift+bulk_ally_count) */
+    HORDE_BATCH_RUN_DIGEST   = 1u << 5
 };
 
 /* HordeFrameGpu.flags */
@@ -316,7 +342,8 @@ enum {
     HORDE_FRAME_ENABLE_LOD4   = 1u << 2,
     HORDE_FRAME_ENABLE_AO     = 1u << 3,
     HORDE_FRAME_ENABLE_SHADOW = 1u << 4,
-    HORDE_FRAME_DEBUG_LOD     = 1u << 5
+    HORDE_FRAME_DEBUG_LOD     = 1u << 5,
+    HORDE_FRAME_GOD_MODE      = 1u << 6  /* suppress Rift melee damage to player */
 };
 
 /* EnemyVis16.rot_scale top 2 flag bits */
@@ -513,11 +540,11 @@ typedef struct HordeCombatReadback { /* 64 B, align 4 (Shared RING=3, read at F-
     h_atomic_u32 alive_count;       /* 32 */
     h_atomic_u32 best_magnet_key;   /* 36: init HORDE_MAGNET_KEY_NONE, atomic_fetch_min */
     h_atomic_u32 hit_flags;         /* 40: HIT_FLAG_* */
-    h_atomic_u32 blasts_fired;      /* 44 */
+    h_atomic_u32 player_dmg_u32;    /* 44: (was unused blasts_fired) melee dmg to player */
     uint32_t     frame_tick;        /* 48: tick written by GPU (0 = empty) */
     h_atomic_u32 hit_event_count;   /* 52: raw count; clamp to HORDE_MAX_HIT_EVENTS */
-    h_atomic_u32 death_event_count; /* 56: raw count mirror for telemetry */
-    uint32_t     pad0;              /* 60 */
+    h_atomic_u32 player_hit_dir_q;  /* 56: (was unused death_event_count) angle_u16 | (count_u16<<16) */
+    h_atomic_u32 ally_alive;        /* 60: (was pad0) live Dawn ally count (arch 5,6) */
 } HordeCombatReadback;
 
 /* Per-ring-slot GPU -> CPU readback block (256 B-aligned sub-ranges & stride). */
@@ -539,7 +566,7 @@ typedef struct HordeBatchHeader { /* 64 B, align 4 */
     uint32_t attach_count;    /* 32: <= HORDE_MAX_ATTACHMENTS */
     uint32_t seed;            /* 36: per-frame deterministic RNG seed */
     uint32_t bulk_seed_count; /* 40: used when HORDE_BATCH_BULK_SEED is set */
-    uint32_t pad0;            /* 44 */
+    uint32_t bulk_ally_count; /* 44: (was pad0) Dawn allies seeded after Rift slots */
     float    sim_dt;          /* 48: clamped simulation dt (seconds) */
     float    sim_time;        /* 52: accumulated simulation time (seconds) */
     float    lod_bias;        /* 56: governor LOD multiplier [0.65, 1.15] */
@@ -639,8 +666,11 @@ HORDE_SA(HORDE_OFFSETOF(HordeArchSpec, speed_min) == 16 && HORDE_OFFSETOF(HordeA
          HORDE_OFFSETOF(HordeArchSpec, score_val) == 48 && HORDE_OFFSETOF(HordeArchSpec, head_part_id) == 60, "HordeArchSpec off");
 HORDE_SA(HORDE_OFFSETOF(HordeCombatReadback, kills_vortex) == 16 &&
          HORDE_OFFSETOF(HordeCombatReadback, alive_count) == 32 &&
+         HORDE_OFFSETOF(HordeCombatReadback, player_dmg_u32) == 44 &&
          HORDE_OFFSETOF(HordeCombatReadback, frame_tick) == 48 &&
-         HORDE_OFFSETOF(HordeCombatReadback, hit_event_count) == 52, "HordeCombatReadback off");
+         HORDE_OFFSETOF(HordeCombatReadback, hit_event_count) == 52 &&
+         HORDE_OFFSETOF(HordeCombatReadback, player_hit_dir_q) == 56 &&
+         HORDE_OFFSETOF(HordeCombatReadback, ally_alive) == 60, "HordeCombatReadback off");
 HORDE_SA(HORDE_OFFSETOF(HordeReadbackSlot, hits) == 256, "HordeReadbackSlot off");
 HORDE_SA(HORDE_OFFSETOF(HordeBatchHeader, delta_count) == 16 &&
          HORDE_OFFSETOF(HordeBatchHeader, attach_count) == 32 &&

@@ -8,6 +8,16 @@ pub const WALK_SPEED: f32 = 6.0f32
 pub const SPRINT_SPEED: f32 = 10.5f32
 pub const JUMP_VEL: f32 = 7.5f32
 pub const GRAVITY: f32 = 16.5f32
+pub const MANTLE_MAX_BELOW: f32 = 0.85f32
+pub const MANTLE_HOP_VY: f32 = 5.6f32
+pub const MANTLE_REACH_PAD: f32 = 0.38f32
+pub const DASH_SPEED: f32 = 22.0f32
+pub const DASH_DUR_S: f32 = 0.16f32
+pub const FOCUS_TIME_SCALE: f32 = 0.25f32
+pub const FOCUS_GRAV_MULT: f32 = 0.22f32
+pub const FOCUS_MIN_ENTER: f32 = 5.0f32
+pub const MOVE_EVT_MANTLE: u32 = 1u32 << 0u32
+pub const MOVE_EVT_FOOTSTEP: u32 = 1u32 << 1u32
 pub const GOD_FLY_SPEED: f32 = 26.0f32
 pub const GOD_BOOST_SPEED: f32 = 90.0f32
 pub const GOD_ACCEL_RATE: f32 = 10.0f32
@@ -161,8 +171,19 @@ pub fn ortho_rh_zo(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> [f32; 16] 
 }
 
 fn build_light_vp(fx: f32, fy: f32, fz: f32) -> [f32; 16] {
-    // Light travels from sun toward scene.
-    let dx: f32 = -SUN_X; let dy: f32 = -SUN_Y; let dz: f32 = -SUN_Z
+    build_light_vp_dir(fx, fy, fz, SUN_X, SUN_Y, SUN_Z)
+}
+
+pub fn build_light_vp_dir(fx: f32, fy: f32, fz: f32, sx: f32, sy: f32, sz: f32) -> [f32; 16] {
+    // Light travels from sun toward scene (guard against degenerate/near-horizon vector).
+    let sl: f32 = (sx * sx + sy * sy + sz * sz).sqrt()
+    let inv_s: f32 = if sl > 0.001f32 { 1.0f32 / sl } else { 1.0f32 }
+    let usx: f32 = if sl > 0.001f32 { sx * inv_s } else { SUN_X }
+    let usy_raw: f32 = if sl > 0.001f32 { sy * inv_s } else { SUN_Y }
+    let usy: f32 = if usy_raw < 0.08f32 { 0.08f32 } else { usy_raw }
+    let usz: f32 = if sl > 0.001f32 { sz * inv_s } else { SUN_Z }
+    let nl: f32 = (usx * usx + usy * usy + usz * usz).sqrt()
+    let dx: f32 = -usx / nl; let dy: f32 = -usy / nl; let dz: f32 = -usz / nl
     let rot_pair: ([f32; 16], [f32; 16]) = look_at_rh_pair(
         0.0f32, 0.0f32, 0.0f32, dx, dy, dz, 0.0f32, 1.0f32, 0.0f32,
     )
@@ -1119,6 +1140,28 @@ pub fn Sim.step_player_move(
     raw_sprint: bool,
     want_sprint: bool,
 ) {
+    let _ev: u32 = Sim.step_player_move_ex(
+        mut s, buttons, in_fwd, in_right, raw_sprint, want_sprint,
+        1.0f32, false, 0.0f32, 0.0f32, SPRINT_SPEED,
+    )
+}
+
+/// Extended 120 Hz player locomotion with Mid-Air Focus-Time hover gravity, Gale-Dash burst,
+/// forgiving 0.85 m platform ledge-mantle, and relic sprint speed. Returns `MOVE_EVT_*` bitmask override.
+pub fn Sim.step_player_move_ex(
+    mut s: Sim,
+    buttons: u32,
+    in_fwd: f32,
+    in_right: f32,
+    raw_sprint: bool,
+    want_sprint: bool,
+    grav_mult: f32,
+    dash_active: bool,
+    dash_vx: f32,
+    dash_vz: f32,
+    sprint_speed: f32,
+) -> u32 {
+    let move_ev: u32 = 0u32
     if s.jumppad_cd > 0.0f32 {
         s.jumppad_cd = (s.jumppad_cd - FIXED_DT).clamp(0.0f32, PLAT_JUMPPAD_CD)
     }
@@ -1196,7 +1239,7 @@ pub fn Sim.step_player_move(
         let fov_rate: f32 = if s.drawing != 0u32 { 12.0f32 } else { 9.0f32 }
         let fa: f32 = 1.0f32 - exp_neg(fov_rate * FIXED_DT)
         s.fov_rad = s.fov_rad + (target_fov - s.fov_rad) * fa
-        return
+        return 0u32
     }
 
     // Horizontal forward = (sin(yaw), -cos(yaw)), right = (cos(yaw), sin(yaw)).
@@ -1208,19 +1251,25 @@ pub fn Sim.step_player_move(
 
     let is_drawing_now: bool = s.drawing != 0u32 || s.draw > 0.05f32
     let sub_sprint: bool = raw_sprint && !is_drawing_now
-    let target_spd: f32 = if sub_sprint { SPRINT_SPEED }
+    let target_spd: f32 = if sub_sprint { sprint_speed }
         else if is_drawing_now { WALK_SPEED * lerp(1.0f32, DRAW_WALK_MULT, s.draw.clamp(0.35f32, 1.0f32)) }
         else { WALK_SPEED }
     let tvx: f32 = nx * target_spd
     let tvz: f32 = nz * target_spd
-    let rate: f32 = if s.grounded != 0u32 {
-        if wl > 0.001f32 { 14.0f32 } else { 16.0f32 }
+    if dash_active {
+        s.vx = dash_vx
+        s.vz = dash_vz
+        if s.vy < 0.0f32 { s.vy = 0.0f32 }
     } else {
-        if wl > 0.001f32 { 3.2f32 } else { 0.8f32 }
+        let rate: f32 = if s.grounded != 0u32 {
+            if wl > 0.001f32 { 14.0f32 } else { 16.0f32 }
+        } else {
+            if wl > 0.001f32 { 3.2f32 } else { 0.8f32 }
+        }
+        let alpha: f32 = 1.0f32 - exp_neg(rate * FIXED_DT)
+        s.vx = s.vx + (tvx - s.vx) * alpha
+        s.vz = s.vz + (tvz - s.vz) * alpha
     }
-    let alpha: f32 = 1.0f32 - exp_neg(rate * FIXED_DT)
-    s.vx = s.vx + (tvx - s.vx) * alpha
-    s.vz = s.vz + (tvz - s.vz) * alpha
 
     if s.grounded != 0u32 {
         s.coyote = COYOTE_TIME
@@ -1239,10 +1288,48 @@ pub fn Sim.step_player_move(
     }
 
     let prev_py: f32 = s.py
-    s.vy = s.vy - GRAVITY * FIXED_DT
+    let gm: f32 = grav_mult.clamp(0.05f32, 2.0f32)
+    s.vy = s.vy - GRAVITY * gm * FIXED_DT
+    if gm < 0.5f32 && s.vy < -2.2f32 {
+        let sa: f32 = 1.0f32 - exp_neg(12.0f32 * FIXED_DT)
+        s.vy = s.vy + (-2.2f32 - s.vy) * sa
+    }
     s.px = s.px + s.vx * FIXED_DT
     s.pz = s.pz + s.vz * FIXED_DT
     s.py = s.py + s.vy * FIXED_DT
+
+    // Forgiving ledge-mantle: jumping/airborne within 0.85 m below a platform top_y
+    // gently hops the player up onto the deck (never fires while grounded on the valley floor).
+    if s.grounded == 0u32 && s.vy <= 2.5f32 && s.vy >= -9.5f32 && ((buttons & BTN_JUMP) != 0u32 || s.jump_buf > 0.0f32 || wl > 0.1f32) {
+        let mi: u32 = 0u32
+        while mi < s.platform_count {
+            let mp: BowPlatform = s.platforms[mi.to_u64()]
+            if mp.kind != PLAT_JUMPPAD {
+                let below: f32 = mp.top_y - s.py
+                if below > PLAT_STEP_UP_MAX && below <= MANTLE_MAX_BELOW {
+                    let rx_m: f32 = mp.hx + PLAYER_RADIUS + MANTLE_REACH_PAD
+                    let rz_m: f32 = mp.hz + PLAYER_RADIUS + MANTLE_REACH_PAD
+                    let dx_m: f32 = mp.cx - s.px
+                    let dz_m: f32 = mp.cz - s.pz
+                    if dx_m.abs() <= rx_m && dz_m.abs() <= rz_m {
+                        let dl: f32 = (dx_m * dx_m + dz_m * dz_m).sqrt()
+                        let tx_m: f32 = if dl > 0.001f32 { dx_m / dl } else { 0.0f32 }
+                        let tz_m: f32 = if dl > 0.001f32 { dz_m / dl } else { 0.0f32 }
+                        let toward: bool = (buttons & BTN_JUMP) != 0u32 || (nx * tx_m + nz * tz_m) > 0.15f32
+                        if toward {
+                            s.vy = MANTLE_HOP_VY
+                            s.vx = s.vx + tx_m * 2.2f32
+                            s.vz = s.vz + tz_m * 2.2f32
+                            s.jump_buf = 0.0f32
+                            move_ev = move_ev | MOVE_EVT_MANTLE
+                            break
+                        }
+                    }
+                }
+            }
+            mi += 1u32
+        }
+    }
 
     resolve_collisions(mut s, prev_py)
 
@@ -1295,12 +1382,19 @@ pub fn Sim.step_player_move(
     let ba: f32 = 1.0f32 - exp_neg(10.0f32 * FIXED_DT)
     s.bob_amp = s.bob_amp + (target_bob - s.bob_amp) * ba
     if moving_ground {
+        let prev_step: f32 = (s.bob_phase / PI).floor()
         let freq: f32 = if want_sprint { 12.2f32 } else { 8.6f32 }
         s.bob_phase = s.bob_phase + FIXED_DT * freq
+        let cur_step: f32 = (s.bob_phase / PI).floor()
+        if cur_step > prev_step {
+            move_ev = move_ev | MOVE_EVT_FOOTSTEP
+        }
         if s.bob_phase > TAU * 16.0f32 { s.bob_phase = s.bob_phase - TAU * 16.0f32 }
     }
 
-    let target_fov: f32 = if s.draw > 0.001f32 {
+    let target_fov: f32 = if dash_active {
+        FOV_SPRINT_RAD + 0.10f32
+    } else if s.draw > 0.001f32 {
         lerp(FOV_WALK_RAD, FOV_AIM_RAD, s.draw)
     } else if sub_sprint && hspd > 3.5f32 {
         FOV_SPRINT_RAD
@@ -1310,6 +1404,7 @@ pub fn Sim.step_player_move(
     let fov_rate: f32 = if s.drawing != 0u32 { 12.0f32 } else { 9.0f32 }
     let fa: f32 = 1.0f32 - exp_neg(fov_rate * FIXED_DT)
     s.fov_rad = s.fov_rad + (target_fov - s.fov_rad) * fa
+    move_ev
 }
 
 pub fn Sim.step(mut s: Sim, input: BowInput, stats_in: BowStats, mut frame: BowFrame) -> u32 {

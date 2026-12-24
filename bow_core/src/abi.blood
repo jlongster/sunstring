@@ -24,6 +24,7 @@ pub const BTN_VFX_TOGGLE: u32 = 1u32 << 19u32
 pub const BTN_GOD_MODE: u32 = 1u32 << 20u32
 pub const BTN_FLY_DOWN: u32 = 1u32 << 21u32
 pub const BTN_FLY_UP: u32 = 1u32 << 22u32
+// v6 extended buttons (bits 23..31: BTN_ARROW5, BTN_ARROW6, BTN_DASH, BTN_ARMY_CLASH, BTN_WIND_GUIDE, BTN_PAUSE, ...) live in hud_abi.blood.
 
 pub const FLAG_GROUNDED: u32 = 1u32 << 0u32
 pub const FLAG_SPRINTING: u32 = 1u32 << 1u32

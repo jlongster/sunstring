@@ -270,7 +270,11 @@ void bow_hud_release(BowHudRenderer *r);
 #endif /* __OBJC__ */
 
 /* Pure-C helper: packs sRGB [0..255] RGBA into BowHudQuad.color_rgba8 / halo_rgba8. */
+#if defined(__clang__) || defined(__GNUC__)
+static inline __attribute__((unused)) uint32_t bow_hud_rgba8(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+#else
 static inline uint32_t bow_hud_rgba8(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+#endif
     return (uint32_t)r | ((uint32_t)g << 8u) | ((uint32_t)b << 16u) | ((uint32_t)a << 24u);
 }
 

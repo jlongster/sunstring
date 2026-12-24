@@ -151,9 +151,7 @@ bool creature_pack_load(
         }
 
         const uint64_t fileLen = (uint64_t)data.length;
-        const uint64_t minLen  = (uint64_t)sizeof(BcrHeader) +
-                                 (uint64_t)HORDE_ARCH_COUNT * (uint64_t)sizeof(BcrArchMeta);
-        if (fileLen < minLen || fileLen > (uint64_t)(256u * 1024u * 1024u)) {
+        if (fileLen < (uint64_t)sizeof(BcrHeader) || fileLen > (uint64_t)(256u * 1024u * 1024u)) {
             NSLog(@"[creature_pack] '%@' invalid size %llu B", path, (unsigned long long)fileLen);
             return false;
         }
@@ -162,9 +160,18 @@ bool creature_pack_load(
         BcrHeader hdr;
         memcpy(&hdr, bytes, sizeof(hdr));
 
-        if (hdr.magic != BCR_MAGIC || hdr.version != BCR_VERSION || hdr.arch_count != HORDE_ARCH_COUNT) {
+        const bool archCountOk = (hdr.arch_count == BCR_ARCH_COUNT_LEGACY ||
+                                  hdr.arch_count == HORDE_ARCH_COUNT);
+        if (hdr.magic != BCR_MAGIC || hdr.version != BCR_VERSION || !archCountOk) {
             NSLog(@"[creature_pack] '%@' bad header (magic=0x%08x ver=%u arch_count=%u)",
                   path, hdr.magic, hdr.version, hdr.arch_count);
+            return false;
+        }
+        const uint64_t minLen = (uint64_t)sizeof(BcrHeader) +
+                                (uint64_t)hdr.arch_count * (uint64_t)sizeof(BcrArchMeta);
+        if (fileLen < minLen) {
+            NSLog(@"[creature_pack] '%@' truncated meta table (%llu < %llu B)",
+                  path, (unsigned long long)fileLen, (unsigned long long)minLen);
             return false;
         }
         if (hdr.total_verts == 0u || hdr.total_indices == 0u || hdr.total_bone_mats == 0u) {
@@ -186,7 +193,9 @@ bool creature_pack_load(
         }
 
         BcrArchMeta metas[HORDE_ARCH_COUNT];
-        memcpy(metas, bytes + sizeof(BcrHeader), sizeof(metas));
+        memset(metas, 0, sizeof(metas));
+        memcpy(metas, bytes + sizeof(BcrHeader),
+               (size_t)hdr.arch_count * sizeof(BcrArchMeta));
 
         const uint16_t *idxPtr = (const uint16_t *)(bytes + hdr.indices_offset);
         uint32_t presentMask = 0u;

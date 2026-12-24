@@ -61,6 +61,24 @@ void enemy_default_arch_specs(HordeArchSpec out[HORDE_ARCH_COUNT]) {
         0.08f, 22.0f, 0u,    HGRID_TIER_L2,
         250u,  0.0f,  0.25f, 1u
     };
+    out[HORDE_ARCH_DAWN_SENTINEL] = (HordeArchSpec){
+        0.50f, 2.25f, 1.92f, 0.24f,
+        7.5f,  9.5f,  220,   2.0f,
+        0.55f, 0.0f,  0u,    HGRID_TIER_L0,
+        0u,    0.0f,  1.0f,  1u
+    };
+    out[HORDE_ARCH_DAWN_STAG] = (HordeArchSpec){
+        0.65f, 2.35f, 1.85f, 0.28f,
+        11.0f, 14.0f, 280,   2.0f,
+        0.45f, 0.0f,  0u,    HGRID_TIER_L1,
+        0u,    0.0f,  1.0f,  1u
+    };
+    out[HORDE_ARCH_RIFT_ARCHON] = (HordeArchSpec){
+        0.70f, 3.20f, 2.65f, 0.34f,
+        8.0f,  11.0f, 260,   3.0f,
+        0.45f, 0.0f,  1u,    HGRID_TIER_AIR,
+        120u,  4.0f,  1.0f,  1u
+    };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1072,6 +1090,15 @@ static void fill_part_pivots(PartPivotC piv[HORDE_TOTAL_PIVOTS]) {
     p[5] = make_pivot(-1.60f, 5.20f,  0.28f, 3.0f, 0.080f, 0.00f, 2.0f, 0.0f);
     p[6] = make_pivot( 1.60f, 5.20f,  0.28f, 3.0f, 0.080f, 2.09f, 2.0f, 0.0f);
     p[7] = make_pivot( 0.00f, 5.85f, -0.48f, 3.0f, 0.090f, 4.19f, 2.0f, 0.0f);
+
+    /* 5..7 fallback pivots: reuse Stalker (5), Skitterer (6), Bearer (7). */
+    const size_t archBytes = (size_t)HORDE_PARTS_PER_ARCH * sizeof(PartPivotC);
+    memcpy(&piv[HORDE_ARCH_DAWN_SENTINEL * HORDE_PARTS_PER_ARCH],
+           &piv[HORDE_ARCH_STALKER       * HORDE_PARTS_PER_ARCH], archBytes);
+    memcpy(&piv[HORDE_ARCH_DAWN_STAG     * HORDE_PARTS_PER_ARCH],
+           &piv[HORDE_ARCH_SKITTERER     * HORDE_PARTS_PER_ARCH], archBytes);
+    memcpy(&piv[HORDE_ARCH_RIFT_ARCHON   * HORDE_PARTS_PER_ARCH],
+           &piv[HORDE_ARCH_BEARER        * HORDE_PARTS_PER_ARCH], archBytes);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1094,6 +1121,12 @@ bool enemy_meshes_build(id<MTLDevice> dev, EnemyMeshBank *out) {
     build_manta(&mb,     slices[HORDE_ARCH_MANTA]);
     build_bearer(&mb,    slices[HORDE_ARCH_BEARER]);
     build_colossus(&mb,  slices[HORDE_ARCH_COLOSSUS]);
+
+    /* Safe fallback slices for v6 archetypes 5..7 (reusing Stalker/Skitterer/Bearer). */
+    memcpy(slices[HORDE_ARCH_DAWN_SENTINEL], slices[HORDE_ARCH_STALKER],   sizeof(slices[0]));
+    memcpy(slices[HORDE_ARCH_DAWN_STAG],     slices[HORDE_ARCH_SKITTERER], sizeof(slices[0]));
+    slices[HORDE_ARCH_DAWN_STAG][3] = slices[HORDE_ARCH_STALKER][3]; /* billboard quad for LOD3 impostor */
+    memcpy(slices[HORDE_ARCH_RIFT_ARCHON],   slices[HORDE_ARCH_BEARER],    sizeof(slices[0]));
 
     if (mb.oom || mb.v_count == 0u || mb.i_count == 0u) {
         mb_free(&mb);

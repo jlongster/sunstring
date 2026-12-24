@@ -25,7 +25,7 @@
  *
  * Entry points:
  *   1. lab_sky_vs / lab_sky_fs               (fullscreen tri, vid 0..2)
- *   2. lab_disc_vs / lab_disc_fs             (6-vert quad covering [-R, +R]^2)
+ *   2. lab_disc_vs / lab_disc_fs             (96-seg disc, 288 verts, zero discard)
  *   3. lab_disc_skirt_vs / lab_disc_skirt_fs (96-seg beveled diorama rim, 576 verts)
  *   4. lab_obstacle_vs / lab_obstacle_fs     (36 verts/inst, up to ED_MAX_LAB_OBSTACLES)
  *   5. lab_lure_vs / lab_lure_fs             (24-vert floating diamond beacon)
@@ -191,7 +191,7 @@ fragment half4 lab_sky_fs(
 }
 
 /* -------------------------------------------------------------------------- */
-/* 2. 128 m AA-Grid Diorama Disc (6-vert quad at y = 0)                       */
+/* 2. 128 m AA-Grid Diorama Disc (96-seg fan, 288 verts, TBDR-HSR safe)       */
 /* -------------------------------------------------------------------------- */
 
 struct LabDiscVOut {
@@ -203,12 +203,15 @@ vertex LabDiscVOut lab_disc_vs(
     constant EdLabStageGpu &stage [[buffer(0)]],
     uint vid [[vertex_id]]
 ) {
-    const float2 kCorners[6] = {
-        float2(-1.0f, -1.0f), float2( 1.0f, -1.0f), float2( 1.0f,  1.0f),
-        float2(-1.0f, -1.0f), float2( 1.0f,  1.0f), float2(-1.0f,  1.0f)
-    };
+    uint seg = (vid / 3u) % LAB_SKIRT_SEGS;
+    uint sub = vid % 3u;
     float r = max(stage.disc_params[0], 4.0f);
-    float2 xz = kCorners[vid % 6u] * (r + 0.5f);
+    float2 xz = float2(0.0f);
+    if (sub != 0u) {
+        uint s = (sub == 1u) ? (seg + 1u) : seg;
+        float ang = float(s) * (HORDE_TWO_PI / float(LAB_SKIRT_SEGS));
+        xz = float2(cos(ang), sin(ang)) * r;
+    }
     float4x4 vp = horde_mat4_from_arr(stage.view_proj);
 
     LabDiscVOut o;
@@ -230,7 +233,6 @@ fragment half4 lab_disc_fs(
     float2 xz = in.wp.xz;
     float  disc_r = in.wp.w;
     float  r = length(xz);
-    if (r > disc_r) discard_fragment();
 
     float minor_m = max(stage.disc_params[1], 0.25f);
     float major_m = max(stage.disc_params[2], minor_m * 2.0f);

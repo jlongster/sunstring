@@ -1547,7 +1547,7 @@ pub fn StoryState.write_hud(s: StoryState, mut hud: BowHudState, px: f32, pz: f3
     hud.prompt_id = s.prompt_id
     hud.prompt_timer = s.prompt_timer
     hud.chapter_timer = s.chapter_timer
-    hud.title_swoop = if s.swoop_active != 0u32 { s.swoop_t } else { 1.0f32 }
+    hud.title_swoop = if s.swoop_active != 0u32 { s.swoop_t } else if s.mode == BOW_MODE_TITLE { 0.0f32 } else { 1.0f32 }
     hud.boss_active = s.finale_active
     hud.boss_phase = s.boss_phase
     hud.elapsed_s = s.elapsed_s

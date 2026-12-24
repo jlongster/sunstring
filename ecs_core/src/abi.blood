@@ -27,15 +27,22 @@ pub const BOW_MAX_DEATH_EVENTS: u32      = 4_096u32
 pub const HORDE_MAX_CAP: u32             = 131_072u32
 pub const HORDE_STRETCH_CAP: u32         = 262_144u32
 
-pub const HORDE_ARCH_COUNT: u32          = 5u32
-pub const HORDE_ARCH_SKITTERER: u32      = 0u32
-pub const HORDE_ARCH_STALKER: u32        = 1u32
-pub const HORDE_ARCH_MANTA: u32          = 2u32
-pub const HORDE_ARCH_BEARER: u32         = 3u32
-pub const HORDE_ARCH_COLOSSUS: u32       = 4u32
+pub const HORDE_ARCH_COUNT: u32          = 8u32
+pub const HORDE_ARCH_SKITTERER: u32      = 0u32 // ash_wolf (Rift)
+pub const HORDE_ARCH_STALKER: u32        = 1u32 // wendigo (Rift)
+pub const HORDE_ARCH_MANTA: u32          = 2u32 // wyvern (Rift, fly)
+pub const HORDE_ARCH_BEARER: u32         = 3u32 // blight_beetle (Rift, volatile, grounded)
+pub const HORDE_ARCH_COLOSSUS: u32       = 4u32 // behemoth (Rift, titan)
+pub const HORDE_ARCH_DAWN_SENTINEL: u32  = 5u32 // dawn_sentinel (ALLY)
+pub const HORDE_ARCH_DAWN_STAG: u32      = 6u32 // dawn_stag (ALLY)
+pub const HORDE_ARCH_RIFT_ARCHON: u32    = 7u32 // rift_archon (Rift, hovering/flying caster)
+
+pub fn horde_is_ally(arch: u32) -> bool {
+    arch == HORDE_ARCH_DAWN_SENTINEL || arch == HORDE_ARCH_DAWN_STAG
+}
 
 pub const HORDE_PARTS_PER_ARCH: u32      = 8u32
-pub const HORDE_TOTAL_PIVOTS: u32        = 40u32
+pub const HORDE_TOTAL_PIVOTS: u32        = 64u32
 
 pub const HORDE_LOD_COUNT: u32           = 4u32
 pub const HORDE_SHADOW_LOD_COUNT: u32    = 3u32
@@ -245,7 +252,8 @@ pub const HORDE_BATCH_CLEAR_ALL: u32     = 1u32 << 0u32
 pub const HORDE_BATCH_BULK_SEED: u32     = 1u32 << 1u32
 pub const HORDE_BATCH_PAUSE_SIM: u32     = 1u32 << 2u32
 pub const HORDE_BATCH_FREEZE_AI: u32     = 1u32 << 3u32
-pub const HORDE_BATCH_RUN_DIGEST: u32    = 1u32 << 4u32
+pub const HORDE_BATCH_SPAWN_ALLIES: u32  = 1u32 << 4u32
+pub const HORDE_BATCH_RUN_DIGEST: u32    = 1u32 << 5u32
 
 // HordeFrameGpu.flags
 pub const HORDE_FRAME_HIZ_VALID: u32     = 1u32 << 0u32
@@ -534,11 +542,11 @@ pub struct CombatReadback {
     pub alive_count: u32,
     pub best_magnet_key: u32,
     pub hit_flags: u32,
-    pub blasts_fired: u32,
+    pub player_dmg_u32: u32,   // offset 44 (was unused blasts_fired)
     pub frame_tick: u32,
     pub hit_event_count: u32,
-    pub death_event_count: u32,
-    pub pad0: u32,
+    pub player_hit_dir_q: u32, // offset 56 (was unused death_event_count): angle_u16 | (count_u16<<16)
+    pub ally_alive: u32, // offset 60 (formerly pad0; sizeof(CombatReadback) stays 64 B)
 }
 
 /// 16,640 B = 65 * 256 B, align 4 (per-ring-slot GPU -> CPU readback block).
@@ -563,7 +571,7 @@ pub struct HordeBatchHeader {
     pub attach_count: u32,
     pub seed: u32,
     pub bulk_seed_count: u32,
-    pub pad0: u32,
+    pub bulk_ally_count: u32, // offset 44 (formerly pad0; sizeof(HordeBatchHeader) stays 64 B)
     pub sim_dt: f32,
     pub sim_time: f32,
     pub lod_bias: f32,

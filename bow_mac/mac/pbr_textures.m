@@ -714,7 +714,7 @@ bool pbr_textures_bake(id<MTLDevice> dev,
         sd.sAddressMode = MTLSamplerAddressModeRepeat;
         sd.tAddressMode = MTLSamplerAddressModeRepeat;
         sd.rAddressMode = MTLSamplerAddressModeRepeat;
-        sd.maxAnisotropy = PBR_MAX_ANISO;
+        sd.maxAnisotropy = 4u;
         sd.label = @"bow.v5.aniso16";
         out->anisoSampler = [dev newSamplerStateWithDescriptor:sd];
 

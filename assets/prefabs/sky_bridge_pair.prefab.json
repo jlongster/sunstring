@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "sky_bridge_pair",
+  "name": "Sky Bridge Pair",
+  "category": "Structures",
+  "description": "Twin level-locked brazier towers linked by an elevated sky-bridge with dual jump-pads.",
+  "default_sink": 2.0,
+  "conform_terrain": true,
+  "props": [
+    { "kind": "boulder", "dx": -12.6, "dy": -0.35, "dz": -2.4, "scale": 1.45, "yaw":  0.40, "tint": 0.44, "radius": 1.25 },
+    { "kind": "boulder", "dx": -12.2, "dy": -0.30, "dz":  2.6, "scale": 1.15, "yaw": -0.90, "tint": 0.52, "radius": 0.98 },
+    { "kind": "boulder", "dx":  12.6, "dy": -0.35, "dz": -2.4, "scale": 1.40, "yaw":  2.20, "tint": 0.48, "radius": 1.20 },
+    { "kind": "boulder", "dx":  12.2, "dy": -0.30, "dz":  2.6, "scale": 1.10, "yaw":  1.15, "tint": 0.56, "radius": 0.95 },
+    { "kind": "stone",   "dx":  -5.6, "dy": -0.22, "dz":  3.6, "scale": 0.98, "yaw":  0.20, "tint": 0.50, "radius": 0.66 },
+    { "kind": "stone",   "dx":   5.6, "dy": -0.22, "dz":  3.6, "scale": 0.98, "yaw": -0.20, "tint": 0.50, "radius": 0.66 }
+  ],
+  "platforms": [
+    { "kind": "tower",   "dx": -9.0, "dz": 0.0, "top_dy": 5.50, "base_dy": -2.0, "hx": 3.0,  "hz": 3.0,  "deck_thick": 0.0,  "launch_vy": 0.0,  "nudge_x":  0.0, "nudge_z":  0.0, "flags": ["block_creatures", "has_braziers"], "keep_level": true },
+    { "kind": "tower",   "dx":  9.0, "dz": 0.0, "top_dy": 5.50, "base_dy": -2.0, "hx": 3.0,  "hz": 3.0,  "deck_thick": 0.0,  "launch_vy": 0.0,  "nudge_x":  0.0, "nudge_z":  0.0, "flags": ["block_creatures", "has_braziers"], "keep_level": true },
+    { "kind": "bridge",  "dx":  0.0, "dz": 0.0, "top_dy": 5.50, "base_dy": -2.0, "hx": 6.2,  "hz": 1.6,  "deck_thick": 0.75, "launch_vy": 0.0,  "nudge_x":  0.0, "nudge_z":  0.0, "flags": [], "keep_level": true },
+    { "kind": "jumppad", "dx": -9.0, "dz": 5.2, "top_dy": 0.12, "base_dy": -1.4, "hx": 1.15, "hz": 1.15, "deck_thick": 0.25, "launch_vy": 17.2, "nudge_x":  0.0, "nudge_z": -2.4, "flags": [], "keep_level": false },
+    { "kind": "jumppad", "dx":  9.0, "dz": 5.2, "top_dy": 0.12, "base_dy": -1.4, "hx": 1.15, "hz": 1.15, "deck_thick": 0.25, "launch_vy": 17.2, "nudge_x":  0.0, "nudge_z": -2.4, "flags": [], "keep_level": false }
+  ]
+}

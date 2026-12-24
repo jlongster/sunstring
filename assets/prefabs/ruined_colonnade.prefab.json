@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "ruined_colonnade",
+  "name": "Ruined Colonnade",
+  "category": "Ruins",
+  "description": "Weathered stone archway framed by twin rows of standing monoliths and fallen rubble.",
+  "default_sink": 1.4,
+  "conform_terrain": true,
+  "props": [
+    { "kind": "arch",    "dx":  0.0, "dy": -0.15, "dz": -6.0, "scale": 0.92, "yaw":  0.00, "tint": 0.48, "radius": 0.00 },
+    { "kind": "stone",   "dx": -4.2, "dy": -0.25, "dz": -2.0, "scale": 1.25, "yaw":  0.12, "tint": 0.40, "radius": 0.78 },
+    { "kind": "stone",   "dx":  4.2, "dy": -0.25, "dz": -2.0, "scale": 1.18, "yaw": -0.18, "tint": 0.52, "radius": 0.75 },
+    { "kind": "stone",   "dx": -4.2, "dy": -0.28, "dz":  2.4, "scale": 1.02, "yaw":  0.28, "tint": 0.56, "radius": 0.68 },
+    { "kind": "stone",   "dx":  4.3, "dy": -0.35, "dz":  2.5, "scale": 0.76, "yaw": -0.62, "tint": 0.44, "radius": 0.58 },
+    { "kind": "stone",   "dx": -4.1, "dy": -0.24, "dz":  6.8, "scale": 1.12, "yaw": -0.10, "tint": 0.62, "radius": 0.72 },
+    { "kind": "stone",   "dx":  4.2, "dy": -0.24, "dz":  6.8, "scale": 1.20, "yaw":  0.22, "tint": 0.46, "radius": 0.76 },
+    { "kind": "boulder", "dx":  5.6, "dy": -0.32, "dz":  3.2, "scale": 1.15, "yaw":  0.95, "tint": 0.50, "radius": 0.98 },
+    { "kind": "boulder", "dx": -5.8, "dy": -0.30, "dz": -4.8, "scale": 1.40, "yaw": -1.10, "tint": 0.38, "radius": 1.20 },
+    { "kind": "boulder", "dx":  2.1, "dy": -0.34, "dz":  0.4, "scale": 0.72, "yaw":  2.05, "tint": 0.55, "radius": 0.62 },
+    { "kind": "autumn",  "dx": -7.2, "dy": -0.15, "dz":  0.6, "scale": 1.12, "yaw":  0.55, "tint": 0.72, "radius": 0.52 },
+    { "kind": "autumn",  "dx":  7.4, "dy": -0.15, "dz": -4.2, "scale": 0.98, "yaw": -1.40, "tint": 0.34, "radius": 0.48 }
+  ],
+  "platforms": [
+    { "kind": "step", "dx": 0.0, "dz": -6.0, "top_dy": 0.35, "base_dy": -1.4, "hx": 2.6, "hz": 1.6, "deck_thick": 0.0, "launch_vy": 0.0, "nudge_x": 0.0, "nudge_z": 0.0, "flags": [], "keep_level": false },
+    { "kind": "step", "dx": 0.0, "dz":  6.8, "top_dy": 0.25, "base_dy": -1.4, "hx": 2.2, "hz": 1.2, "deck_thick": 0.0, "launch_vy": 0.0, "nudge_x": 0.0, "nudge_z": 0.0, "flags": [], "keep_level": false }
+  ]
+}

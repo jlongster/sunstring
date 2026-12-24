@@ -368,7 +368,7 @@ kernel void horde_cull_scan(
     bool is_shadow = (lid >= HORDE_SHADOW_BUCKET_OFF && lid < HORDE_TOTAL_BUCKETS);
 
     /* Cap total visible DYING dissolve instances to HORDE_MAX_DYING_VIS (512).
-     * Buckets 20..24 all live inside SIMD32 group 0 on Apple7. */
+     * Buckets 32..39 (8 archetypes) all live inside SIMD32 group 1 on Apple7. */
     uint dying_in = is_dying ? raw : 0u;
     uint dying_pref = simd_prefix_exclusive_sum(dying_in);
     uint cnt = raw;
@@ -1264,6 +1264,17 @@ fragment half4 horde_impostor_fs(
         mat_id, N, V, L, 0.80f, 0.85f,
         1.0f, float(in.fx.y), float(in.fx.z),
         albedo, spec_pow, spec_str, out_alpha, fog_scale);
+    if (horde_is_ally(arch)) {
+        float ndl_a = max(dot(N, L), 0.0f);
+        float fres_a = pow(1.0f - clamp(dot(N, V), 0.0f, 1.0f), 3.0f);
+        float3 base_a = float3(alb.rgb);
+        col = base_a * (float3(0.32f, 0.28f, 0.22f) + kHordeSunColor * (ndl_a * 0.85f + 0.15f))
+            + float3(1.85f, 1.48f, 0.78f) * (fres_a * 0.45f);
+        if (mat_id == ENEMY_MAT_EMBER || mat_id == ENEMY_MAT_CYAN_CORE) {
+            col += float3(3.6f, 2.9f, 1.5f);
+        }
+        out_alpha = half(HORDE_HDR_ALPHA_ALLY);
+    }
 
     float flash = float(in.fx.x);
     if (flash > 0.001f) {
@@ -1348,7 +1359,14 @@ fragment half4 horde_lod4_fs(
     float3 col;
     float fog_scale = 1.0f;
     half out_alpha = half(HORDE_HDR_ALPHA_BODY);
-    if (is_core != 0u) {
+    if (horde_is_ally(arch)) {
+        /* Radiant alabaster-ivory & pale sunlight-gold Dawn ally silhouette at LOD4. */
+        col = (is_core != 0u)
+            ? float3(3.4f, 2.8f, 1.45f)
+            : float3(0.95f, 0.84f, 0.62f) * mix(0.90f, 1.15f, tint);
+        fog_scale = (is_core != 0u) ? 0.55f : 0.90f;
+        out_alpha = half(HORDE_HDR_ALPHA_ALLY);
+    } else if (is_core != 0u) {
         /* Smoldering blood-crimson / molten-ember glint at LOD4 distance. */
         col = float3(2.85f, 0.22f, 0.025f);
         fog_scale = 0.35f;
@@ -1698,7 +1716,8 @@ vertex HordeSkinVOut horde_skin_vs(
                 | ((u.hit_kind & 0x3u) << 4u)
                 | ((u.arch & 0x7u) << 6u)
                 | ((push.lod & 0x7u) << 9u)
-                | ((u.tint_seed & 0x3FFu) << 12u);
+                | ((u.tint_seed & 0x3FFu) << 12u)
+                | ((u.status & 0x7Fu) << 22u);
     return o;
 }
 
@@ -1723,6 +1742,7 @@ inline float3 horde_perturb_normal(float3 N, float3 grad, float strength) {
 
 inline float3 horde_eval_creature_material(
     uint mat_id,
+    bool is_ally,
     float3 srgb_col,
     float roughness,
     float3 N,
@@ -1757,6 +1777,80 @@ inline float3 horde_eval_creature_material(
 
     out_alpha = half(HORDE_HDR_ALPHA_BODY);
     out_fog_scale = 1.0f;
+
+    if (is_ally) {
+        /* FACTION_DAWN (arch 5 Dawn Sentinel, arch 6 Dawn Stag):
+         * Bypass enemy soot-darkening! Noble alabaster-ivory, burnished bronze/gold,
+         * and crimson-gold cape vertex colors with crisp warm GGX specular, subtle
+         * radiant pale-gold Fresnel rim, and warm golden-white mat_id==2/3 glow. */
+        out_alpha = half(HORDE_HDR_ALPHA_ALLY);
+        float3 d_alb = base_lin * mix(0.94f, 1.06f, s_val);
+        float  d_rough = clamp(roughness, 0.10f, 0.92f);
+        float  d_ao = mix(0.42f, 1.0f, ao_c);
+
+        if (detail_fade > 0.001f && mat_id != CREATURE_MAT_EMBER && mat_id != CREATURE_MAT_CYAN_CORE) {
+            float3 dp = (local_p + seed_off) * 10.5f;
+            float n0 = horde_vnoise3(dp);
+            float g = (n0 - 0.5f) * detail_fade;
+            d_alb *= 1.0f + g * 0.12f;
+            d_rough = clamp(d_rough - g * 0.12f, 0.12f, 0.90f);
+        }
+
+        float ndl_raw = dot(N, L);
+        float ndl = max(ndl_raw, 0.0f);
+        float ndv = clamp(dot(N, V), 0.0f, 1.0f);
+        float3 H = horde_safe_normalize(L + V, N);
+        float ndh = max(dot(N, H), 0.0f);
+        float vdh = max(dot(V, H), 0.0f);
+        float fres = pow(1.0f - ndv, 3.0f);
+        float back_sun = pow(saturate(dot(V, -L)), 2.2f);
+
+        float hemi_t = N.y * 0.5f + 0.5f;
+        float3 d_sky = float3(0.36f, 0.34f, 0.30f);
+        float3 d_gnd = float3(0.26f, 0.19f, 0.12f);
+        float3 d_amb = mix(d_gnd, d_sky, hemi_t) * d_ao;
+
+        /* Detect burnished gold/bronze (warm yellow-amber hue) vs ivory/crimson for metallic F0. */
+        float gold_w = saturate((d_alb.r - d_alb.b) * 1.8f) * saturate(d_alb.g / max(d_alb.r, 1e-3f) * 1.15f);
+        bool is_plate = (mat_id == CREATURE_MAT_BONE);
+        float rb = is_plate ? clamp(d_rough * 0.72f, 0.14f, 0.62f) : clamp(d_rough, 0.22f, 0.88f);
+        float f0 = is_plate ? mix(0.06f, 0.28f, gold_w) : mix(0.045f, 0.18f, gold_w);
+        float3 spec_tint = mix(float3(1.0f, 0.96f, 0.88f), float3(1.18f, 0.92f, 0.52f), gold_w);
+
+        float a2 = rb * rb;
+        out_albedo = d_alb;
+        out_spec_pow = clamp(2.0f / max(a2 * a2, 1e-3f) - 2.0f, 8.0f, 150.0f);
+        out_spec_str = mix(0.68f, 0.16f, rb);
+
+        float wrap = clamp((ndl_raw + 0.28f) * (1.0f / 1.28f), 0.0f, 1.0f);
+        float3 direct = kHordeSunColor * (ndl * 0.80f + wrap * 0.20f) * mix(0.18f, 1.0f, sh);
+        float ggx = horde_ggx_spec(ndh, ndl, max(ndv, 0.04f), vdh, rb, f0);
+        float3 spec = kHordeSunColor * spec_tint * (ggx * mix(0.20f, 1.0f, sh) * mix(0.60f, 1.0f, d_ao) * 1.25f);
+
+        float3 col = d_alb * (d_amb + direct * mix(0.76f, 1.0f, d_ao)) + spec;
+
+        if (mat_id == CREATURE_MAT_MEMBRANE) {
+            /* Crimson-gold cape / banner warm backlit translucency. */
+            float3 sss_dir = horde_safe_normalize(L + N * 0.30f, L);
+            float sss_back = pow(saturate(dot(V, -sss_dir)), 2.2f);
+            float3 sss_col = d_alb * float3(1.45f, 0.85f, 0.42f) + float3(0.12f, 0.06f, 0.015f);
+            col += kHordeSunColor * sss_col * (sss_back * 1.15f * mix(0.35f, 1.0f, sh));
+        }
+
+        /* Subtle radiant pale-gold Fresnel rim so Dawn lines gleam against dark Rift hordes. */
+        float3 dawn_rim = float3(1.85f, 1.50f, 0.82f) * fres * (0.28f + 0.55f * back_sun) * mix(0.45f, 1.0f, sh);
+        col += dawn_rim;
+
+        if (mat_id == CREATURE_MAT_EMBER || mat_id == CREATURE_MAT_CYAN_CORE) {
+            /* Warm golden-white visor, spear-tip & antler-tip radiance. */
+            float pulse = 0.90f + 0.10f * sin(anim_time * 2.8f + s_hue * HORDE_TWO_PI);
+            float e_int = max(emiss, 0.45f);
+            float3 glow = mix(float3(2.80f, 2.05f, 0.88f), float3(4.60f, 3.95f, 2.35f), saturate(e_int));
+            col += glow * (0.85f + 1.35f * e_int) * pulse;
+            out_fog_scale = 0.55f;
+        }
+        return col;
+    }
 
     if (mat_id == CREATURE_MAT_CYAN_CORE) {
         /* Grim dark-fantasy weakpoint (Beetle blight sac, Behemoth volcanic spires/core, Wendigo eyes):
@@ -2025,7 +2119,9 @@ inline half4 horde_skin_shade(
 
     /* Grounded contact-AO boost near local_y < 0.25 m so paws, hooves & beetle legs feel planted. */
     float local_y = float(in.fx.w);
-    float foot_ao = (arch != HORDE_ARCH_MANTA)
+    uint status   = (in.mat_flags >> 22u) & 0x7Fu;
+    bool is_ally  = horde_is_ally(arch);
+    float foot_ao = (arch != HORDE_ARCH_MANTA && arch != HORDE_ARCH_RIFT_ARCHON)
                   ? mix(0.50f, 1.0f, smoothstep(0.0f, 0.25f, local_y))
                   : 1.0f;
     float ao = float(in.nrm_ao.w) * mix(0.68f, 1.0f, ao_map) * foot_ao;
@@ -2035,7 +2131,7 @@ inline half4 horde_skin_shade(
     float spec_pow, spec_str, fog_scale;
     half out_alpha;
     float3 col = horde_eval_creature_material(
-        mat_id, float3(in.col_rough.xyz), float(in.col_rough.w),
+        mat_id, is_ally, float3(in.col_rough.xyz), float(in.col_rough.w),
         N, V, L, ao, sh,
         float(in.fx.x), float(in.fx.z), seed,
         float3(in.obj_p.xyz), detail_fade, anim_time,
@@ -2079,6 +2175,18 @@ inline half4 horde_skin_shade(
             for (uint i = 0u; i < cap; ++i) {
                 col += horde_eval_proxy_light(lights[i], wp, N, V, albedo, spec_pow, spec_str);
             }
+        }
+    }
+
+    /* Astral-Rime chill/freeze: subtle pale frosted-silver-ivory rim (NOT neon cyan!). */
+    if (!is_ally && HORDE_STATUS_KIND(status) == HORDE_STATUS_RIME) {
+        uint ttl = HORDE_STATUS_TTL(status);
+        if (ttl > 0u) {
+            float fw = clamp(float(ttl) * (1.0f / 10.0f), 0.28f, 1.0f);
+            float r_fres = pow(1.0f - clamp(dot(N, V), 0.0f, 1.0f), 2.4f);
+            float3 frost_col = float3(0.92f, 0.90f, 0.86f);
+            col = mix(col, col * 0.72f + frost_col * 0.34f, fw * 0.35f);
+            col += frost_col * (r_fres * fw * 0.85f);
         }
     }
 
@@ -2153,9 +2261,12 @@ fragment half4 horde_skin_dying_fs(
         }
         if (edge < 0.16f) {
             float g = 1.0f - edge * (1.0f / 0.16f);
-            float3 ecol = (mat_id == CREATURE_MAT_CYAN_CORE)
-                        ? float3(5.2f, 0.45f, 0.05f)
-                        : float3(4.0f, 0.95f, 0.12f);
+            uint arch_d = (in.mat_flags >> 6u) & 0x7u;
+            float3 ecol = horde_is_ally(arch_d)
+                        ? float3(4.8f, 3.8f, 1.6f)
+                        : ((mat_id == CREATURE_MAT_CYAN_CORE)
+                            ? float3(5.2f, 0.45f, 0.05f)
+                            : float3(4.0f, 0.95f, 0.12f));
             extra = ecol * (g * g * 1.8f);
         }
     }
@@ -2221,7 +2332,8 @@ vertex HordeImpVOut horde_skin_impostor_vs(
     o.fx     = half4(half(flash), half(tell), 0.0h, 0.0h);
     o.meta   = (u.arch & 0x7u)
              | ((u.hit_kind & 0x3u) << 3u)
-             | ((u.tint_seed & 0x3FFu) << 5u);
+             | ((u.tint_seed & 0x3FFu) << 5u)
+             | ((u.status & 0x7Fu) << 15u);
     return o;
 }
 
@@ -2237,6 +2349,8 @@ fragment half4 horde_skin_impostor_fs(
     uint arch     = in.meta & 0x7u;
     uint hit_kind = (in.meta >> 3u) & 0x3u;
     uint seed     = (in.meta >> 5u) & 0x3FFu;
+    uint status   = (in.meta >> 15u) & 0x7Fu;
+    bool is_ally  = horde_is_ally(arch);
 
     half4 alb = imp_albedo.sample(linear_clamp, in.uv, arch);
     if (alb.a < 0.45h) {
@@ -2262,11 +2376,17 @@ fragment half4 horde_skin_impostor_fs(
     half out_alpha;
     float anim_time = float(frame.tick) * (1.0f / 120.0f);
     float3 col = horde_eval_creature_material(
-        mat_id, float3(alb.rgb), 0.65f,
+        mat_id, is_ally, float3(alb.rgb), 0.65f,
         N, V, L, 0.90f, 0.85f,
         0.90f, float(in.fx.y), seed,
         float3(0.0f), 0.0f, anim_time,
         albedo, spec_pow, spec_str, out_alpha, fog_scale);
+
+    if (!is_ally && HORDE_STATUS_KIND(status) == HORDE_STATUS_RIME && HORDE_STATUS_TTL(status) > 0u) {
+        float fw = clamp(float(HORDE_STATUS_TTL(status)) * (1.0f / 10.0f), 0.28f, 1.0f);
+        float r_fres = pow(1.0f - clamp(dot(N, V), 0.0f, 1.0f), 2.4f);
+        col += float3(0.92f, 0.90f, 0.86f) * (r_fres * fw * 0.75f);
+    }
 
     float flash = float(in.fx.x);
     if (flash > 0.001f) {

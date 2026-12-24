@@ -245,6 +245,37 @@ fn push_prop(mut out: [BowProp; 384], mut count: u32, p: BowProp) {
     }
 }
 
+pub const SHRINE_PROP_MARGIN: f32 = 4.5f32
+pub const RELIC_PROP_MARGIN: f32 = 2.0f32
+
+/// Returns true if `(x, z)` falls inside any of the 4 Cleat-Shrine footprints (+4.5 m)
+/// or any of the 10 Relic footprints (+2.0 m). Coordinates match `ShrineSystem.init`.
+pub fn shrine_or_relic_excludes(x: f32, z: f32) -> bool {
+    let sr: f32 = SHRINE_PLAZA_R + SHRINE_PROP_MARGIN
+    let sr2: f32 = sr * sr
+    let sx: [f32; 4] = [38.0f32, 42.0f32, -11.0f32, -42.0f32]
+    let sz: [f32; 4] = [14.0f32, -24.0f32, -20.0f32, -34.0f32]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let dx: f32 = x - sx[i]
+        let dz: f32 = z - sz[i]
+        if dx * dx + dz * dz < sr2 { return true }
+        i += 1u64
+    }
+    let rr: f32 = RELIC_PICKUP_R + RELIC_PROP_MARGIN
+    let rr2: f32 = rr * rr
+    let rx: [f32; 10] = [13.0f32, -14.0f32, -24.0f32, 54.0f32, 56.0f32, 6.5f32, -48.0f32, -6.0f32, 18.0f32, 0.0f32]
+    let rz: [f32; 10] = [25.6f32, 18.8f32, -18.5f32, 28.0f32, -42.0f32, -13.0f32, 16.0f32, 60.0f32, -74.0f32, -48.0f32]
+    let j: u64 = 0u64
+    while j < 10u64 {
+        let dx: f32 = x - rx[j]
+        let dz: f32 = z - rz[j]
+        if dx * dx + dz * dz < rr2 { return true }
+        j += 1u64
+    }
+    false
+}
+
 fn too_close(out: [BowProp; 384], count: u32, x: f32, z: f32, min_d: f32) -> bool {
     let i: u32 = 0u32
     while i < count {
@@ -311,7 +342,7 @@ pub fn generate_props(seed: u32, mut out: [BowProp; 384]) -> u32 {
     // ~240 stylized trees (alpine pine + golden-amber autumn).
     let trees: u32 = 0u32
     let tries: u32 = 0u32
-    while trees < 240u32 && tries < 2800u32 && count < MAX_PROPS {
+    while trees < 240u32 && tries < 4000u32 && count < MAX_PROPS {
         tries += 1u32
         let u: f32 = rng_next(mut rng)
         let ang: f32 = rng_next(mut rng) * TAU
@@ -339,6 +370,7 @@ pub fn generate_props(seed: u32, mut out: [BowProp; 384]) -> u32 {
         if path_factor(x, z) > 0.05f32 { continue }
         // Exclude elevated platform footprints (+ 1.8 m margin).
         if platforms_overlap_any(plats, plat_count, x, z, PLAT_PROP_MARGIN) { continue }
+        if shrine_or_relic_excludes(x, z) { continue }
         let y: f32 = terrain_height(x, z)
         if y < 0.85f32 || y > 26.0f32 { continue }
         if terrain_slope(x, z) > 0.58f32 { continue }
@@ -359,14 +391,14 @@ pub fn generate_props(seed: u32, mut out: [BowProp; 384]) -> u32 {
     // ~90 faceted boulders: ~18 tucked around the pond shore, rest on hills/meadow edges.
     let rocks: u32 = 0u32
     let rtries: u32 = 0u32
-    while rocks < 90u32 && rtries < 1600u32 && count < MAX_PROPS {
+    while rocks < 90u32 && rtries < 2600u32 && count < MAX_PROPS {
         rtries += 1u32
         let x: f32 = 0.0f32
         let z: f32 = 0.0f32
         let sc_r: f32 = rng_next(mut rng)
         let yaw: f32 = rng_next(mut rng) * TAU
         let tint: f32 = rng_next(mut rng)
-        let shore: bool = rocks < 18u32
+        let shore: bool = rocks < 18u32 && rtries < 600u32
         if shore {
             let ang: f32 = rng_next(mut rng) * TAU
             let rr: f32 = 9.0f32 + rng_next(mut rng) * 9.5f32
@@ -385,6 +417,7 @@ pub fn generate_props(seed: u32, mut out: [BowProp; 384]) -> u32 {
         if da2 < 8.5f32 * 8.5f32 { continue }
         if path_factor(x, z) > 0.08f32 { continue }
         if platforms_overlap_any(plats, plat_count, x, z, PLAT_PROP_MARGIN) { continue }
+        if shrine_or_relic_excludes(x, z) { continue }
         let y: f32 = terrain_height(x, z)
         if y < -0.55f32 || y > 32.0f32 { continue }
         if shore && (y > 1.15f32 || (x > -2.5f32 && x < 2.5f32)) { continue }

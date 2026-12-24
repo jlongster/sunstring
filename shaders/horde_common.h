@@ -313,13 +313,13 @@ static_assert(__builtin_offsetof(CreatureArchMeta, clips)      == 128, "Creature
 #define HORDE_PASS_SHADOW       2u
 
 #define HORDE_OPAQUE_BUCKET_OFF 0u
-#define HORDE_OPAQUE_BUCKETS    20u /* 5 * 4 */
-#define HORDE_DYING_BUCKET_OFF  20u
-#define HORDE_DYING_BUCKETS     5u  /* 5 */
-#define HORDE_MAIN_BUCKETS      25u /* 20 + 5 */
-#define HORDE_SHADOW_BUCKET_OFF 25u
-#define HORDE_SHADOW_BUCKETS    15u /* 5 * 3 */
-#define HORDE_TOTAL_BUCKETS     40u /* 25 + 15 */
+#define HORDE_OPAQUE_BUCKETS    (HORDE_ARCH_COUNT * HORDE_LOD_COUNT)        /* 32 = 8 * 4 */
+#define HORDE_DYING_BUCKET_OFF  (HORDE_OPAQUE_BUCKET_OFF + HORDE_OPAQUE_BUCKETS) /* 32 */
+#define HORDE_DYING_BUCKETS     HORDE_ARCH_COUNT                            /* 8 */
+#define HORDE_MAIN_BUCKETS      (HORDE_OPAQUE_BUCKETS + HORDE_DYING_BUCKETS) /* 40 */
+#define HORDE_SHADOW_BUCKET_OFF HORDE_MAIN_BUCKETS                          /* 40 */
+#define HORDE_SHADOW_BUCKETS    (HORDE_ARCH_COUNT * HORDE_SHADOW_LOD_COUNT) /* 24 = 8 * 3 */
+#define HORDE_TOTAL_BUCKETS     (HORDE_MAIN_BUCKETS + HORDE_SHADOW_BUCKETS) /* 64 */
 
 #define HORDE_BUCKET_LOD4       0xFEu /* main_b sentinel: compute-splat */
 #define HORDE_BUCKET_NONE       0xFFu /* culled / dead sentinel */
@@ -677,7 +677,16 @@ struct HordeVisUnpacked {
     uint  fuse_ticks; /* 8 bits: remaining fuse ticks (0 = inactive) */
     uint  chain_gen;  /* 4 bits: 0..8 */
     uint  squad_lo;   /* 4 bits: squad_id & 0xF */
+    uint  status = 0u; /* 7 bits (anim_state.rsv): status_kind:3 | status_ttl:4 */
 };
+
+/* Matches BOW_STATUS_* in game_abi.h (packed in EnemyVis16.anim_state bits 25..31). */
+#define HORDE_STATUS_NONE   0u
+#define HORDE_STATUS_SHOCK  2u
+#define HORDE_STATUS_RIME   3u
+#define HORDE_STATUS_PACK(kind, ttl) ((((kind) & 0x7u)) | (((ttl) & 0xFu) << 3u))
+#define HORDE_STATUS_KIND(s)         ((s) & 0x7u)
+#define HORDE_STATUS_TTL(s)          (((s) >> 3u) & 0xFu)
 
 inline EnemyVis16 horde_pack_vis16(thread const HordeVisUnpacked &u) {
     float yaw_n   = fract((u.yaw + HORDE_PI) * (1.0f / HORDE_TWO_PI));
@@ -699,9 +708,10 @@ inline EnemyVis16 horde_pack_vis16(thread const HordeVisUnpacked &u) {
                 | ((u.flags & 0x3u) << 30u);
     v.anim_state = phase_q
                  | (speed_q << 10u)
-                 | ((u.state & 0xFu) << 16u)
-                 | ((u.arch  & 0x7u) << 20u)
-                 | ((u.lod   & 0x3u) << 23u);
+                 | ((u.state  & 0xFu)  << 16u)
+                 | ((u.arch   & 0x7u)  << 20u)
+                 | ((u.lod    & 0x3u)  << 23u)
+                 | ((u.status & 0x7Fu) << 25u);
     v.fx_mask = (u.part_mask & 0xFFu)
               | ((u.hit_tick  & 0xFFFu) << 8u)
               | ((u.hit_kind  & 0x3u)   << 20u)
@@ -731,6 +741,7 @@ inline HordeVisUnpacked horde_unpack_vis16(EnemyVis16 v) {
     u.state      = (v.anim_state >> 16u) & 0xFu;
     u.arch       = min((v.anim_state >> 20u) & 0x7u, HORDE_ARCH_COUNT - 1u);
     u.lod        = (v.anim_state >> 23u) & 0x3u;
+    u.status     = (v.anim_state >> 25u) & 0x7Fu;
 
     u.part_mask  =  v.fx_mask & 0xFFu;
     u.hit_tick   = (v.fx_mask >> 8u)  & 0xFFFu;
@@ -970,6 +981,27 @@ inline HordeArchSpec horde_default_arch_spec(uint arch) {
                 4.4f,  5.2f,  60,    2.5f,
                 0.50f, 12.0f, 0u,    HGRID_TIER_L1,
                 60u,   1.2f,  1.0f,  1u
+            };
+        case HORDE_ARCH_DAWN_SENTINEL:
+            return HordeArchSpec{
+                0.50f, 2.25f, 1.92f, 0.24f,
+                7.5f,  9.5f,  220,   2.0f,
+                0.55f, 0.0f,  0u,    HGRID_TIER_L0,
+                0u,    0.0f,  1.0f,  1u
+            };
+        case HORDE_ARCH_DAWN_STAG:
+            return HordeArchSpec{
+                0.65f, 2.35f, 1.85f, 0.28f,
+                11.0f, 14.0f, 280,   2.0f,
+                0.45f, 0.0f,  0u,    HGRID_TIER_L1,
+                0u,    0.0f,  1.0f,  1u
+            };
+        case HORDE_ARCH_RIFT_ARCHON:
+            return HordeArchSpec{
+                0.70f, 3.20f, 2.65f, 0.34f,
+                8.0f,  11.0f, 260,   3.0f,
+                0.45f, 0.0f,  1u,    HGRID_TIER_AIR,
+                120u,  4.0f,  1.0f,  1u
             };
         default: /* HORDE_ARCH_COLOSSUS */
             return HordeArchSpec{

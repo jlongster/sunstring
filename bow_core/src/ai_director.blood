@@ -322,6 +322,10 @@ fn dir_init_squads() -> [SquadSlot; 64] {
 // HordeDirector
 // ============================================================================
 
+pub const HORDE_ALLY_MAX_CAP: u32 = 65_536u32
+pub const HORDE_CLASH_ALLY_MIN: u32 = 200u32
+pub const HORDE_CLASH_ALLY_MAX: u32 = 20_000u32
+
 @repr(C, nopad) @derive(Copy)
 pub struct DirectorFrameOut {
     pub delta_count: u32,
@@ -331,7 +335,7 @@ pub struct DirectorFrameOut {
     pub bulk_seed_count: u32,
     pub phase: u32,
     pub intensity: f32,
-    pub pad0: u32,
+    pub bulk_ally_count: u32,
 }
 
 @repr(C, nopad) @derive(Copy)
@@ -348,6 +352,10 @@ pub struct HordeDirector {
     pub rng: u32,
     pub squad_cursor: u32,
     pub total_spawned: u32,
+    pub ally_target: u32,
+    pub pending_ally_spawn: u32,
+    pub clash_on: u32,
+    pub title_flock: u32,
     pub phase_t: f32,
     pub intensity: f32,
     pub spawn_carry: f32,
@@ -390,6 +398,10 @@ pub fn HordeDirector.init(seed: u32, initial_target: u32) -> HordeDirector {
         rng: seed ^ 0xD1AE_C702u32,
         squad_cursor: 0u32,
         total_spawned: 0u32,
+        ally_target: 0u32,
+        pending_ally_spawn: 0u32,
+        clash_on: 0u32,
+        title_flock: 0u32,
         phase_t: 0.0f32,
         intensity: 0.20f32,
         spawn_carry: 0.0f32,
@@ -406,12 +418,111 @@ pub fn HordeDirector.init_default(seed: u32) -> HordeDirector {
 /// `0` key: silently clears the entire horde and sets target to 0.
 pub fn HordeDirector.clear(mut d: HordeDirector) {
     d.target_count = 0u32
+    d.ally_target = 0u32
+    d.pending_ally_spawn = 0u32
+    d.clash_on = 0u32
+    d.title_flock = 0u32
     d.active_cap = 0u32
     d.pending_clear = 1u32
     d.pending_seed = 0u32
     d.colossus_spawned = 0u32
     d.spawn_carry = 0.0f32
     MeleeRings.clear(mut d.rings)
+}
+
+/// Sets the desired Dawn Ally army count (arch 5 Sentinel + arch 6 Stag).
+pub fn HordeDirector.set_ally_target(mut d: HordeDirector, count: u32) {
+    let clamped: u32 = if count > HORDE_ALLY_MAX_CAP { HORDE_ALLY_MAX_CAP } else { count }
+    if clamped != d.ally_target {
+        d.ally_target = clamped
+        if clamped > 0u32 {
+            d.pending_ally_spawn = 1u32
+        } else {
+            d.pending_ally_spawn = 0u32
+            d.pending_clear = 1u32
+            if d.target_count > 0u32 { d.pending_seed = 1u32 }
+        }
+    }
+}
+
+/// `K` key: toggles 2-faction Dawn Ally vs Rift Horde clash (25% allies, clamped [200, 20_000]).
+pub fn HordeDirector.toggle_army_clash(mut d: HordeDirector) -> bool {
+    d.title_flock = 0u32
+    if d.clash_on == 0u32 {
+        d.clash_on = 1u32
+        if d.target_count == 0u32 {
+            d.target_count = HORDE_DEFAULT_TARGET
+            d.tier_idx = dir_nearest_tier(d.target_count)
+            d.pending_clear = 1u32
+            d.pending_seed = 1u32
+        }
+        let q: u32 = d.target_count / 4u32
+        let want: u32 = if q < HORDE_CLASH_ALLY_MIN { HORDE_CLASH_ALLY_MIN }
+            else if q > HORDE_CLASH_ALLY_MAX { HORDE_CLASH_ALLY_MAX }
+            else { q }
+        d.ally_target = want
+        d.pending_ally_spawn = 1u32
+        true
+    } else {
+        d.clash_on = 0u32
+        d.ally_target = 0u32
+        d.pending_ally_spawn = 0u32
+        d.pending_clear = 1u32
+        if d.target_count > 0u32 { d.pending_seed = 1u32 }
+        false
+    }
+}
+
+/// Enables/disables the calm scenic 5-Wyvern flock for `BOW_MODE_TITLE`.
+pub fn HordeDirector.set_title_flock(mut d: HordeDirector, enabled: bool) {
+    if enabled {
+        d.title_flock = 1u32
+        d.clash_on = 0u32
+        d.ally_target = 0u32
+        d.pending_ally_spawn = 0u32
+        d.target_count = STORY_TITLE_WYVERN_COUNT
+        d.active_cap = STORY_TITLE_WYVERN_COUNT
+        d.pending_clear = 1u32
+        d.pending_seed = 1u32
+        d.spawn_carry = 0.0f32
+    } else if d.title_flock != 0u32 {
+        d.title_flock = 0u32
+        d.target_count = 0u32
+        d.active_cap = 0u32
+        d.pending_clear = 1u32
+        d.pending_seed = 0u32
+    }
+}
+
+/// Smoothly updates Story-mode Rift & Dawn Ally targets without wiping live battles on ramp-up.
+pub fn HordeDirector.set_story_targets(mut d: HordeDirector, rift_in: u32, ally_in: u32) {
+    d.title_flock = 0u32
+    let rift: u32 = if rift_in > ecs_core.HORDE_MAX_CAP { ecs_core.HORDE_MAX_CAP } else { rift_in }
+    let ally: u32 = if ally_in > HORDE_ALLY_MAX_CAP { HORDE_ALLY_MAX_CAP } else { ally_in }
+    if rift != d.target_count {
+        let was_zero: bool = d.target_count == 0u32
+        let big_jump: bool = rift > d.target_count && (rift - d.target_count) >= 1000u32
+        d.target_count = rift
+        if rift == 0u32 {
+            d.pending_clear = 1u32
+            d.pending_seed = 0u32
+            d.spawn_carry = 0.0f32
+            if ally > 0u32 { d.pending_ally_spawn = 1u32 }
+        } else if was_zero || big_jump {
+            d.pending_clear = 1u32
+            d.pending_seed = 1u32
+            d.spawn_carry = 0.0f32
+            if ally > 0u32 { d.pending_ally_spawn = 1u32 }
+        } else if d.active_cap < rift {
+            d.active_cap = rift
+        }
+    }
+    if ally != d.ally_target {
+        d.ally_target = ally
+        if ally > 0u32 {
+            d.pending_ally_spawn = 1u32
+        }
+    }
 }
 
 /// Arbitrary `--horde <N>` (clamped to [0, 131_072]).
@@ -421,6 +532,7 @@ pub fn HordeDirector.set_target(mut d: HordeDirector, count: u32) {
         HordeDirector.clear(mut d)
         return
     }
+    d.title_flock = 0u32
     d.tier_idx = dir_nearest_tier(clamped)
     if clamped != d.target_count {
         d.target_count = clamped
@@ -472,7 +584,9 @@ pub fn HordeDirector.cycle_or_refill(mut d: HordeDirector, alive_count: u32) {
 /// ~1.8% Blight Beetle (3), ~0.4% Elder Behemoth (4, capped to min(max(2, N/400), 18)).
 pub fn HordeDirector.pick_archetype(mut d: HordeDirector) -> u32 {
     let r: f32 = rng_next(mut d.rng)
-    if r < 0.820f32 {
+    if d.target_count >= 180u32 && r >= 0.808f32 && r < 0.820f32 {
+        ecs_core.HORDE_ARCH_RIFT_ARCHON
+    } else if r < 0.820f32 {
         ecs_core.HORDE_ARCH_SKITTERER
     } else if r < 0.940f32 {
         ecs_core.HORDE_ARCH_STALKER
@@ -555,8 +669,8 @@ fn dir_make_spawn_cmd(
     let z: f32 = ARCH_Z
     let state: u32 = ecs_core.AI_STATE_MARCH
 
-    if arch == ecs_core.HORDE_ARCH_MANTA {
-        // Rift Mantas pour directly out of the Helion Orrery sky-anomaly!
+    if arch == ecs_core.HORDE_ARCH_MANTA || arch == ecs_core.HORDE_ARCH_RIFT_ARCHON {
+        // Wyverns & Rift Archons descend from the Helion Orrery sky-anomaly!
         let ang: f32 = rng_next(mut d.rng) * TAU
         let rad: f32 = 4.0f32 + rng_next(mut d.rng) * 18.0f32
         x = ORRERY_CX + ang.cos() * rad
@@ -691,8 +805,10 @@ pub fn HordeDirector.step(
     let count: u32 = 0u32
     let flags: u32 = 0u32
     let bulk_cnt: u32 = 0u32
+    let bulk_ally_cnt: u32 = 0u32
 
     if d.pending_clear != 0u32 {
+        if d.ally_target > 0u32 { d.pending_ally_spawn = 1u32 }
         d.pending_clear = 0u32
         flags = flags | ecs_core.HORDE_BATCH_CLEAR_ALL
         out_deltas[count.to_u64()] = ecs_core.DeltaCmd {
@@ -716,7 +832,26 @@ pub fn HordeDirector.step(
 
     let rate_mult: f32 = dir_step_pacing(mut d, dt, alive_count, recent_kills)
 
-    if d.pending_seed != 0u32 && d.target_count > 0u32 {
+    if d.title_flock != 0u32 {
+        if d.pending_seed != 0u32 {
+            d.pending_seed = 0u32
+            d.active_cap = STORY_TITLE_WYVERN_COUNT
+            let wi: u32 = 0u32
+            while wi < STORY_TITLE_WYVERN_COUNT && count < ecs_core.HORDE_MAX_DELTAS {
+                let wp: (f32, f32, f32, f32) = story_title_wyvern_pose(wi, d.time)
+                let sd11: u32 = hash_u32(d.rng ^ (wi * 0x9E3779B1u32)) & 0x7FFu32
+                out_deltas[count.to_u64()] = ecs_core.DeltaCmd {
+                    op: ecs_core.DELTA_OP_SPAWN,
+                    slot: wi,
+                    gen: d.base_gen,
+                    arg: horde_pack_spawn_arg(ecs_core.HORDE_ARCH_MANTA, 56u32 + (wi & 3u32), ecs_core.AI_STATE_ORBIT, 128u32, sd11),
+                    px: wp.0, py: wp.1, pz: wp.2, pw: wp.3,
+                }
+                count += 1u32
+                wi += 1u32
+            }
+        }
+    } else if d.pending_seed != 0u32 && d.target_count > 0u32 {
         d.pending_seed = 0u32
         d.active_cap = d.target_count
 
@@ -778,6 +913,18 @@ pub fn HordeDirector.step(
         }
     }
 
+    if d.pending_ally_spawn != 0u32 && d.ally_target > 0u32 && d.title_flock == 0u32 {
+        d.pending_ally_spawn = 0u32
+        let room: u32 = if d.target_count < ecs_core.HORDE_MAX_CAP { ecs_core.HORDE_MAX_CAP - d.target_count } else { 0u32 }
+        let spawn_a: u32 = if d.ally_target < room { d.ally_target } else { room }
+        if spawn_a > 0u32 {
+            bulk_ally_cnt = spawn_a
+            flags = flags | ecs_core.HORDE_BATCH_SPAWN_ALLIES
+            let total_cap: u32 = d.target_count + spawn_a
+            if d.active_cap < total_cap { d.active_cap = total_cap }
+        }
+    }
+
     DirectorFrameOut {
         delta_count: count,
         batch_flags: flags,
@@ -786,7 +933,7 @@ pub fn HordeDirector.step(
         bulk_seed_count: bulk_cnt,
         phase: d.phase,
         intensity: d.intensity,
-        pad0: 0u32,
+        bulk_ally_count: bulk_ally_cnt,
     }
 }
 

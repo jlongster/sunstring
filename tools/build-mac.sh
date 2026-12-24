@@ -41,12 +41,12 @@ fi
 PIDS=()
 NAMES=()
 
-echo "==> ShaderForge (ABI check + MSL 3.2) -> build/{bow,vfx,horde,pbr}.metallib + shaders.manifest.json"
+echo "==> ShaderForge (ABI check + MSL 3.2) -> build/{bow,vfx,horde,pbr,game}.metallib + shaders.manifest.json"
 (
     set -euo pipefail
     python3 tools/shader_abi_check.py
     python3 tools/shader_build.py --out build --skip-abi-check
-    for req in build/bow.metallib build/vfx.metallib build/horde.metallib build/pbr.metallib build/shaders.manifest.json; do
+    for req in build/bow.metallib build/vfx.metallib build/horde.metallib build/pbr.metallib build/game.metallib build/shaders.manifest.json; do
         if [[ ! -f "$req" ]]; then
             echo "error: ShaderForge did not produce $req" >&2
             exit 1
@@ -77,7 +77,11 @@ mv -f build/bow_mac.new build/bow_mac
 
 if [[ -d assets/creatures ]] && { compgen -G "assets/creatures/*.cjson" >/dev/null || compgen -G "assets/creatures/*/*.cjson" >/dev/null; } && [[ -f tools/pack_creatures.py ]]; then
     echo "==> pack_creatures.py -> build/creatures.bcr"
-    python3 tools/pack_creatures.py --in assets/creatures --out build/creatures.bcr.new
+    PACK_ARGS=(--in assets/creatures)
+    if [[ -d assets/creatures_extra ]]; then
+        PACK_ARGS+=(--in assets/creatures_extra)
+    fi
+    python3 tools/pack_creatures.py "${PACK_ARGS[@]}" --out build/creatures.bcr.new
     mv -f build/creatures.bcr.new build/creatures.bcr
 elif [[ -f assets/creatures.bcr ]]; then
     echo "==> copy assets/creatures.bcr -> build/creatures.bcr"
@@ -85,7 +89,7 @@ elif [[ -f assets/creatures.bcr ]]; then
     mv -f build/creatures.bcr.new build/creatures.bcr
 fi
 
-echo "==> built build/{bow,vfx,horde,pbr}.metallib, build/shaders.manifest.json, and build/bow_mac"
+echo "==> built build/{bow,vfx,horde,pbr,game}.metallib, build/shaders.manifest.json, and build/bow_mac"
 
 if (( RUN || BENCH )) || [[ -n "$SHOT" ]] || (( ${#EXTRA_ARGS[@]} > 0 )); then
     ARGS=()

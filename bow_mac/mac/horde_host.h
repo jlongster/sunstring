@@ -71,6 +71,16 @@ float       horde_update_governor(HordeSystem *h, float gpu_ms);
 /* Returns true if a valid creatures.bcr (BCR1) pack is active for GPU BAT skinning. */
 bool        horde_has_skinned_creatures(const HordeSystem *h);
 
+/*
+ * Editor hot-swap & live archetype-spec hooks (zero waitUntilCompleted).
+ * Retains replaced vb/ib/batBuf/archMetaBuf in a 4-frame retirement ring so up
+ * to 3 in-flight command buffers finish safely, then asynchronously re-bakes
+ * impostor atlas slices matching `dirtyArchMask` (0 => all present slices).
+ */
+bool        horde_hot_swap_pack(HordeSystem *h, const char *bcrPath, uint32_t dirtyArchMask);
+void        horde_update_arch_specs(HordeSystem *h, const HordeArchSpec *specs, uint32_t count);
+void        horde_get_arch_specs(const HordeSystem *h, HordeArchSpec *out, uint32_t maxCount);
+
 #ifdef __OBJC__
 
 typedef struct HordeInitDesc {

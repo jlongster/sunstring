@@ -118,10 +118,10 @@ static constant float kDefaultNearZ = 0.12f;
 static constant float kDefaultFarZ  = 520.0f;
 static constant float kSkyZBuf      = 0.999999f;
 
-/* Quality / performance constants */
-static constant uint  kGtaoSlices   = 3u;
+/* Quality / performance constants (v6 120 FPS: 2x4 GTAO, 12-step quarter-res vol) */
+static constant uint  kGtaoSlices   = 2u;
 static constant uint  kGtaoSteps    = 4u;
-static constant uint  kVolSteps     = 16u;
+static constant uint  kVolSteps     = 12u;
 
 /* 5-tap symmetric Gaussian weights (sum = 1.0) */
 static constant float kGtaoBlurW[5] = { 0.10f, 0.24f, 0.32f, 0.24f, 0.10f };
@@ -158,15 +158,15 @@ static inline float ign(float2 p) {
     return fract(52.9829189f * fract(dot(p, float2(0.06711056f, 0.00583715f))));
 }
 
-/* Fast Eberly/Lagarde acos approximation, max error < 7e-5 rad on [-1, 1]. */
-static inline float fast_acos(float in_x) {
-    float x = fabs(in_x);
-    float ret = -0.0187293f;
-    ret = fma(ret, x, 0.0742610f);
-    ret = fma(ret, x, -0.2121144f);
-    ret = fma(ret, x, kHalfPi);
-    ret *= sqrt(max(1.0f - x, 0.0f));
-    return (in_x >= 0.0f) ? ret : (kPi - ret);
+/* Fast Eberly/Lagarde acos approximation in FP16 for GTAO horizon angles on [-1, 1]. */
+static inline half fast_acos_h(half in_x) {
+    half x = fabs(in_x);
+    half ret = -0.0187293h;
+    ret = fma(ret, x, 0.0742610h);
+    ret = fma(ret, x, -0.2121144h);
+    ret = fma(ret, x, half(kHalfPi));
+    ret *= sqrt(max(1.0h - x, 0.0h));
+    return (in_x >= 0.0h) ? ret : (half(kPi) - ret);
 }
 
 /* Read full-res depth at clamped integer coord; returns linear depth or -1 for viewmodel/sky. */
@@ -326,34 +326,37 @@ kernel void gtao_main_cs(
     float falloff_add  = radius / falloff_span;
 
     float2 fp_f = float2(fp);
-    float visibility = 0.0f;
+    half3 view_vh = half3(view_v);
+    half3 n_vh    = half3(n_v);
+    half  visibility = 0.0h;
+    const half kHalfPiH = half(kHalfPi);
 
     for (uint s = 0u; s < kGtaoSlices; ++s) {
-        float phi = (kPi / float(kGtaoSlices)) * (float(s) + noise_slice);
-        float cos_phi = cos(phi);
-        float sin_phi = sin(phi);
+        half phi = half((kPi / float(kGtaoSlices)) * (float(s) + noise_slice));
+        half cos_phi = cos(phi);
+        half sin_phi = sin(phi);
 
         /* View-space slice direction (+X right, +Y up) -> pixel direction (+X right, +Y down). */
-        float3 dir_v  = float3(cos_phi, sin_phi, 0.0f);
-        float2 dir_px = float2(cos_phi, -sin_phi);
+        half3  dir_v  = half3(cos_phi, sin_phi, 0.0h);
+        float2 dir_px = float2(float(cos_phi), -float(sin_phi));
 
-        float3 ortho_dir_v = dir_v - dot(dir_v, view_v) * view_v;
-        float3 axis_raw    = cross(dir_v, view_v);
-        float  axis_len2   = dot(axis_raw, axis_raw);
-        float3 axis_v      = (axis_len2 > 1e-10f) ? (axis_raw * rsqrt(axis_len2)) : float3(0.0f, 1.0f, 0.0f);
+        half3 ortho_dir_v = dir_v - dot(dir_v, view_vh) * view_vh;
+        half3 axis_raw    = cross(dir_v, view_vh);
+        half  axis_len2   = dot(axis_raw, axis_raw);
+        half3 axis_v      = (axis_len2 > 1e-4h) ? (axis_raw * rsqrt(axis_len2)) : half3(0.0h, 1.0h, 0.0h);
 
-        float3 proj_n     = n_v - axis_v * dot(n_v, axis_v);
-        float  proj_n_len = length(proj_n);
-        float  sgn_gamma  = (dot(proj_n, ortho_dir_v) >= 0.0f) ? 1.0f : -1.0f;
-        float  cos_norm   = saturate(dot(proj_n, view_v) / max(proj_n_len, 1e-5f));
-        float  n_angle    = sgn_gamma * fast_acos(cos_norm);
-        float  sin_n      = sin(n_angle);
+        half3 proj_n     = n_vh - axis_v * dot(n_vh, axis_v);
+        half  proj_n_len = length(proj_n);
+        half  sgn_gamma  = (dot(proj_n, ortho_dir_v) >= 0.0h) ? 1.0h : -1.0h;
+        half  cos_norm   = saturate(dot(proj_n, view_vh) / max(proj_n_len, 1e-3h));
+        half  n_angle    = sgn_gamma * fast_acos_h(cos_norm);
+        half  sin_n      = sin(n_angle);
 
         /* Hemisphere-clamped initial horizon cosines (XeGTAO: cos(n +/- pi/2) = -/+ sin(n)). */
-        float low_cos0 = -sin_n; /* +dir_px side */
-        float low_cos1 =  sin_n; /* -dir_px side */
-        float cos_h0   = low_cos0;
-        float cos_h1   = low_cos1;
+        half low_cos0 = -sin_n; /* +dir_px side */
+        half low_cos1 =  sin_n; /* -dir_px side */
+        half cos_h0   = low_cos0;
+        half cos_h1   = low_cos1;
 
         /* Per-slice golden-ratio step offset reduces structured banding. */
         float step_noise = fract(noise_step + float(s) * 0.61803399f);
@@ -364,7 +367,7 @@ kernel void gtao_main_cs(
             float step_px = fma(t * t, screen_rad_px, 1.3f);
             float2 off_px = round(dir_px * step_px);
 
-            /* + side */
+            /* + side (depth & view-space delta stay float; horizon cosine & weight in half) */
             int2 c0 = int2(fp_f + off_px);
             if (c0.x >= 0 && c0.y >= 0 && c0.x <= full_max.x && c0.y <= full_max.y) {
                 float zb0 = depth_tex.read(uint2(c0));
@@ -375,8 +378,8 @@ kernel void gtao_main_cs(
                     float d2 = dot(d0, d0);
                     float inv_d = rsqrt(max(d2, 1e-8f));
                     float dist = d2 * inv_d;
-                    float w = saturate(fma(dist, falloff_mul, falloff_add));
-                    float sh = dot(d0, view_v) * inv_d;
+                    half w  = half(saturate(fma(dist, falloff_mul, falloff_add)));
+                    half sh = half(clamp(dot(d0, view_v) * inv_d, -1.0f, 1.0f));
                     cos_h0 = max(cos_h0, mix(low_cos0, sh, w));
                 }
             }
@@ -392,33 +395,33 @@ kernel void gtao_main_cs(
                     float d2 = dot(d1, d1);
                     float inv_d = rsqrt(max(d2, 1e-8f));
                     float dist = d2 * inv_d;
-                    float w = saturate(fma(dist, falloff_mul, falloff_add));
-                    float sh = dot(d1, view_v) * inv_d;
+                    half w  = half(saturate(fma(dist, falloff_mul, falloff_add)));
+                    half sh = half(clamp(dot(d1, view_v) * inv_d, -1.0f, 1.0f));
                     cos_h1 = max(cos_h1, mix(low_cos1, sh, w));
                 }
             }
         }
 
-        /* Jimenez 2016 Eq. 7 analytical cosine-weighted arc integration. */
-        float h0 =  fast_acos(clamp(cos_h0, -1.0f, 1.0f));
-        float h1 = -fast_acos(clamp(cos_h1, -1.0f, 1.0f));
-        h0 = n_angle + clamp(h0 - n_angle, -kHalfPi, kHalfPi);
-        h1 = n_angle + clamp(h1 - n_angle, -kHalfPi, kHalfPi);
+        /* Jimenez 2016 Eq. 7 analytical cosine-weighted arc integration (FP16). */
+        half h0 =  fast_acos_h(clamp(cos_h0, -1.0h, 1.0h));
+        half h1 = -fast_acos_h(clamp(cos_h1, -1.0h, 1.0h));
+        h0 = n_angle + clamp(h0 - n_angle, -kHalfPiH, kHalfPiH);
+        h1 = n_angle + clamp(h1 - n_angle, -kHalfPiH, kHalfPiH);
 
-        float iarc0 = (cos_norm + 2.0f * h0 * sin_n - cos(2.0f * h0 - n_angle)) * 0.25f;
-        float iarc1 = (cos_norm + 2.0f * h1 * sin_n - cos(2.0f * h1 - n_angle)) * 0.25f;
+        half iarc0 = (cos_norm + 2.0h * h0 * sin_n - cos(2.0h * h0 - n_angle)) * 0.25h;
+        half iarc1 = (cos_norm + 2.0h * h1 * sin_n - cos(2.0h * h1 - n_angle)) * 0.25h;
         visibility += proj_n_len * (iarc0 + iarc1);
     }
 
-    visibility *= (1.0f / float(kGtaoSlices));
+    visibility *= half(1.0f / float(kGtaoSlices));
 
     /* Contrast shaping, strength, and smooth 80..180 m distance fade. */
-    float ao = pow(saturate(visibility), ao_power);
-    ao = mix(1.0f, ao, ao_strength);
-    float dist_fade = smoothstep(fade_start, fade_end, z_c);
-    ao = saturate(mix(ao, 1.0f, dist_fade));
+    half ao = pow(saturate(visibility), half(ao_power));
+    ao = mix(1.0h, ao, half(ao_strength));
+    half dist_fade = half(smoothstep(fade_start, fade_end, z_c));
+    ao = saturate(mix(ao, 1.0h, dist_fade));
 
-    out_ao.write(half4(half(ao), half(z_c), 0.0h, 1.0h), gid);
+    out_ao.write(half4(ao, half(z_c), 0.0h, 1.0h), gid);
 }
 
 /* ============================================================================

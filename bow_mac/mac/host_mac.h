@@ -4,6 +4,29 @@
 #include <stdint.h>
 #include "vfx_abi.h"
 #include "horde_abi.h"
+#include "game_abi.h"
+#include "audio_abi.h"
+
+/* Reconcile locked v6 integration seam bits 23..28 over game_abi.h macros. */
+#ifdef BTN_ARROW5
+#undef BTN_ARROW5
+#endif
+#ifdef BTN_ARROW6
+#undef BTN_ARROW6
+#endif
+#ifdef BTN_DASH
+#undef BTN_DASH
+#endif
+#ifdef BTN_ARMY_CLASH
+#undef BTN_ARMY_CLASH
+#endif
+#ifdef BTN_WIND_GUIDE
+#undef BTN_WIND_GUIDE
+#endif
+#ifdef BTN_PAUSE
+#undef BTN_PAUSE
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -32,6 +55,12 @@ enum {
     BTN_GOD_MODE    = 1u << 20, /* key G: toggle God Mode free-fly */
     BTN_FLY_DOWN    = 1u << 21, /* key C / Left Ctrl: fly down in God Mode */
     BTN_FLY_UP      = 1u << 22, /* key E: fly up in God Mode */
+    BTN_ARROW5      = 1u << 23, /* key 5: Storm Arc */
+    BTN_ARROW6      = 1u << 24, /* key 6: Astral-Rime */
+    BTN_DASH        = 1u << 25, /* key Q or X: Gale-Dash */
+    BTN_ARMY_CLASH  = 1u << 26, /* key K: spawn/toggle 2-faction Dawn vs Rift clash */
+    BTN_WIND_GUIDE  = 1u << 27, /* key Z: pulse guiding-wind ribbon */
+    BTN_PAUSE       = 1u << 28, /* key P: toggle Pause */
 };
 
 enum {
@@ -217,6 +246,26 @@ typedef struct BowConfig {
     uint32_t no_vol;                                                            /* 144 */
     uint32_t no_hot_reload;                                                     /* 148 */
     const char *dump_pbr_path;                                                  /* 152 */
+    /* v6 fields (160..247, zero implicit padding) */
+    uint32_t story_mode;                                                        /* 160: --story */
+    uint32_t sandbox_mode;                                                      /* 164: --sandbox */
+    uint32_t no_title;                                                          /* 168: --no-title */
+    uint32_t demo_title;                                                        /* 172: --demo-title */
+    int32_t  mood_override;                                                     /* 176: -1 = auto, 0..4 = --mood */
+    uint32_t ally_count;                                                        /* 180: --allies <N|Nk> */
+    uint32_t has_allies;                                                        /* 184: 1 if --allies passed */
+    uint32_t demo_clash;                                                        /* 188: --demo-clash */
+    int32_t  demo_shrine;                                                       /* 192: -1 = off, 0..3 = --demo-shrine */
+    uint32_t demo_finale;                                                       /* 196: 0 = off, 1..4 = --demo-finale */
+    uint32_t no_audio;                                                          /* 200: --no-audio */
+    uint32_t record_fps;                                                        /* 204: 30 or 60 (default 60) */
+    float    trailer_intensity;                                                 /* 208: <0 = auto, 0..1 = --trailer-intensity */
+    uint32_t hide_hud;                                                          /* 212: --hide-hud */
+    uint32_t hide_bow;                                                          /* 216: --hide-bow */
+    uint32_t reserved_v6;                                                       /* 220: explicit 8 B alignment pad */
+    const char *dump_wav_path;                                                  /* 224: --dump-wav <path> */
+    const char *record_path;                                                    /* 232: --record <out.mp4> */
+    const char *script_path;                                                    /* 240: --script <path.json> */
 } BowConfig;
 
 int32_t bow_mac_run(const BowConfig *cfg);
@@ -263,6 +312,30 @@ uint32_t bow_v3_fill_flow(uint64_t handle, int8_t *out_rg8, uint32_t max_bytes);
 uint32_t bow_v3_bake_terrain_sdf(uint64_t handle, float *out_rgba, uint32_t dim);
 uint32_t bow_v3_bake_heightfield(float *out_h, uint32_t dim, uint8_t *out_biome_rgba, uint32_t biome_dim);
 
+/* Exported bow_core v6 (SUNSTRING) C ABI. */
+uint32_t bow_v6_set_mode(uint64_t h, uint32_t mode);
+uint32_t bow_v6_set_mood_override(uint64_t h, int32_t mood_idx);
+uint32_t bow_v6_set_ally_target(uint64_t h, uint32_t ally_count);
+uint32_t bow_v6_jump_chapter(uint64_t h, uint32_t chapter_1_to_5);
+uint32_t bow_v6_purify_shrine(uint64_t h, uint32_t shrine_0_to_3);
+uint32_t bow_v6_unlock_all(uint64_t h);
+uint32_t bow_v6_trigger_boss_phase(uint64_t h, uint32_t phase_1_to_4);
+uint32_t bow_v6_fill_hud(uint64_t h, BowHudState *out_hud, BowMood *out_mood, BowBossState *out_boss);
+uint32_t bow_v6_fill_world_items(uint64_t h,
+                                 BowShrine *shrines, uint32_t max_s,
+                                 BowShrineNode *nodes, uint32_t max_n,
+                                 BowRelic *relics, uint32_t max_r,
+                                 BowOrb *orbs, uint32_t max_o,
+                                 BowPopup *popups, uint32_t max_p);
+uint32_t bow_v6_fill_shrines(uint64_t h, BowShrine *out, uint32_t max_count);
+uint32_t bow_v6_fill_nodes(uint64_t h, BowShrineNode *out, uint32_t max_count);
+uint32_t bow_v6_fill_relics(uint64_t h, BowRelic *out, uint32_t max_count);
+uint32_t bow_v6_fill_orbs(uint64_t h, BowOrb *out, uint32_t max_count);
+uint32_t bow_v6_fill_popups(uint64_t h, BowPopup *out, uint32_t max_count);
+uint32_t bow_v6_fill_audio(uint64_t h, BowAudioFrame *out_frame, BowAudioEvent *out_evts, uint32_t max_evts);
+uint32_t bow_v6_export_save(uint64_t h, BowSaveState *out_save);
+uint32_t bow_v6_import_save(uint64_t h, const BowSaveState *in_save);
+
 #ifdef __cplusplus
 }
 #define BOW_SA(c, m) static_assert(c, m)
@@ -278,7 +351,7 @@ BOW_SA(sizeof(BowV3ShadeParams) == 16 && _Alignof(BowV3ShadeParams) == 4, "BowV3
 BOW_SA(sizeof(BowArrow) == 48 && _Alignof(BowArrow) == 4, "BowArrow size/align");
 BOW_SA(sizeof(BowEvent) == 32 && _Alignof(BowEvent) == 4, "BowEvent size/align");
 BOW_SA(sizeof(BowPlatform) == 48 && _Alignof(BowPlatform) == 4, "BowPlatform size/align");
-BOW_SA(sizeof(BowConfig) == 160 && _Alignof(BowConfig) == 8, "BowConfig size/align");
+BOW_SA(sizeof(BowConfig) == 248 && _Alignof(BowConfig) == 8, "BowConfig size/align");
 BOW_SA(offsetof(BowInput, reserved0) == 12 && offsetof(BowInput, buttons) == 16 && offsetof(BowInput, height) == 24, "BowInput offsets");
 BOW_SA(offsetof(BowProp, yaw) == 16 && offsetof(BowProp, kind) == 20 && offsetof(BowProp, radius) == 28, "BowProp offsets");
 BOW_SA(offsetof(BowFrame, inv_view_proj) == 64 && offsetof(BowFrame, light_view_proj) == 128, "BowFrame mat offsets");
@@ -300,6 +373,11 @@ BOW_SA(offsetof(BowPlatform, hx) == 16 && offsetof(BowPlatform, kind) == 28 && o
 BOW_SA(offsetof(BowConfig, native_res) == 88 && offsetof(BowConfig, arrow_kind) == 92 && offsetof(BowConfig, demo_orrery) == 96 && offsetof(BowConfig, demo_blast) == 100 && offsetof(BowConfig, bench_horde_csv) == 104, "BowConfig v3 offsets b");
 BOW_SA(offsetof(BowConfig, god_mode) == 112 && offsetof(BowConfig, has_cam3) == 116 && offsetof(BowConfig, cam_y) == 120 && offsetof(BowConfig, reserved_v4) == 124 && offsetof(BowConfig, creatures_path) == 128, "BowConfig v4 offsets");
 BOW_SA(offsetof(BowConfig, debug_view) == 136 && offsetof(BowConfig, no_gtao) == 140 && offsetof(BowConfig, no_vol) == 144 && offsetof(BowConfig, no_hot_reload) == 148 && offsetof(BowConfig, dump_pbr_path) == 152, "BowConfig v5 offsets");
+BOW_SA(offsetof(BowConfig, story_mode) == 160 && offsetof(BowConfig, sandbox_mode) == 164 && offsetof(BowConfig, no_title) == 168 && offsetof(BowConfig, demo_title) == 172, "BowConfig v6 offsets a");
+BOW_SA(offsetof(BowConfig, mood_override) == 176 && offsetof(BowConfig, ally_count) == 180 && offsetof(BowConfig, has_allies) == 184 && offsetof(BowConfig, demo_clash) == 188, "BowConfig v6 offsets b");
+BOW_SA(offsetof(BowConfig, demo_shrine) == 192 && offsetof(BowConfig, demo_finale) == 196 && offsetof(BowConfig, no_audio) == 200 && offsetof(BowConfig, record_fps) == 204, "BowConfig v6 offsets c");
+BOW_SA(offsetof(BowConfig, trailer_intensity) == 208 && offsetof(BowConfig, hide_hud) == 212 && offsetof(BowConfig, hide_bow) == 216 && offsetof(BowConfig, reserved_v6) == 220, "BowConfig v6 offsets d");
+BOW_SA(offsetof(BowConfig, dump_wav_path) == 224 && offsetof(BowConfig, record_path) == 232 && offsetof(BowConfig, script_path) == 240, "BowConfig v6 offsets e");
 #undef BOW_SA
 
 #endif /* BOW_HOST_MAC_H */

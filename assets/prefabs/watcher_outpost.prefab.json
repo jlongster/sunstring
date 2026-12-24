@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "watcher_outpost",
+  "name": "Watcher Outpost",
+  "category": "Structures",
+  "description": "Brazier watchtower with 4 ascending steps, launch pad, waystones, and pine cover.",
+  "default_sink": 1.6,
+  "conform_terrain": true,
+  "props": [
+    { "kind": "stone",   "dx": -4.6, "dy": -0.22, "dz":  4.2, "scale": 1.05, "yaw":  0.32, "tint": 0.45, "radius": 0.70 },
+    { "kind": "stone",   "dx":  4.8, "dy": -0.22, "dz":  4.0, "scale": 0.92, "yaw": -0.40, "tint": 0.58, "radius": 0.64 },
+    { "kind": "boulder", "dx": -5.2, "dy": -0.30, "dz": -3.1, "scale": 1.35, "yaw":  1.15, "tint": 0.48, "radius": 1.15 },
+    { "kind": "boulder", "dx":  5.0, "dy": -0.28, "dz": -3.6, "scale": 1.10, "yaw": -0.85, "tint": 0.54, "radius": 0.95 },
+    { "kind": "pine",    "dx": -6.8, "dy": -0.15, "dz": -1.4, "scale": 1.18, "yaw":  0.70, "tint": 0.42, "radius": 0.55 },
+    { "kind": "pine",    "dx":  6.9, "dy": -0.15, "dz": -1.8, "scale": 1.04, "yaw": -1.25, "tint": 0.56, "radius": 0.50 },
+    { "kind": "target",  "dx":  0.0, "dy": -0.06, "dz":  7.4, "scale": 1.00, "yaw":  3.14, "tint": 0.50, "radius": 0.65 }
+  ],
+  "platforms": [
+    { "kind": "tower",   "dx":  0.0, "dz": 0.0, "top_dy": 5.0,  "base_dy": -1.6, "hx": 3.2,  "hz": 3.2,  "deck_thick": 0.0,  "launch_vy": 0.0,  "nudge_x": 0.0, "nudge_z":  0.0, "flags": ["block_creatures", "has_braziers"], "keep_level": true },
+    { "kind": "step",    "dx": -2.4, "dz": 4.0, "top_dy": 1.0,  "base_dy": -1.6, "hx": 0.8,  "hz": 0.8,  "deck_thick": 0.0,  "launch_vy": 0.0,  "nudge_x": 0.0, "nudge_z":  0.0, "flags": ["block_creatures"], "keep_level": true },
+    { "kind": "step",    "dx": -0.8, "dz": 4.0, "top_dy": 2.0,  "base_dy": -1.6, "hx": 0.8,  "hz": 0.8,  "deck_thick": 0.0,  "launch_vy": 0.0,  "nudge_x": 0.0, "nudge_z":  0.0, "flags": ["block_creatures"], "keep_level": true },
+    { "kind": "step",    "dx":  0.8, "dz": 4.0, "top_dy": 3.0,  "base_dy": -1.6, "hx": 0.8,  "hz": 0.8,  "deck_thick": 0.0,  "launch_vy": 0.0,  "nudge_x": 0.0, "nudge_z":  0.0, "flags": ["block_creatures"], "keep_level": true },
+    { "kind": "step",    "dx":  2.4, "dz": 4.0, "top_dy": 4.0,  "base_dy": -1.6, "hx": 0.8,  "hz": 0.8,  "deck_thick": 0.0,  "launch_vy": 0.0,  "nudge_x": 0.0, "nudge_z":  0.0, "flags": ["block_creatures"], "keep_level": true },
+    { "kind": "jumppad", "dx": -5.0, "dz": 1.4, "top_dy": 0.12, "base_dy": -1.2, "hx": 1.15, "hz": 1.15, "deck_thick": 0.25, "launch_vy": 16.6, "nudge_x": 2.3, "nudge_z": -0.6, "flags": [], "keep_level": false }
+  ]
+}

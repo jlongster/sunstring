@@ -45,12 +45,13 @@ pub const BOW_MODE_COUNT: u32        = 6u32
 // 3. Extended BowInput.buttons Bits (bits 23..31; 0..22 live in abi.blood)
 // ============================================================================
 
-pub const BTN_ARROW5: u32            = 1u32 << 23u32
-pub const BTN_ARROW6: u32            = 1u32 << 24u32
-pub const BTN_WIND: u32              = 1u32 << 25u32
-pub const BTN_PAUSE: u32             = 1u32 << 26u32
-pub const BTN_DASH: u32              = 1u32 << 27u32
-pub const BTN_FOCUS: u32             = 1u32 << 28u32
+pub const BTN_ARROW5: u32            = 1u32 << 23u32 // key 5: Storm Arc
+pub const BTN_ARROW6: u32            = 1u32 << 24u32 // key 6: Astral-Rime
+pub const BTN_DASH: u32              = 1u32 << 25u32 // key Q / X: Gale-Dash
+pub const BTN_ARMY_CLASH: u32        = 1u32 << 26u32 // key K: toggle 2-faction Dawn vs Rift clash
+pub const BTN_WIND_GUIDE: u32        = 1u32 << 27u32 // key Z: pulse guiding-wind ribbon
+pub const BTN_WIND: u32              = 1u32 << 27u32 // alias of BTN_WIND_GUIDE for story.blood
+pub const BTN_PAUSE: u32             = 1u32 << 28u32 // key P: toggle Pause
 pub const BTN_BLINK: u32             = 1u32 << 29u32
 pub const BTN_INTERACT: u32          = 1u32 << 30u32
 pub const BTN_DRAWER: u32            = 1u32 << 31u32

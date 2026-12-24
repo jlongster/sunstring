@@ -34,12 +34,13 @@
 #define HH_PASS_SHADOW       2u
 
 #define HH_OPAQUE_BUCKET_OFF 0u
-#define HH_OPAQUE_BUCKETS    20u
-#define HH_DYING_BUCKET_OFF  20u
-#define HH_DYING_BUCKETS     5u
-#define HH_SHADOW_BUCKET_OFF 25u
-#define HH_SHADOW_BUCKETS    15u
-#define HH_TOTAL_BUCKETS     40u
+#define HH_OPAQUE_BUCKETS    (HORDE_ARCH_COUNT * HORDE_LOD_COUNT)        /* 32 */
+#define HH_DYING_BUCKET_OFF  (HH_OPAQUE_BUCKET_OFF + HH_OPAQUE_BUCKETS)  /* 32 */
+#define HH_DYING_BUCKETS     HORDE_ARCH_COUNT                            /*  8 */
+#define HH_SHADOW_BUCKET_OFF (HH_DYING_BUCKET_OFF + HH_DYING_BUCKETS)    /* 40 */
+#define HH_SHADOW_BUCKETS    (HORDE_ARCH_COUNT * HORDE_SHADOW_LOD_COUNT) /* 24 */
+#define HH_TOTAL_BUCKETS     (HH_SHADOW_BUCKET_OFF + HH_SHADOW_BUCKETS)  /* 64 */
+#define HH_RETIRE_FRAMES     4u
 
 #define HH_BLAST_QUEUE_BYTES 1152u /* 128 B header + 32 * 32 B slots */
 #define HH_COUNTERS_BYTES    128u
@@ -135,6 +136,7 @@ static uint16_t hh_f32_to_f16(float f) {
 @public
     id<MTLDevice>       device;
     id<MTLCommandQueue> queue;
+    id<MTLLibrary>      hordeLib;
 
     uint32_t       maxCap;
     uint32_t       width;
@@ -151,6 +153,9 @@ static uint16_t hh_f32_to_f16(float f) {
     bool          hasSkinned;
     bool          archSkinned[HORDE_ARCH_COUNT];
     HordeArchSpec archSpecs[HORDE_ARCH_COUNT];
+    /* 4-frame deferred buffer retirement ring for zero-stall hot-swap */
+    NSMutableArray<id<MTLBuffer>> *retiredBufs[HH_RETIRE_FRAMES];
+    uint32_t      retireCursor;
 
     /* Planar 16 B SoA (Private, Untracked, 256 B-staggered offsets) */
     id<MTLBuffer> cullBuf;
@@ -353,7 +358,8 @@ static id<MTLTexture> hh_new_tex2d(
     return tex;
 }
 
-static void hh_bake_impostors(HordeSystemImpl *s, id<MTLLibrary> lib) {
+static void hh_bake_impostors(HordeSystemImpl *s, id<MTLLibrary> lib, uint32_t archMask, bool waitForCompletion) {
+    if (lib == nil || archMask == 0u) return;
     id<MTLFunction> vs = [lib newFunctionWithName:@"impostor_bake_vs"];
     id<MTLFunction> fs = [lib newFunctionWithName:@"impostor_bake_fs"];
     if (vs == nil || fs == nil) {
@@ -418,7 +424,9 @@ static void hh_bake_impostors(HordeSystemImpl *s, id<MTLLibrary> lib) {
     id<MTLCommandBuffer> cb = [s->queue commandBuffer];
     cb.label = @"horde.impostor_bake_cb";
 
+    bool bakedAny = false;
     for (uint32_t arch = 0u; arch < HORDE_ARCH_COUNT; ++arch) {
+        if ((archMask & (1u << arch)) == 0u) continue;
         const bool useSkin = s->archSkinned[arch] && (skinBakePso != nil);
         EnemyMeshSlice sl = useSkin ? s->creaturePack.slices[arch][0] : s->meshBank.slices[arch][0];
         if (sl.indexCount == 0u) continue;
@@ -462,9 +470,10 @@ static void hh_bake_impostors(HordeSystemImpl *s, id<MTLLibrary> lib) {
         rp.depthAttachment.storeAction = MTLStoreActionDontCare;
 
         id<MTLRenderCommandEncoder> re = [cb renderCommandEncoderWithDescriptor:rp];
-        if (arch > 0u) {
+        if (bakedAny) {
             [re waitForFence:fence beforeStages:MTLRenderStageFragment];
         }
+        bakedAny = true;
         [re setRenderPipelineState:useSkin ? skinBakePso : bakePso];
         [re setDepthStencilState:s->dsOpaque];
         [re setCullMode:MTLCullModeBack];
@@ -557,9 +566,13 @@ static void hh_bake_impostors(HordeSystemImpl *s, id<MTLLibrary> lib) {
         }
     }
 
-    [cb commit];
-    [cb waitUntilCompleted];
-    s->impostorsBaked = true;
+    if (bakedAny) {
+        [cb commit];
+        if (waitForCompletion) {
+            [cb waitUntilCompleted];
+        }
+        s->impostorsBaked = true;
+    }
 }
 
 static bool hh_build_psos(HordeSystemImpl *s, id<MTLLibrary> renderLib, id<MTLLibrary> simLib) {
@@ -819,8 +832,13 @@ HordeSystem *horde_create(const HordeInitDesc *desc) {
 
     @autoreleasepool {
         HordeSystemImpl *s = [[HordeSystemImpl alloc] init];
-        s->device = desc->device;
-        s->queue  = desc->queue;
+        s->device   = desc->device;
+        s->queue    = desc->queue;
+        s->hordeLib = desc->hordeLib;
+        for (uint32_t r = 0u; r < HH_RETIRE_FRAMES; ++r) {
+            s->retiredBufs[r] = [[NSMutableArray alloc] init];
+        }
+        s->retireCursor = 0u;
 
         uint32_t cap = (desc->maxCap == 0u) ? HORDE_MAX_CAP : desc->maxCap;
         if (cap > HORDE_STRETCH_CAP) cap = HORDE_STRETCH_CAP;
@@ -1128,7 +1146,7 @@ HordeSystem *horde_create(const HordeInitDesc *desc) {
         }
 
         /* Startup 8x8 hemi-octahedral impostor bake (if impostor_bake_* is linked). */
-        hh_bake_impostors(s, desc->hordeLib);
+        hh_bake_impostors(s, desc->hordeLib, 0xFFFFFFFFu, true);
 
         HordeSystem *h = (HordeSystem *)calloc(1u, sizeof(HordeSystem));
         if (h == NULL) return NULL;
@@ -1240,6 +1258,83 @@ bool horde_has_skinned_creatures(const HordeSystem *h) {
     return (s != nil) && s->hasSkinned;
 }
 
+static void hh_retire_buf(HordeSystemImpl *s, id<MTLBuffer> buf) {
+    if (s == nil || buf == nil) return;
+    NSMutableArray<id<MTLBuffer>> *bin = s->retiredBufs[s->retireCursor % HH_RETIRE_FRAMES];
+    if (bin != nil) [bin addObject:buf];
+}
+
+bool horde_hot_swap_pack(HordeSystem *h, const char *bcrPath, uint32_t dirtyArchMask) {
+    HordeSystemImpl *s = hh_impl(h);
+    if (s == nil || bcrPath == NULL || bcrPath[0] == '\0') return false;
+    if (s->psoSkinShadow == nil || s->psoSkinOpaque == nil || s->psoSkinDying == nil) {
+        return false;
+    }
+
+    @autoreleasepool {
+        CreaturePack nextPack = {0};
+        if (!creature_pack_load(s->device, bcrPath, &nextPack)) {
+            return false;
+        }
+
+        const MTLResourceOptions sharedOpts =
+            MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked;
+        id<MTLBuffer> newSlicesBuf = hh_new_buf(
+            s->device, hh_align256(sizeof(s->meshBank.slices)),
+            sharedOpts, @"horde.mesh_slices");
+        if (newSlicesBuf == nil) {
+            return false;
+        }
+
+        /* Retain replaced GPU buffers for 4 frames (zero waitUntilCompleted). */
+        hh_retire_buf(s, s->creaturePack.vb);
+        hh_retire_buf(s, s->creaturePack.ib);
+        hh_retire_buf(s, s->creaturePack.batBuf);
+        hh_retire_buf(s, s->creaturePack.archMetaBuf);
+        hh_retire_buf(s, s->meshSlicesBuf);
+
+        s->creaturePack = nextPack;
+        s->hasSkinned   = true;
+        EnemyMeshSlice activeSlices[HORDE_ARCH_COUNT][HORDE_LOD_COUNT];
+        for (uint32_t a = 0u; a < HORDE_ARCH_COUNT; ++a) {
+            s->archSkinned[a] = (s->creaturePack.archMeta[a].present != 0u);
+            const EnemyMeshSlice *src = s->archSkinned[a]
+                ? s->creaturePack.slices[a]
+                : s->meshBank.slices[a];
+            memcpy(activeSlices[a], src, sizeof(activeSlices[a]));
+        }
+        memcpy(newSlicesBuf.contents, activeSlices, sizeof(activeSlices));
+        s->meshSlicesBuf = newSlicesBuf;
+
+        creature_pack_apply_arch_specs(s->creaturePack.archMeta, s->archSpecs);
+        if (s->archSpecsBuf != nil) {
+            memcpy(s->archSpecsBuf.contents, s->archSpecs, sizeof(s->archSpecs));
+        }
+
+        const uint32_t allMask = (1u << HORDE_ARCH_COUNT) - 1u;
+        const uint32_t bakeMask = (dirtyArchMask != 0u) ? (dirtyArchMask & allMask) : allMask;
+        hh_bake_impostors(s, s->hordeLib, bakeMask, false);
+        return true;
+    }
+}
+
+void horde_update_arch_specs(HordeSystem *h, const HordeArchSpec *specs, uint32_t count) {
+    HordeSystemImpl *s = hh_impl(h);
+    if (s == nil || specs == NULL || count == 0u) return;
+    const uint32_t n = (count < HORDE_ARCH_COUNT) ? count : HORDE_ARCH_COUNT;
+    memcpy(s->archSpecs, specs, (size_t)n * sizeof(HordeArchSpec));
+    if (s->archSpecsBuf != nil) {
+        memcpy(s->archSpecsBuf.contents, s->archSpecs, sizeof(s->archSpecs));
+    }
+}
+
+void horde_get_arch_specs(const HordeSystem *h, HordeArchSpec *out, uint32_t maxCount) {
+    HordeSystemImpl *s = hh_impl(h);
+    if (s == nil || out == NULL || maxCount == 0u) return;
+    const uint32_t n = (maxCount < HORDE_ARCH_COUNT) ? maxCount : HORDE_ARCH_COUNT;
+    memcpy(out, s->archSpecs, (size_t)n * sizeof(HordeArchSpec));
+}
+
 /* -------------------------------------------------------------------------- */
 /* P0 Compute Pass: Sim + HGrid + Arrow CCD + Cull + LOD4 + Contact AO        */
 /* -------------------------------------------------------------------------- */
@@ -1281,11 +1376,23 @@ void horde_encode_sim(
     if (batch->header.vortex_count > HORDE_MAX_VORTICES)    batch->header.vortex_count = HORDE_MAX_VORTICES;
     if (batch->header.attach_count > HORDE_MAX_ATTACHMENTS) batch->header.attach_count = HORDE_MAX_ATTACHMENTS;
 
+    /* Advance 4-frame deferred buffer retirement ring (3 in-flight CBs safe). */
+    s->retireCursor = (s->retireCursor + 1u) % HH_RETIRE_FRAMES;
+    [s->retiredBufs[s->retireCursor] removeAllObjects];
+
     uint32_t activeCap = (batch->header.active_cap > 0u) ? batch->header.active_cap : frame->active_cap;
-    const bool doClear = (batch->header.flags & HORDE_BATCH_CLEAR_ALL) != 0u;
-    const bool doSeed  = (batch->header.flags & HORDE_BATCH_BULK_SEED) != 0u;
-    if (doSeed && batch->header.bulk_seed_count > activeCap) {
-        activeCap = batch->header.bulk_seed_count;
+    const bool doClear       = (batch->header.flags & HORDE_BATCH_CLEAR_ALL)    != 0u;
+    const bool doSeed        = (batch->header.flags & HORDE_BATCH_BULK_SEED)    != 0u;
+    const bool doSpawnAllies = (batch->header.flags & HORDE_BATCH_SPAWN_ALLIES) != 0u;
+    if (doSeed || doSpawnAllies) {
+        uint32_t riftWant = (batch->header.bulk_seed_count > batch->header.target_count)
+                          ? batch->header.bulk_seed_count
+                          : batch->header.target_count;
+        uint64_t totalWant = (uint64_t)riftWant + (uint64_t)batch->header.bulk_ally_count;
+        if (totalWant > (uint64_t)s->maxCap) totalWant = (uint64_t)s->maxCap;
+        if ((uint32_t)totalWant > activeCap) {
+            activeCap = (uint32_t)totalWant;
+        }
     }
     if (doClear && activeCap == 0u) {
         activeCap = s->maxCap;
@@ -1396,8 +1503,8 @@ void horde_encode_sim(
 
     [ce memoryBarrierWithScope:MTLBarrierScopeBuffers];
 
-    /* 3. horde_bulk_seed (only on CLEAR_ALL / BULK_SEED) */
-    if ((doClear || doSeed) && activeCap > 0u) {
+    /* 3. horde_bulk_seed (only on CLEAR_ALL / BULK_SEED / SPAWN_ALLIES) */
+    if ((doClear || doSeed || doSpawnAllies) && activeCap > 0u) {
         [ce setComputePipelineState:s->psoBulkSeed];
         [ce setBuffer:s->frameRingBuf offset:frameOff    atIndex:0];
         [ce setBuffer:s->batchRingBuf offset:offHdr      atIndex:1];
