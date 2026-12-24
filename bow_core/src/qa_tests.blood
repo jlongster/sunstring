@@ -1,0 +1,552 @@
+/// End-to-end gameplay & engine QA integration tests for SUNSTRING (`WorldV3`).
+/// Pure Blood 0.0.21, zero `std.Unsafe`, zero external I/O capabilities.
+namespace bow_core;
+
+priv fn qa_mk_in(buttons: u32, dt: f32) -> BowInput {
+    BowInput {
+        dt_raw: dt,
+        look_dx: 0.0f32,
+        look_dy: 0.0f32,
+        reserved0: 0.0f32,
+        buttons: buttons,
+        width: 1920u32,
+        height: 1080u32,
+        reserved1: 0u32,
+    }
+}
+
+priv fn qa_step(mut w: WorldV3, buttons: u32, dt: f32, mut fr: BowFrame) -> u32 {
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    WorldV3.step_buffered(mut w, qa_mk_in(buttons, dt), st, false, rb, 1.0f32, 0.0f32, mut fr)
+}
+
+priv fn qa_step_dmg(mut w: WorldV3, frame_tick: u32, dmg: u32, mut fr: BowFrame) -> u32 {
+    let st: BowStats = zero_stats()
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    rb.frame_tick = frame_tick
+    rb.player_dmg_u32 = dmg
+    WorldV3.step_buffered(mut w, qa_mk_in(0u32, FIXED_DT), st, true, rb, 1.0f32, 0.0f32, mut fr)
+}
+
+priv fn qa_max_arrow_id(w: WorldV3) -> u32 {
+    let m: u32 = 0u32
+    let i: u32 = 0u32
+    while i < MAX_ARROWS {
+        let a: ArrowSlot = w.sim.arrows[i.to_u64()]
+        if a.state != ARROW_NONE && a.id > m {
+            m = a.id
+        }
+        i += 1u32
+    }
+    m
+}
+
+priv fn qa_fire_arrow(
+    mut w: WorldV3,
+    select_btn: u32,
+    expected_kind: u32,
+    draw_ticks: u32,
+    mut fr: BowFrame,
+) -> (u32, u32) {
+    // Wait out reload (0.20 s = 24 ticks @ 120 Hz) and select the requested affinity.
+    let r: u32 = 0u32
+    while r < 32u32 {
+        let b: u32 = if r == 0u32 { select_btn } else { 0u32 }
+        let _n: u32 = qa_step(mut w, b, FIXED_DT, mut fr)
+        r += 1u32
+    }
+    assert fr.arrow_kind == expected_kind
+
+    let prev_id: u32 = qa_max_arrow_id(w)
+    let d: u32 = 0u32
+    while d < draw_ticks {
+        let _n: u32 = qa_step(mut w, BTN_DRAW, FIXED_DT, mut fr)
+        d += 1u32
+    }
+    let _rel: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+
+    let spawned: u32 = 0u32
+    let matched: u32 = 0u32
+    let i: u32 = 0u32
+    while i < MAX_ARROWS {
+        let a: ArrowSlot = w.sim.arrows[i.to_u64()]
+        if a.state != ARROW_NONE && a.id > prev_id {
+            spawned += 1u32
+            if w.arrow_meta[i.to_u64()].kind == expected_kind {
+                matched += 1u32
+            }
+        }
+        i += 1u32
+    }
+    (spawned, matched)
+}
+
+priv fn qa_eval_jumppad(mut w: WorldV3, pad: BowPlatform, tower: BowPlatform) -> (bool, f32, bool) {
+    let fr: BowFrame = zero_frame()
+    w.sim.jumppad_cd = 0.0f32
+    w.sim.vx = 0.0f32
+    w.sim.vy = 0.0f32
+    w.sim.vz = 0.0f32
+    WorldV3.set_pose(mut w, pad.cx, pad.cz, 0.0f32, 0.0f32)
+    let _t0: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+    let fired: bool = w.sim.jumppad_fired == 1u32
+    let max_y: f32 = w.sim.py
+    let landed: bool = false
+    // Simulate 1.5 s (180 ticks) of 120 Hz physics.
+    let k: u32 = 0u32
+    while k < 180u32 {
+        let _n: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+        if w.sim.py > max_y { max_y = w.sim.py }
+        if (fr.flags & FLAG_ON_PLATFORM) != 0u32 && (w.sim.py - tower.top_y).abs() < 0.05f32 {
+            landed = true
+        }
+        k += 1u32
+    }
+    (fired, max_y, landed)
+}
+
+// (a) Full Story Playthrough (0 softlocks): TITLE -> STORY -> shrines 3, 1, 0, 2 -> Boss P1..P3 -> Final Shot -> VICTORY.
+test "qa_e2e_a: full story playthrough (3,1,0,2) through boss finale to victory" {
+    let w: WorldV3 = WorldV3.init(0x7001u32, 0u32, 1u32)
+    let fr: BowFrame = zero_frame()
+
+    assert WorldV3.set_mode(mut w, BOW_MODE_TITLE) == 1u32
+    let _t0: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+    assert w.story.mode == BOW_MODE_TITLE
+
+    assert WorldV3.set_mode(mut w, BOW_MODE_STORY) == 1u32
+    assert w.story.mode == BOW_MODE_STORY
+    assert w.rpg.unlocked_mask == (1u32 << ARROW_STARLIGHT)
+    assert w.mood.target_id == BOW_MOOD_GOLDEN_HOUR
+    assert w.director.ally_target == 0u32
+
+    // Finish the 2.4 s title-to-story eye-swoop cleanly (60 * 0.05 s = 3.0 s).
+    let sw: u32 = 0u32
+    while sw < 60u32 {
+        let _n: u32 = qa_step(mut w, 0u32, 0.05f32, mut fr)
+        sw += 1u32
+    }
+    assert w.story.mode == BOW_MODE_STORY && w.mood.target_id == BOW_MOOD_GOLDEN_HOUR
+
+    // Purify all 4 Cleat-Shrines in reverse/permuted order: 3, 1, 0, 2.
+    let order: [u32; 4] = [3u32, 1u32, 0u32, 2u32]
+    let want_allies: [u32; 4] = [60u32, 180u32, 500u32, 2500u32]
+    let want_mood: [u32; 4] = [
+        BOW_MOOD_AMBER_DUSK,
+        BOW_MOOD_STORM_TWILIGHT,
+        BOW_MOOD_BLOOD_ECLIPSE,
+        BOW_MOOD_BLOOD_ECLIPSE,
+    ]
+    let si: u32 = 0u32
+    while si < 4u32 {
+        let sid: u32 = order[si.to_u64()]
+        assert WorldV3.purify_shrine(mut w, sid) == 1u32
+        assert (w.shrines.shrines_lit_mask & (1u32 << sid)) != 0u32
+        assert w.director.ally_target == want_allies[si.to_u64()]
+        // Step once so MoodController adopts the new story target mood.
+        let _ms: u32 = qa_step(mut w, 0u32, 0.05f32, mut fr)
+        assert w.story.target_mood == want_mood[si.to_u64()]
+        assert w.mood.target_id == want_mood[si.to_u64()]
+        si += 1u32
+    }
+
+    // All 4 shrines lit, all 6 arrows unlocked, Mood 3, finale Eclipse prologue started.
+    assert w.shrines.shrines_lit_mask == 0xFu32
+    assert w.rpg.unlocked_mask == BOW_ARROW_MASK_ALL
+    assert w.hud.unlocked_mask == BOW_ARROW_MASK_ALL
+    assert w.mood.target_id == BOW_MOOD_BLOOD_ECLIPSE
+    assert w.boss.phase == BOSS_PHASE_ECLIPSE
+
+    // Advance through 6.0 s Eclipse prologue (up to 10.0 s @ 0.05 s/step) -> P1 Vael.
+    let ep: u32 = 0u32
+    while ep < 200u32 && w.boss.phase == BOSS_PHASE_ECLIPSE {
+        let _n: u32 = qa_step(mut w, 0u32, 0.05f32, mut fr)
+        ep += 1u32
+    }
+    assert w.boss.phase == BOSS_PHASE_P1_VAEL
+    assert w.boss.shield_mask == 0x7u32
+
+    // Complete Boss P1 (Vael): break 3 spires, then defeat Vael (handles 50% spire reform DR).
+    let _sp0: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SPIRE, 0u32, 500.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    let _sp1: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SPIRE, 1u32, 500.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    let _sp2: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SPIRE, 2u32, 500.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    assert w.boss.shield_mask == 0u32
+    let _p1a: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_VAEL_STERNUM, 0u32, 1200.0f32, ARROW_SOLAR, false, 1.0f32)
+    let _p1b: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_VAEL_BODY, 0u32, 20000.0f32, ARROW_SOLAR, false, 1.0f32)
+    assert w.boss.phase == BOSS_PHASE_P2_SEALS
+    let _p1s: u32 = qa_step(mut w, 0u32, 0.05f32, mut fr)
+    assert w.story.mode == BOW_MODE_STORY && w.story.boss_phase == BOSS_PHASE_P2_SEALS
+
+    // Complete Boss P2 (Three Seals: Keep, Name, Stay).
+    let _k0: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SEAL, BOSS_SEAL_KEEP, 2000.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    let _k1: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SEAL, BOSS_SEAL_NAME, 2000.0f32, ARROW_STARLIGHT, true, 1.0f32)
+    let _k2: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_SEAL, BOSS_SEAL_STAY, 2000.0f32, ARROW_SOLAR, false, 1.0f32)
+    assert w.boss.phase == BOSS_PHASE_P3_HEART
+    let _p2s: u32 = qa_step(mut w, 0u32, 0.05f32, mut fr)
+    assert w.story.mode == BOW_MODE_STORY && w.story.boss_phase == BOSS_PHASE_P3_HEART
+
+    // Complete Boss P3 (Heart of the Orrery): attune all 6 arrows, then drop to 1 HP Final Shot.
+    let ak: u32 = 0u32
+    while ak < ARROW_KIND_COUNT_V6 {
+        let _ha: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_HEART, 0u32, 60.0f32, ak, false, 1.0f32)
+        ak += 1u32
+    }
+    let _p3k: BossHitResult = BossState.apply_hit(mut w.boss, BOSS_HIT_HEART, 0u32, 20000.0f32, ARROW_SOLAR, false, 1.0f32)
+    assert w.boss.phase == BOSS_PHASE_FINAL_SHOT && w.boss.hp == 1.0f32
+
+    // Wait out any hitstop/reload, then loose a real full-draw Final Unbound Shot via WorldV3 input.
+    let wt: u32 = 0u32
+    while wt < 40u32 {
+        let b: u32 = if wt == 0u32 { BTN_ARROW1 } else { 0u32 }
+        let _n: u32 = qa_step(mut w, b, FIXED_DT, mut fr)
+        wt += 1u32
+    }
+    let dr: u32 = 0u32
+    while dr < 120u32 {
+        let _n: u32 = qa_step(mut w, BTN_DRAW, FIXED_DT, mut fr)
+        dr += 1u32
+    }
+    let _fs: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+    assert w.boss.phase == BOSS_PHASE_DAWN
+
+    // Advance through 12.0 s Dawn sequence (inhale + 5 s night + supernova; cap 18.0 s) -> VICTORY.
+    let dn: u32 = 0u32
+    while dn < 360u32 && w.story.mode != BOW_MODE_VICTORY {
+        let _n: u32 = qa_step(mut w, 0u32, 0.05f32, mut fr)
+        dn += 1u32
+    }
+    assert w.story.mode == BOW_MODE_VICTORY
+    assert w.boss.phase == BOSS_PHASE_PEACE
+    assert w.mood.target_id == BOW_MOOD_RADIANT_DAWN
+    assert w.director.target_count == 0u32
+    assert w.hud.grade >= BOW_GRADE_C && w.hud.grade <= BOW_GRADE_S
+}
+
+// (b) Defeat & Respawn: OSP saves 100 -> 1 in 1 hit, 2nd hit triggers DEFEAT, respawn preserves progress.
+test "qa_e2e_b: one-shot protection, defeat, and respawn preserves unlocks/shrines/relics" {
+    let w: WorldV3 = WorldV3.init(0x7002u32, 0u32, 1u32)
+    let fr: BowFrame = zero_frame()
+
+    assert WorldV3.set_mode(mut w, BOW_MODE_STORY) == 1u32
+    // Enter the skirmish beat with base 100/100 HP so damage is active before shrine HP bonuses.
+    w.story.onb_beat = ONB_BEAT_SKIRMISH
+    assert StoryState.damage_allowed(w.story)
+    assert (w.rpg.hp - 100.0f32).abs() < 0.001f32 && (w.rpg.max_hp - 100.0f32).abs() < 0.001f32
+
+    // 1st lethal hit (250 dmg from 100 HP): One-Shot Protection must save player at 1 HP.
+    let _h1: u32 = qa_step_dmg(mut w, 1u32, 250u32, mut fr)
+    assert (w.rpg.hp - 1.0f32).abs() < 0.001f32
+    assert w.rpg.osp_triggers == 1u32
+    assert w.story.mode == BOW_MODE_STORY
+
+    // Immediate follow-up inside 0.65 s OSP i-frames is blocked.
+    let _h_if: u32 = qa_step_dmg(mut w, 2u32, 50u32, mut fr)
+    assert (w.rpg.hp - 1.0f32).abs() < 0.001f32
+    assert w.story.mode == BOW_MODE_STORY
+
+    // Wait out 0.65 s i-frames (96 ticks = 0.80 s, before HP regen kicks in).
+    let iw: u32 = 0u32
+    while iw < 96u32 {
+        let _n: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+        iw += 1u32
+    }
+    // 2nd hit triggers DEFEAT.
+    let _h2: u32 = qa_step_dmg(mut w, 3u32, 50u32, mut fr)
+    assert w.rpg.hp == 0.0f32
+    assert w.story.mode == BOW_MODE_DEFEAT
+
+    // Respawn via BTN_JUMP -> HP restored, back in STORY.
+    let _rp1: u32 = qa_step(mut w, BTN_JUMP, FIXED_DT, mut fr)
+    assert w.story.mode == BOW_MODE_STORY
+    assert (w.rpg.hp - w.rpg.max_hp).abs() < 0.001f32
+    let _rel1: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+
+    // Unlock shrines 1 and 3 and collect relic 0 naturally by walking onto it.
+    assert WorldV3.purify_shrine(mut w, 1u32) == 1u32
+    assert WorldV3.purify_shrine(mut w, 3u32) == 1u32
+    let rel0: BowRelic = w.shrines.relics[0u64]
+    WorldV3.set_pose3(mut w, rel0.px, rel0.py, rel0.pz, 0.0f32, 0.0f32, 0u32)
+    let _rc: u32 = qa_step(mut w, 0u32, 0.05f32, mut fr)
+    let saved_relics: u32 = w.shrines.relics_mask | w.story.relics_mask
+    assert saved_relics != 0u32
+    let saved_shrines: u32 = w.shrines.shrines_lit_mask
+    let saved_arrows: u32 = w.rpg.unlocked_mask
+    let saved_max_hp: f32 = w.rpg.max_hp
+    assert saved_shrines == ((1u32 << 1u32) | (1u32 << 3u32))
+    assert saved_arrows != (1u32 << ARROW_STARLIGHT)
+
+    // Clear any respawn i-frames, then take lethal damage (2 hits spaced past i-frames in case OSP reset).
+    let cw: u32 = 0u32
+    while cw < 40u32 {
+        let _n: u32 = qa_step(mut w, 0u32, 0.05f32, mut fr)
+        cw += 1u32
+    }
+    let _d1: u32 = qa_step_dmg(mut w, 4u32, 500u32, mut fr)
+    if w.story.mode != BOW_MODE_DEFEAT {
+        let iw2: u32 = 0u32
+        while iw2 < 96u32 {
+            let _n: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+            iw2 += 1u32
+        }
+        let _d2: u32 = qa_step_dmg(mut w, 5u32, 500u32, mut fr)
+    }
+    assert w.story.mode == BOW_MODE_DEFEAT
+
+    // Respawn via BTN_RESET -> HP restored, all arrows/shrines/relics preserved, player can move (0 softlock).
+    let _rp2: u32 = qa_step(mut w, BTN_RESET, FIXED_DT, mut fr)
+    assert w.story.mode == BOW_MODE_STORY
+    assert (w.rpg.max_hp - saved_max_hp).abs() < 0.001f32
+    assert (w.rpg.hp - w.rpg.max_hp).abs() < 0.001f32
+    assert w.rpg.unlocked_mask == saved_arrows
+    assert w.shrines.shrines_lit_mask == saved_shrines
+    assert (w.shrines.relics_mask | w.story.relics_mask) == saved_relics
+
+    let sx: f32 = w.sim.px
+    let sz: f32 = w.sim.pz
+    let mv: u32 = 0u32
+    while mv < 30u32 {
+        let _n: u32 = qa_step(mut w, BTN_FWD, FIXED_DT, mut fr)
+        mv += 1u32
+    }
+    let moved_sq: f32 = (w.sim.px - sx) * (w.sim.px - sx) + (w.sim.pz - sz) * (w.sim.pz - sz)
+    assert moved_sq > 0.25f32
+}
+
+// (c) All 7 Jump-Pads Reach Their Tower Decks (max_y >= target_tower.top_y + 0.3 m within 1.5 s @ 120 Hz).
+test "qa_e2e_c: all 7 jump-pads reach their target tower decks" {
+    let w: WorldV3 = WorldV3.init(0x7003u32, 0u32, 0u32)
+    let pads: [BowPlatform; 7] = [zero_platform(); 7]
+    let towers: [BowPlatform; 7] = [zero_platform(); 7]
+    let cur_tower: BowPlatform = zero_platform()
+    let tower_count: u32 = 0u32
+    let pad_count: u32 = 0u32
+
+    let i: u32 = 0u32
+    while i < w.sim.platform_count {
+        let p: BowPlatform = w.sim.platforms[i.to_u64()]
+        if p.kind == PLAT_TOWER {
+            cur_tower = p
+            tower_count += 1u32
+        } else if p.kind == PLAT_JUMPPAD {
+            assert tower_count > 0u32 && pad_count < 7u32
+            // Sanity check: pad nudge points toward its paired tower.
+            let dot: f32 = (cur_tower.cx - p.cx) * p.nudge_x + (cur_tower.cz - p.cz) * p.nudge_z
+            assert dot > 0.0f32
+            pads[pad_count.to_u64()] = p
+            towers[pad_count.to_u64()] = cur_tower
+            pad_count += 1u32
+        }
+        i += 1u32
+    }
+    assert tower_count == 7u32 && pad_count == 7u32
+
+    let r0: (bool, f32, bool) = qa_eval_jumppad(mut w, pads[0u64], towers[0u64])
+    let r1: (bool, f32, bool) = qa_eval_jumppad(mut w, pads[1u64], towers[1u64])
+    let r2: (bool, f32, bool) = qa_eval_jumppad(mut w, pads[2u64], towers[2u64])
+    let r3: (bool, f32, bool) = qa_eval_jumppad(mut w, pads[3u64], towers[3u64])
+    let r4: (bool, f32, bool) = qa_eval_jumppad(mut w, pads[4u64], towers[4u64])
+    let r5: (bool, f32, bool) = qa_eval_jumppad(mut w, pads[5u64], towers[5u64])
+    let r6: (bool, f32, bool) = qa_eval_jumppad(mut w, pads[6u64], towers[6u64])
+
+    // Distinct lines so any short jump-pad is immediately identified by line number.
+    assert r0.0 && r0.1 >= towers[0u64].top_y + 0.3f32 // 1. Spawn-East Watchtower (13, 23)
+    assert r1.0 && r1.1 >= towers[1u64].top_y + 0.3f32 // 2. Spawn-West Perch (-14, 21)
+    assert r2.0 && r2.1 >= towers[2u64].top_y + 0.3f32 // 3. East Meadow Bastion (21, 1)
+    assert r3.0 && r3.1 >= towers[3u64].top_y + 0.3f32 // 4. Pond-West Sanctuary Terrace (-28, -7)
+    assert r4.0 && r4.1 >= towers[4u64].top_y + 0.3f32 // 5. Central Ruined Monolith (6.5, -13)
+    assert r5.0 && r5.1 >= towers[5u64].top_y + 0.3f32 // 6. Arch-East Sniper Dais (22, -30)
+    assert r6.0 && r6.1 >= towers[6u64].top_y + 0.3f32 // 7. Arch-West Sniper Dais (-22, -31)
+}
+
+// (d) All 6 Arrows + Elemental Combos (Starlight, Solar, Vortex, Gale Volley x7, Storm Arc, Astral-Rime, Solar Collapse).
+test "qa_e2e_d: all 6 arrows fire cleanly and vortex+solar triggers solar collapse" {
+    let w: WorldV3 = WorldV3.init(0x7004u32, 0u32, 1u32)
+    let fr: BowFrame = zero_frame()
+    assert w.story.mode == BOW_MODE_SANDBOX && w.rpg.unlocked_mask == BOW_ARROW_MASK_ALL
+    WorldV3.set_pose(mut w, 0.0f32, 34.0f32, 0.0f32, 0.15f32)
+
+    // 1. Starlight
+    let a1: (u32, u32) = qa_fire_arrow(mut w, BTN_ARROW1, ARROW_STARLIGHT, 66u32, mut fr)
+    assert a1.0 == 1u32 && a1.1 == 1u32
+
+    // 2. Solar
+    let sc0: u32 = w.combat.solar_charges
+    let a2: (u32, u32) = qa_fire_arrow(mut w, BTN_ARROW2, ARROW_SOLAR, 60u32, mut fr)
+    assert a2.0 == 1u32 && a2.1 == 1u32 && w.combat.solar_charges + 1u32 == sc0
+
+    // 3. Vortex
+    let a3: (u32, u32) = qa_fire_arrow(mut w, BTN_ARROW3, ARROW_VORTEX, 72u32, mut fr)
+    assert a3.0 == 1u32 && a3.1 == 1u32 && fr.vortex_cd > 0.0f32
+
+    // 4. Gale Volley (7 arrows!)
+    let a4: (u32, u32) = qa_fire_arrow(mut w, BTN_ARROW4, ARROW_GALE, 60u32, mut fr)
+    assert a4.0 == VOLLEY_COUNT && a4.0 == 7u32 && a4.1 == 7u32 && fr.volley_cd > 0.0f32
+
+    // 5. Storm Arc
+    let a5: (u32, u32) = qa_fire_arrow(mut w, BTN_ARROW5, ARROW_STORM, 64u32, mut fr)
+    assert a5.0 == 1u32 && a5.1 == 1u32 && w.combat.storm_cd > 0.0f32
+
+    // 6. Astral-Rime
+    let a6: (u32, u32) = qa_fire_arrow(mut w, BTN_ARROW6, ARROW_RIME, 68u32, mut fr)
+    assert a6.0 == 1u32 && a6.1 == 1u32 && w.combat.rime_cd > 0.0f32
+
+    // Elemental combo: Vortex + Solar -> Solar Collapse (real Solar arrow fired through WorldV3).
+    CombatState.reset_cooldowns(mut w.combat)
+    WorldV3.set_pose(mut w, 0.0f32, 34.0f32, 0.0f32, 0.0f32)
+    let ey: f32 = w.sim.py + EYE_HEIGHT
+    let vslot: u32 = CombatState.spawn_vortex(mut w.combat, 0.0f32, ey, 22.0f32)
+    assert vslot < ecs_core.HORDE_MAX_VORTICES
+    let combos_before: u32 = w.combos_triggered
+    let asol: (u32, u32) = qa_fire_arrow(mut w, BTN_ARROW2, ARROW_SOLAR, 45u32, mut fr)
+    assert asol.0 == 1u32 && asol.1 == 1u32
+
+    let saw_collapse: bool = false
+    let k: u32 = 0u32
+    while k < 50u32 {
+        let bi: u32 = 0u32
+        while bi < w.horde_batch.header.blast_count {
+            let bl: ecs_core.BlastSlot = w.horde_batch.blasts[bi.to_u64()]
+            if (bl.radius - VORTEX_SOLAR_COLLAPSE_R).abs() < 0.01f32 {
+                saw_collapse = true
+            }
+            bi += 1u32
+        }
+        if saw_collapse { break }
+        let _n: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+        k += 1u32
+    }
+    assert saw_collapse && w.combos_triggered > combos_before
+
+    // Also verify Vortex + Storm (Tempest Maelstrom) and Rime + Solar (Thermal Shatter).
+    let _vs2: u32 = CombatState.spawn_vortex(mut w.combat, 0.0f32, 2.0f32, -10.0f32)
+    let det: VortexDetEvent = CombatState.check_arrow_vortex_hit(
+        mut w.combat, 0.0f32, 2.0f32, 0.0f32, 0.0f32, 2.0f32, -20.0f32, ARROW_STORM, 99u32,
+    )
+    assert det.kind == VORTEX_DET_TEMPEST_MAELSTROM
+    assert CombatState.queue_rime_blast(mut w.combat, 10.0f32, 2.0f32, 0.0f32, RIME_AOE_R, 100u32)
+    assert CombatState.check_thermal_shatter(mut w.combat, 12.0f32, 2.0f32, 0.0f32, 101u32)
+}
+
+// (e) Mid-Air Focus-Time + Gale-Dash + God Mode.
+test "qa_e2e_e: mid-air focus-time, gale-dash burst/cd, and god mode flight + invulnerability" {
+    let w: WorldV3 = WorldV3.init(0x7005u32, 0u32, 1u32)
+    let fr: BowFrame = zero_frame()
+    assert WorldV3.set_mode(mut w, BOW_MODE_STORY) == 1u32
+    assert WorldV3.purify_shrine(mut w, 0u32) == 1u32
+    assert StoryState.damage_allowed(w.story)
+
+    // 1. Gale-Dash: burst speed + cooldown set + i-frames.
+    let _d0: u32 = qa_step(mut w, BTN_FWD | BTN_DASH, FIXED_DT, mut fr)
+    assert fr.speed >= 20.0f32
+    assert w.rpg.dash_cd_s > 0.0f32 && w.hud.dash_cd > 0.0f32
+    assert PlayerRpg.is_invulnerable(w.rpg)
+    let _d1: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+
+    // 2. Mid-Air Focus-Time: airborne LMB slows sim_dt below 0.5 * real_dt and drains focus.
+    WorldV3.set_pose3(mut w, 0.0f32, 25.0f32, 34.0f32, 0.0f32, 0.0f32, 0u32)
+    let f0: f32 = w.rpg.focus
+    let fi: u32 = 0u32
+    while fi < 40u32 {
+        let _n: u32 = qa_step(mut w, BTN_DRAW, FIXED_DT, mut fr)
+        fi += 1u32
+    }
+    assert (fr.flags & FLAG_GROUNDED) == 0u32
+    assert fr.sim_dt < 0.5f32 * FIXED_DT
+    assert w.focus_blend > 0.5f32 && w.rpg.focus < f0
+    let _rel: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+
+    // 3. God Mode: toggle on, fly to y > 120 m, and verify player damage is disabled.
+    let _g0: u32 = qa_step(mut w, BTN_GOD_MODE, FIXED_DT, mut fr)
+    assert (fr.flags & FLAG_GOD_MODE) != 0u32
+    let up: u32 = 0u32
+    while up < 240u32 {
+        let _n: u32 = qa_step(mut w, BTN_FLY_UP | BTN_SPRINT, FIXED_DT, mut fr)
+        up += 1u32
+    }
+    assert w.sim.py > 120.0f32 && w.sim.py <= GOD_MAX_Y
+
+    let hp_before: f32 = w.rpg.hp
+    let _gd: u32 = qa_step_dmg(mut w, 10u32, 500u32, mut fr)
+    assert (w.rpg.hp - hp_before).abs() < 0.001f32
+    assert w.story.mode == BOW_MODE_STORY
+
+    // Toggle God Mode off cleanly.
+    let _goff: u32 = qa_step(mut w, BTN_GOD_MODE, FIXED_DT, mut fr)
+    assert (fr.flags & FLAG_GOD_MODE) == 0u32
+}
+
+// (f) Save/Load CRC32 + Corrupt-Save Rejection + 60 s AFK Spawn Safety.
+test "qa_e2e_f: 60s AFK spawn safety, save/load CRC32 round-trip, and corrupt-save rejection" {
+    let w: WorldV3 = WorldV3.init(0x7006u32, 0u32, 0u32)
+    let fr: BowFrame = zero_frame()
+
+    // 1. 60 s AFK Spawn Safety: TITLE -> STORY, stationary at (0, 34) for 60.0 s (1200 * 0.05 s).
+    assert WorldV3.set_mode(mut w, BOW_MODE_TITLE) == 1u32
+    let _t0: u32 = qa_step(mut w, 0u32, FIXED_DT, mut fr)
+    assert WorldV3.set_mode(mut w, BOW_MODE_STORY) == 1u32
+    assert (w.sim.px - 0.0f32).abs() < 0.01f32 && (w.sim.pz - 34.0f32).abs() < 0.01f32
+    assert (w.rpg.hp - 100.0f32).abs() < 0.001f32
+
+    let s: u32 = 0u32
+    while s < 1200u32 {
+        let _n: u32 = qa_step(mut w, 0u32, 0.05f32, mut fr)
+        assert w.director.target_count == 0u32
+        assert !StoryState.damage_allowed(w.story)
+        assert (w.rpg.hp - 100.0f32).abs() < 0.001f32
+        assert w.story.mode == BOW_MODE_STORY
+        s += 1u32
+    }
+    // Even a stray readback hit during the opening breath cannot harm the stationary player.
+    let _stray: u32 = qa_step_dmg(mut w, 1u32, 50u32, mut fr)
+    assert (w.rpg.hp - 100.0f32).abs() < 0.001f32
+
+    // 2. Save/Load CRC32 round-trip.
+    assert WorldV3.purify_shrine(mut w, 0u32) == 1u32
+    assert WorldV3.purify_shrine(mut w, 2u32) == 1u32
+    w.shrines.relics_mask = 0x5u32
+    w.sim.score = 42424u32
+    w.combat.total_kills = 77u32
+    w.rpg.hp = 88.0f32
+    let sv: BowSaveState = WorldV3.export_save(mut w)
+    assert save_validate(sv) == SAVE_OK
+
+    let w2: WorldV3 = WorldV3.init(0x7006u32, 0u32, 0u32)
+    assert WorldV3.import_save(mut w2, sv)
+    assert w2.sim.score == 42424u32
+    assert w2.combat.total_kills == 77u32
+    assert w2.shrines.shrines_lit_mask == 0x5u32
+    assert w2.shrines.relics_mask == 0x5u32
+    assert (w2.rpg.hp - 88.0f32).abs() < 0.01f32
+    assert w2.rpg.unlocked_mask == w.rpg.unlocked_mask
+
+    // 3. Corrupt-save rejection (bit-flip score, bit-flip crc32, tweaked float hp, bad magic, bad version).
+    let bad_score: BowSaveState = sv
+    bad_score.score = bad_score.score ^ 1u32
+    assert save_validate(bad_score) == SAVE_ERR_CRC
+    assert !WorldV3.import_save(mut w2, bad_score)
+
+    let bad_crc: BowSaveState = sv
+    bad_crc.crc32 = bad_crc.crc32 ^ 0x8000_0000u32
+    assert save_validate(bad_crc) == SAVE_ERR_CRC
+    assert !WorldV3.import_save(mut w2, bad_crc)
+
+    let bad_hp: BowSaveState = sv
+    bad_hp.hp = 88.5f32
+    assert save_validate(bad_hp) == SAVE_ERR_CRC
+    assert !WorldV3.import_save(mut w2, bad_hp)
+
+    let bad_magic: BowSaveState = sv
+    bad_magic.magic = 0xDEAD_BEEFu32
+    assert save_validate(bad_magic) == SAVE_ERR_MAGIC
+    assert !WorldV3.import_save(mut w2, bad_magic)
+
+    let bad_ver: BowSaveState = sv
+    bad_ver.version = BOW_SAVE_VERSION + 1u32
+    assert save_validate(bad_ver) == SAVE_ERR_VERSION
+    assert !WorldV3.import_save(mut w2, bad_ver)
+
+    // Rejected imports must leave w2 state intact.
+    assert w2.sim.score == 42424u32 && w2.shrines.shrines_lit_mask == 0x5u32
+    assert (w2.rpg.hp - 88.0f32).abs() < 0.01f32
+}

@@ -14,9 +14,47 @@
 
 #include "audio_mac.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static _Atomic(BowAudioPcmTapFn) g_pcm_tap_fn = NULL;
+static _Atomic(void *)           g_pcm_tap_user = NULL;
+
+void audio_mac_set_pcm_tap(BowAudioPcmTapFn fn, void *userdata) {
+    if (!fn) {
+        atomic_store_explicit(&g_pcm_tap_fn, NULL, memory_order_release);
+        atomic_store_explicit(&g_pcm_tap_user, NULL, memory_order_release);
+    } else {
+        atomic_store_explicit(&g_pcm_tap_user, userdata, memory_order_release);
+        atomic_store_explicit(&g_pcm_tap_fn, fn, memory_order_release);
+    }
+}
+
+static inline void audio_mac_emit_tap_planar(const float *l, const float *r, uint32_t n) {
+    BowAudioPcmTapFn fn = atomic_load_explicit(&g_pcm_tap_fn, memory_order_acquire);
+    if (!fn) return;
+    void *user = atomic_load_explicit(&g_pcm_tap_user, memory_order_acquire);
+    float tmp[256u * 2u];
+    uint32_t off = 0u;
+    while (off < n) {
+        uint32_t chunk = (n - off > 256u) ? 256u : (n - off);
+        for (uint32_t i = 0u; i < chunk; ++i) {
+            tmp[i * 2u + 0u] = l[off + i];
+            tmp[i * 2u + 1u] = r[off + i];
+        }
+        fn(user, tmp, chunk);
+        off += chunk;
+    }
+}
+
+static inline void audio_mac_emit_tap_interleaved(const float *lr, uint32_t n) {
+    BowAudioPcmTapFn fn = atomic_load_explicit(&g_pcm_tap_fn, memory_order_acquire);
+    if (!fn) return;
+    void *user = atomic_load_explicit(&g_pcm_tap_user, memory_order_acquire);
+    fn(user, lr, n);
+}
 
 /* ============================================================================
  * 1. Live AVAudioEngine Host
@@ -66,6 +104,7 @@ static bool audio_mac_start_engine(BowAudioHost *host) {
                 float *r = (float *)outputData->mBuffers[1].mData;
                 if (l && r) {
                     audio_dsp_render_planar(rawDsp, l, r, (uint32_t)frameCount);
+                    audio_mac_emit_tap_planar(l, r, (uint32_t)frameCount);
                     if (isSilence) *isSilence = NO;
                     return noErr;
                 }
@@ -73,6 +112,7 @@ static bool audio_mac_start_engine(BowAudioHost *host) {
                        outputData->mBuffers[0].mData != NULL) {
                 float *lr = (float *)outputData->mBuffers[0].mData;
                 audio_dsp_render_interleaved(rawDsp, lr, (uint32_t)frameCount);
+                audio_mac_emit_tap_interleaved(lr, (uint32_t)frameCount);
                 if (isSilence) *isSilence = NO;
                 return noErr;
             }

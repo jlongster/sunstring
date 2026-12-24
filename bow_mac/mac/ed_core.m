@@ -70,6 +70,7 @@ typedef enum : uint16_t {
     ED_ACT_RELOAD_SHADERS,
     ED_ACT_COLLAPSE_DOCKS,
     ED_ACT_CYCLE_PERF,
+    ED_ACT_PHOTO_MODE,
     ED_ACT_ESC,
     /* Sim / ECS control (available globally, zero conflicts) */
     ED_ACT_SIM_PAUSE,
@@ -266,6 +267,8 @@ static EdConsole     g_console; /* kept outside g_ed: ~300 KB log/history ring *
 static bool          g_console_inited;
 static EdProfiler    g_profiler; /* kept outside g_ed: 300-frame ring + SLC/VRAM */
 static bool          g_profiler_inited;
+static EdPhotoState  g_photo;
+static bool          g_photo_inited;
 static bool          g_prof_host_driven;
 static uint64_t      g_prof_last_total;
 static uint64_t      g_prof_last_host_frame;
@@ -704,6 +707,9 @@ static void run_action(EdActionId act) {
         case ED_ACT_CYCLE_PERF:
             g_ed.perf_mode = (EdPerfMode)(((uint32_t)g_ed.perf_mode + 1u) % 3u);
             break;
+        case ED_ACT_PHOTO_MODE:
+            ed_core_toggle_photo();
+            break;
         case ED_ACT_ESC:
             if (g_ed.drag_owner != ED_OWNER_NONE || ed_tx_in_progress() ||
                 ed_gizmo_is_active(&g_ed.gizmo)) {
@@ -841,6 +847,40 @@ static void cmd_open_tool(void *user, uint32_t arg) {
             g_ed.docks[ED_WS_STORY].bottom_open = true;
             ed_ws_story_open_graph();
             break;
+        case 9u: /* Shader Code Editor */
+            ed_core_set_workspace(ED_WS_VFX);
+            open_ws_docks(ED_WS_VFX);
+            g_ed.docks[ED_WS_VFX].has_bottom = true;
+            g_ed.docks[ED_WS_VFX].bottom_open = true;
+            g_ed.docks[ED_WS_VFX].bottom_h = 380.0f;
+            ed_ws_vfx_open_code();
+            break;
+        case 10u: /* World Generator / Erosion */
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            ed_ws_world_set_brush_active(false);
+            ed_ws_world_open_gen();
+            break;
+        case 11u: /* Wave & Formation Designer */
+            ed_core_set_workspace(ED_WS_STORY);
+            open_ws_docks(ED_WS_STORY);
+            g_ed.docks[ED_WS_STORY].has_bottom = true;
+            g_ed.docks[ED_WS_STORY].bottom_open = true;
+            if (g_ed.docks[ED_WS_STORY].bottom_h < 340.0f) {
+                g_ed.docks[ED_WS_STORY].bottom_h = 340.0f;
+            }
+            ed_ws_story_open_waves();
+            break;
+        case 12u: /* Load Eclipse Caldera */
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            if (g_ed.doc) (void)ed_ws_world_load_file(g_ed.host, g_ed.doc, "eclipse_caldera.json");
+            break;
+        case 13u: /* Load Dawn Citadel */
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            if (g_ed.doc) (void)ed_ws_world_load_file(g_ed.host, g_ed.doc, "dawn_citadel.json");
+            break;
         default:
             break;
     }
@@ -961,6 +1001,7 @@ static void register_builtin_cmds(void) {
     reg_cmd("Collapse / Restore Docks", "View",    "⌘\\",  '>', cmd_run_action, ED_ACT_COLLAPSE_DOCKS);
     reg_cmd("Toggle Game View",         "View",    "G",    '>', cmd_run_action, ED_ACT_GAME_VIEW);
     reg_cmd("Cycle Perf Overlay",       "View",    "F3",   '>', cmd_run_action, ED_ACT_CYCLE_PERF);
+    reg_cmd("Toggle Photo Mode",        "View",    "O",    '>', cmd_run_action, ED_ACT_PHOTO_MODE);
     reg_cmd("Shortcut Cheat Sheet",     "Help",    "?",    '>', cmd_run_action, ED_ACT_SHORTCUTS);
     reg_cmd("Toggle Developer Console", "Tools",   "`",    '>', cmd_run_action, ED_ACT_CONSOLE);
     reg_cmd("Open Materials Studio",    "Tools",   "",     '>', cmd_open_tool,  0u);
@@ -971,8 +1012,13 @@ static void register_builtin_cmds(void) {
     reg_cmd("Profiler",                 "Tools",   "",     '>', cmd_open_tool,        5u);
     reg_cmd("AI FSM Graph",             "Tools",   "",     '>', cmd_open_tool,        6u);
     reg_cmd("Anim Blend Graph",         "Tools",   "",     '>', cmd_open_tool,        7u);
-    reg_cmd("Story Quest Graph",        "Tools",   "",     '>', cmd_open_tool,        8u);
-    reg_cmd("Capture .gputrace",        "Tools",   "",     '>', cmd_capture_gputrace, 0u);
+    reg_cmd("Story Quest Graph",         "Tools",   "",     '>', cmd_open_tool,        8u);
+    reg_cmd("Shader Code Editor",        "Tools",   "",     '>', cmd_open_tool,        9u);
+    reg_cmd("World Generator / Erosion", "Tools",   "",     '>', cmd_open_tool,        10u);
+    reg_cmd("Wave & Formation Designer", "Tools",   "",     '>', cmd_open_tool,        11u);
+    reg_cmd("Load Eclipse Caldera",      "Level",   "",     '>', cmd_open_tool,        12u);
+    reg_cmd("Load Dawn Citadel",         "Level",   "",     '>', cmd_open_tool,        13u);
+    reg_cmd("Capture .gputrace",         "Tools",   "",     '>', cmd_capture_gputrace, 0u);
 
     reg_cmd("Tool: Select",           "Transform", "Q",    '>', cmd_run_action, ED_ACT_TOOL_SELECT);
     reg_cmd("Tool: Move",             "Transform", "W",    '>', cmd_run_action, ED_ACT_TOOL_MOVE);
@@ -1289,6 +1335,26 @@ EdConsole *ed_core_console(void) {
 EdProfiler *ed_core_profiler(void) {
     ensure_profiler_init();
     return &g_profiler;
+}
+
+static void ensure_photo_init(void) {
+    if (g_photo_inited) return;
+    ed_photo_init(&g_photo);
+    g_photo_inited = true;
+}
+
+EdPhotoState *ed_core_photo(void) {
+    ensure_photo_init();
+    return &g_photo;
+}
+
+void ed_core_toggle_photo(void) {
+    ensure_photo_init();
+    bool next = !g_photo.active;
+    if (next && g_ed.mode != ED_MODE_PLAY) {
+        ed_core_set_mode(ED_MODE_PLAY);
+    }
+    ed_photo_set_active(&g_photo, next, g_photo.mood_idx);
 }
 
 void ed_core_toggle_console(bool toggle_tall) {
@@ -1630,7 +1696,9 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
             } else if (mods == ED_MOD_CMD && key == ED_KEY_K) {
                 run_action(ED_ACT_PALETTE);
             } else if (mods == ED_MOD_CMD && key == ED_KEY_S) {
-                run_action(ED_ACT_SAVE);
+                if (!(g_ed.ws == ED_WS_VFX && ed_ws_vfx_wants_text())) {
+                    run_action(ED_ACT_SAVE);
+                }
             } else if (mods == (ED_MOD_CMD | ED_MOD_OPT) && key == ED_KEY_S) {
                 run_action(ED_ACT_SAVE_ALL);
             }
@@ -1674,6 +1742,9 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
             } else if (key == ED_KEY_F8 && mods == ED_MOD_NONE) {
                 g_ed.consumed_key = true;
                 run_action(ED_ACT_SIM_EJECT);
+            } else if (key == ED_KEY_O && mods == ED_MOD_NONE) {
+                g_ed.consumed_key = true;
+                ed_core_toggle_photo();
             } else if ((mods & ED_MOD_CMD) != 0u) {
                 g_ed.consumed_key = true; /* never leak Cmd+* to gameplay */
             }
@@ -1837,8 +1908,15 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
         }
         keys_dispatched = true;
         if (g_ed.mode == ED_MODE_PLAY) {
-            draw_pie_border(w_pt, h_pt);
-            draw_full_perf_overlay((EdRect){ 0.0f, 0.0f, w_pt, h_pt }, dpr);
+            if (g_photo_inited && g_photo.active) {
+                uint32_t pact = ed_photo_draw(&g_photo, in, w_pt, h_pt, dt);
+                if ((pact & ED_PHOTO_ACT_CLOSE) != 0u) {
+                    ed_photo_set_active(&g_photo, false, g_photo.mood_idx);
+                }
+            } else {
+                draw_pie_border(w_pt, h_pt);
+                draw_full_perf_overlay((EdRect){ 0.0f, 0.0f, w_pt, h_pt }, dpr);
+            }
             if (g_ed.palette_open) {
                 int idx = ed_ui_draw_palette(&g_ed.palette_open, g_ed.cmds,
                                              g_ed.cmd_count, (uint8_t)g_ed.ws);
@@ -1854,7 +1932,8 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
 
             bool wm = false, wk = false, wt = false;
             ed_ui_end(&wm, &wk, &wt, &g_ed.audit);
-            bool m_now = g_ed.palette_open || g_ed.shortcuts_open || con_now;
+            bool photo_on = g_photo_inited && g_photo.active;
+            bool m_now = g_ed.palette_open || g_ed.shortcuts_open || con_now || photo_on;
             g_ed.prev_want_text = wt;
             g_ed.capture = (EdInputCapture){
                 .want_mouse = m_now || wm || con_used,
@@ -2002,6 +2081,10 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
 
     bool want_mouse = false, want_kbd = false, want_text = false;
     ed_ui_end(&want_mouse, &want_kbd, &want_text, &g_ed.audit);
+    if (g_ed.ws == ED_WS_VFX && !g_ed.game_view && ed_ws_vfx_wants_text()) {
+        want_text = true;
+        want_kbd = true;
+    }
     g_ed.audit.nan_verts += gizmo_nans;
     g_ed.prev_want_text = want_text;
 
@@ -2103,11 +2186,13 @@ EdSelection *ed_core_get_selection(void) {
 }
 
 bool ed_core_should_hide_viewmodel(void) {
+    if (g_photo_inited && ed_photo_should_hide_bow(&g_photo)) return true;
     return g_ed.mode != ED_MODE_PLAY && !is_playground_jump_in();
 }
 
 bool ed_core_should_lock_cursor(void) {
     if (g_ed.palette_open || g_ed.shortcuts_open || ed_console_is_open(&g_console)) return false;
+    if (g_photo_inited && g_photo.active) return false;
     if (g_ed.mode == ED_MODE_PLAY) return true;
     if (is_playground_jump_in()) return true;
     return g_ed.rmb_locking;
@@ -2136,6 +2221,10 @@ EdShotTarget ed_core_parse_shot_target(const char *name) {
     if (strcmp(name, "story") == 0)       return ED_SHOT_STORY;
     if (strcmp(name, "palette") == 0)     return ED_SHOT_PALETTE;
     if (strcmp(name, "help") == 0)        return ED_SHOT_HELP;
+    if (strcmp(name, "shader_code") == 0) return ED_SHOT_SHADER_CODE;
+    if (strcmp(name, "world_gen") == 0)   return ED_SHOT_WORLD_GEN;
+    if (strcmp(name, "waves") == 0)       return ED_SHOT_WAVES;
+    if (strcmp(name, "photo") == 0)       return ED_SHOT_PHOTO;
     return ED_SHOT_NONE;
 }
 
@@ -2156,6 +2245,7 @@ static void set_shot_cam(float x, float y, float z, float yaw, float pitch, floa
 
 void ed_core_apply_shot_target(EdShotTarget target) {
     if (target == ED_SHOT_NONE) return;
+    if (g_photo_inited && target != ED_SHOT_PHOTO) ed_photo_set_active(&g_photo, false, 0u);
     g_ed.shot_mode = true;
     init_default_docks(g_ed.docks);
     ed_core_set_mode(ED_MODE_EDIT);
@@ -2268,6 +2358,40 @@ void ed_core_apply_shot_target(EdShotTarget target) {
             open_ws_docks(ED_WS_WORLD);
             set_shot_cam(4.0f, 12.5f, 34.0f, -0.06f, -0.10f, 28.0f);
             g_ed.shortcuts_open = true;
+            break;
+        case ED_SHOT_SHADER_CODE:
+            ed_core_set_workspace(ED_WS_VFX);
+            open_ws_docks(ED_WS_VFX);
+            g_ed.docks[ED_WS_VFX].has_bottom = true;
+            g_ed.docks[ED_WS_VFX].bottom_open = true;
+            g_ed.docks[ED_WS_VFX].bottom_h = 380.0f;
+            ed_ws_vfx_open_code();
+            set_shot_cam(3.0f, 12.0f, 34.0f, -0.04f, -0.08f, 28.0f);
+            break;
+        case ED_SHOT_WORLD_GEN:
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            g_ed.docks[ED_WS_WORLD].right_w = 320.0f;
+            ed_ws_world_set_brush_active(false);
+            ed_ws_world_open_gen();
+            set_shot_cam(2.0f, 20.0f, 36.0f, -0.04f, -0.36f, 34.0f);
+            break;
+        case ED_SHOT_WAVES:
+            ed_core_set_workspace(ED_WS_STORY);
+            open_ws_docks(ED_WS_STORY);
+            g_ed.docks[ED_WS_STORY].has_bottom = true;
+            g_ed.docks[ED_WS_STORY].bottom_open = true;
+            g_ed.docks[ED_WS_STORY].bottom_h = 340.0f;
+            ed_ws_story_open_waves();
+            set_shot_cam(4.0f, 13.0f, 34.0f, -0.06f, -0.08f, 30.0f);
+            break;
+        case ED_SHOT_PHOTO:
+            ensure_photo_init();
+            ed_core_set_mode(ED_MODE_PLAY);
+            ed_photo_set_active(&g_photo, true, 0u);
+            g_photo.letterbox = true;
+            g_photo.grid = ED_PHOTO_GRID_THIRDS;
+            g_photo.ui_hidden = false;
             break;
         case ED_SHOT_NONE:
             break;

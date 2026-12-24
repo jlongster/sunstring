@@ -19,6 +19,7 @@
 
 #include "ed_core.h"
 #include "ed_terrain.h"
+#include "ed_world_gen.h"
 #include "ed_prefabs.h"
 #include "ed_assets.h"
 
@@ -147,7 +148,8 @@ typedef struct EdWorldState {
     char              search[64];
     int               filter_cat;      /* -1 = All, 0..6 = EdWorldCat */
     int               left_tab;        /* 0 = Outliner, 1 = Prefabs, 2 = Assets */
-    int               right_tab;       /* 0 = Inspect, 1 = Sky & ToD */
+    int               right_tab;       /* 0 = Inspect, 1 = Sky & ToD, 2 = Gen */
+    int               brush_tab;       /* 0 = Brush, 1 = Gen */
     int               palette_tab;     /* 0 = Props, 1 = Platforms, 2 = World */
     float             tod_hours;       /* 0..24 h convenience slider */
     EdRect            toolbar_rect;
@@ -175,6 +177,8 @@ static bool           g_prefabs_inited;
 static bool           g_prefabs_scanned;
 static bool           g_assets_inited;
 static bool           g_assets_scanned;
+static EdWorldGen     g_world_gen;
+static bool           g_world_gen_inited;
 
 static const char *const kPropKindNames[PROP_KIND_COUNT] = {
     "Pine", "Autumn Birch", "Boulder", "Arch", "Standing Stone", "Target"
@@ -1784,11 +1788,11 @@ static void ws_asset_on_animate(void *user, const EdAssetEntry *entry) {
 static void ws_asset_on_load_level(void *user, const EdAssetEntry *entry) {
     EdWsCtx *ctx = (EdWsCtx *)user;
     if (!ctx || !ctx->doc) return;
-    if (ed_ws_world_load(ctx->host, ctx->doc)) {
+    const char *fname = (entry && entry->name[0]) ? entry->name : "valley.json";
+    if (ed_ws_world_load_file(ctx->host, ctx->doc, fname)) {
         ws_sync_host(ctx->host, ctx->doc, ED_WM_ALL_ITEMS | ED_WM_MOOD, true);
-        ed_ui_toast(ED_TOAST_OK, "Loaded level (%s)", entry ? entry->name : "valley");
     } else {
-        ed_ui_toast(ED_TOAST_ERR, "Failed to load level");
+        ed_ui_toast(ED_TOAST_ERR, "Failed to load %s", fname);
     }
 }
 
@@ -2387,22 +2391,68 @@ static void ws_draw_item_inspector(EdWsCtx *ctx) {
     }
 }
 
+static void ws_ensure_world_gen(const EdDocument *doc) {
+    if (g_world_gen_inited) return;
+    uint32_t seed = (doc && doc->base_seed) ? doc->base_seed : ED_WG_DEFAULT_SEED;
+    ed_world_gen_init(&g_world_gen, seed);
+    g_world_gen_inited = true;
+}
+
+static void ws_draw_world_gen_tab(EdWsCtx *ctx) {
+    ws_ensure_world_gen(ctx->doc);
+    if (ed_ui_section("Level Presets", true)) {
+        static const float kW3[3] = { 1.0f, 1.0f, 1.0f };
+        ed_ui_row_begin(3, kW3);
+        if (ed_ui_button("Valley", ED_BTN_DEFAULT)) {
+            (void)ed_ws_world_load_file(ctx->host, ctx->doc, "valley.json");
+        }
+        if (ed_ui_is_item_hovered()) ed_ui_tooltip("Load assets/levels/valley.json (Solen Vale)");
+        if (ed_ui_button("Caldera", ED_BTN_DEFAULT)) {
+            (void)ed_ws_world_load_file(ctx->host, ctx->doc, "eclipse_caldera.json");
+        }
+        if (ed_ui_is_item_hovered()) ed_ui_tooltip("Load assets/levels/eclipse_caldera.json");
+        if (ed_ui_button("Citadel", ED_BTN_DEFAULT)) {
+            (void)ed_ws_world_load_file(ctx->host, ctx->doc, "dawn_citadel.json");
+        }
+        if (ed_ui_is_item_hovered()) ed_ui_tooltip("Load assets/levels/dawn_citadel.json");
+        ed_ui_row_end();
+        if (g_ws.status_msg[0]) {
+            ed_ui_label(g_ws.status_msg, ED_FONT_UI_SM, ED_COL_TEXT_SECONDARY);
+        }
+    }
+    EdWorldGenAction act = ed_world_gen_draw_contents(&g_world_gen, &g_ws.terrain,
+                                                      ctx->doc, ctx->host);
+    if (act == ED_WG_ACT_SCATTER && ctx->doc) {
+        ws_ensure_uids(ctx->doc);
+        ws_sync_host(ctx->host, ctx->doc, ED_WM_PROPS, true);
+    }
+}
+
 static void ws_draw_right_dock(EdWsCtx *ctx) {
     if (ctx->right_pt.w < 140.0f || ctx->right_pt.h < 80.0f) return;
     const char *title = g_ws.brush_active ? "Terrain Brush" : "Inspector";
     if (!ed_ui_panel_begin(title, ctx->right_pt, true)) return;
 
     if (g_ws.brush_active) {
-        ws_draw_brush_inspector(ctx);
+        static const char *const kBTabs[2] = { "Brush", "Gen" };
+        g_ws.brush_tab = ed_ui_tabs("ws_w_btab", kBTabs, 2, g_ws.brush_tab);
+        ed_ui_spacing(4.0f);
+        if (g_ws.brush_tab == 0) {
+            ws_draw_brush_inspector(ctx);
+        } else {
+            ws_draw_world_gen_tab(ctx);
+        }
     } else {
-        static const char *const kRTabs[2] = { "Inspect", "Sky & ToD" };
-        g_ws.right_tab = ed_ui_tabs("ws_w_rtab", kRTabs, 2, g_ws.right_tab);
+        static const char *const kRTabs[3] = { "Inspect", "Sky & ToD", "Gen" };
+        g_ws.right_tab = ed_ui_tabs("ws_w_rtab", kRTabs, 3, g_ws.right_tab);
         ed_ui_spacing(4.0f);
         if (g_ws.right_tab == 0) {
             ws_draw_item_inspector(ctx);
-        } else {
+        } else if (g_ws.right_tab == 1) {
             ws_draw_sky_tod_section(ctx, true);
             ws_draw_level_io_section(ctx);
+        } else {
+            ws_draw_world_gen_tab(ctx);
         }
     }
     ed_ui_panel_end();
@@ -2591,6 +2641,7 @@ void ed_ws_world_init(EdHostBridge *host) {
     g_prefabs_scanned = false;
     g_assets_inited   = false;
     g_assets_scanned  = false;
+    g_world_gen_inited = false;
     ed_undo_register_domain(ED_DOM_LEVEL, ws_undo_apply, NULL);
     g_ws.initialized = true;
 }
@@ -2604,7 +2655,15 @@ void ed_ws_world_shutdown(void) {
     g_prefabs_scanned = false;
     g_assets_inited   = false;
     g_assets_scanned  = false;
+    g_world_gen_inited = false;
     memset(&g_ws, 0, sizeof(g_ws));
+}
+
+void ed_ws_world_open_gen(void) {
+    if (!g_ws.initialized) ed_ws_world_init(NULL);
+    g_ws.right_tab = 2;
+    g_ws.brush_tab = 1;
+    ws_ensure_world_gen(g_ws.last_doc);
 }
 
 void ed_ws_world_set_left_tab(int tab) {
@@ -2960,6 +3019,7 @@ void ed_ws_world_set_brush_active(bool active) {
     }
     g_ws.brush_active = active;
     if (active) {
+        g_ws.brush_tab = 0;
         g_ws.terrain.params.show_contours = true;
         if (!g_ws.has_hover_hit) {
             g_ws.hover_hit[0] = 0.0f;
@@ -3237,28 +3297,37 @@ bool ed_ws_world_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync
 }
 
 bool ed_ws_world_load(EdHostBridge *host, EdDocument *doc) {
+    return ed_ws_world_load_file(host, doc, "valley.json");
+}
+
+bool ed_ws_world_load_file(EdHostBridge *host, EdDocument *doc, const char *filename) {
     if (!doc) return false;
     if (!g_ws.initialized) ed_ws_world_init(host);
 
     @autoreleasepool {
+        const char *req = (filename && filename[0]) ? filename : "valley.json";
+        NSString *fname = [[NSString stringWithUTF8String:req] lastPathComponent];
+        if (!fname.length) fname = @"valley.json";
         NSString *dir = ws_levels_dir(host);
-        NSString *jp  = [dir stringByAppendingPathComponent:@"valley.json"];
+        NSString *jp  = [dir stringByAppendingPathComponent:fname];
         uint8_t *raw = NULL;
         size_t rlen = 0u;
         if (!ed_persist_read_file(jp.UTF8String, &raw, &rlen) || !raw || rlen == 0u) {
             free(raw);
+            snprintf(g_ws.status_msg, sizeof(g_ws.status_msg), "Missing %s", fname.UTF8String);
             return false;
         }
         NSData *data = [NSData dataWithBytesNoCopy:raw length:rlen freeWhenDone:YES];
         NSError *jerr = nil;
         id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jerr];
         if (![obj isKindOfClass:[NSDictionary class]]) {
-            snprintf(g_ws.status_msg, sizeof(g_ws.status_msg), "Invalid valley.json");
+            snprintf(g_ws.status_msg, sizeof(g_ws.status_msg), "Invalid %s", fname.UTF8String);
             return false;
         }
         NSDictionary *root = (NSDictionary *)obj;
-        uint32_t seed = ws_ju(root, @"base_seed", doc->base_seed);
+        uint32_t seed = ws_ju(root, @"base_seed", ws_ju(root, @"seed", doc->base_seed));
         doc->base_seed = seed;
+        if (g_world_gen_inited) g_world_gen.seed = seed;
         uint64_t nuid = ws_parse_uid(root[@"next_uid"]);
         if (nuid > doc->next_uid) doc->next_uid = nuid;
 
@@ -3481,6 +3550,11 @@ bool ed_ws_world_load(EdHostBridge *host, EdDocument *doc) {
                 .wind_speed = ws_jf(md, @"wind_speed", def.wind_speed),
                 .wind_gust = ws_jf(md, @"wind_gust", def.wind_gust)
             };
+        } else if ([root[@"mood"] isKindOfClass:[NSNumber class]]) {
+            uint32_t mi = [(NSNumber *)root[@"mood"] unsignedIntValue];
+            if (doc->mood_count > 0u && mi < doc->mood_count) {
+                doc->active_mood = mi;
+            }
         }
 
         /* Optional sibling binary heightmap & splat */
@@ -3521,9 +3595,9 @@ bool ed_ws_world_load(EdHostBridge *host, EdDocument *doc) {
 
         ed_undo_mark_saved(ED_DOM_LEVEL);
         snprintf(g_ws.status_msg, sizeof(g_ws.status_msg),
-                 "Loaded valley.json (%u props, %u plats)",
-                 doc->prop_count, doc->platform_count);
-        ed_ui_toast(ED_TOAST_OK, "Loaded valley.json");
+                 "Loaded %s (%u props, %u plats)",
+                 fname.UTF8String, doc->prop_count, doc->platform_count);
+        ed_ui_toast(ED_TOAST_OK, "Loaded %s", fname.UTF8String);
         return true;
     }
 }

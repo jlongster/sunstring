@@ -525,8 +525,31 @@ typedef struct HordeArchSpec { /* 64 B, align 4 (16 x 4 B scalars) */
     uint32_t score_val;    /* 48: base kill score */
     float    hover_y;      /* 52: target altitude above terrain (0 = grounded) */
     float    armor_mult;   /* 56: body/armor damage multiplier (1.0 or 0.25) */
-    uint32_t head_part_id; /* 60: part index 0..7 for weakpoint pivot (default 1) */
+    uint32_t head_part_id; /* 60: bits 0..7 = part index 0..7 (default 1); bits 16..31 = signed int16 head_z (mm) */
 } HordeArchSpec;
+
+#define HORDE_HEAD_PART_MASK  0xFFu
+#define HORDE_HEAD_Z_SHIFT    16u
+#define HORDE_HEAD_Z_SCALE    1000.0f
+
+#ifdef __METAL_VERSION__
+#define HORDE_ABI_INLINE inline
+#else
+#define HORDE_ABI_INLINE static inline __attribute__((unused))
+#endif
+
+HORDE_ABI_INLINE h_u32 horde_arch_head_part(h_u32 head_part_id) {
+    return head_part_id & HORDE_HEAD_PART_MASK;
+}
+HORDE_ABI_INLINE float horde_arch_head_z(h_u32 head_part_id) {
+    int16_t mm = (int16_t)(h_u16)(head_part_id >> HORDE_HEAD_Z_SHIFT);
+    return (float)mm * (1.0f / HORDE_HEAD_Z_SCALE);
+}
+HORDE_ABI_INLINE h_u32 horde_arch_pack_head(h_u32 part_id, float head_z) {
+    float c = (head_z < -32.0f) ? -32.0f : ((head_z > 32.0f) ? 32.0f : head_z);
+    h_i32 mm = (h_i32)(c * HORDE_HEAD_Z_SCALE + (c >= 0.0f ? 0.5f : -0.5f));
+    return (part_id & HORDE_HEAD_PART_MASK) | (((h_u32)(h_u16)(int16_t)mm) << HORDE_HEAD_Z_SHIFT);
+}
 
 typedef struct HordeCombatReadback { /* 64 B, align 4 (Shared RING=3, read at F-2) */
     h_atomic_u32 kills_total;       /*  0 */

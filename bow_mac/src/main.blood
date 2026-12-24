@@ -131,6 +131,7 @@ struct CliOptions {
     shot_w_pt: u32,
     shot_h_pt: u32,
     shot_dpr: f32,
+    demo_mode: u32,
     editor_shot: Option<str>,
     shot_out: Option<str>,
     replay_path: Option<str>,
@@ -307,7 +308,7 @@ fn parse_args(args: Vec<str>) -> Option<CliOptions> {
         trailer_intensity: -1.0f32, hide_hud: 0u32, hide_bow: 0u32,
         dump_wav_path: Option.None, record_path: Option.None, script_path: Option.None,
         editor_mode: 0u32, force_render_cap: 0u32,
-        shot_w_pt: 0u32, shot_h_pt: 0u32, shot_dpr: 0.0f32,
+        shot_w_pt: 0u32, shot_h_pt: 0u32, shot_dpr: 0.0f32, demo_mode: 0u32,
         editor_shot: Option.None, shot_out: Option.None,
         replay_path: Option.None, record_keys_path: Option.None,
     }
@@ -422,6 +423,15 @@ fn parse_args(args: Vec<str>) -> Option<CliOptions> {
             i += 1u64
         } else if a == "--demo-title" {
             o.demo_title = 1u32
+            i += 1u64
+        } else if a == "--demo-pause" {
+            o.demo_mode = 3u32
+            i += 1u64
+        } else if a == "--demo-victory" {
+            o.demo_mode = 4u32
+            i += 1u64
+        } else if a == "--demo-defeat" {
+            o.demo_mode = 5u32
             i += 1u64
         } else if a == "--mood" {
             if i + 1u64 >= args.len() { return Option.None }
@@ -676,7 +686,7 @@ pub fn main() -> u8 {
                         shot_w_pt: o.shot_w_pt,
                         shot_h_pt: o.shot_h_pt,
                         shot_dpr: o.shot_dpr,
-                        reserved_v7: 0u32,
+                        reserved_v7: o.demo_mode,
                         editor_shot: editor_shot_ptr,
                         shot_out: shot_out_ptr,
                         replay_path: replay_ptr,

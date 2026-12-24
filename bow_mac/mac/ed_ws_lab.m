@@ -588,8 +588,9 @@ static void lab_fire_arrow(EdWsCtx *ctx, uint32_t kind, bool aim_weakpoint) {
              ? ctx->doc->arch_visuals[g_lab.sel_arch].base_scale : 1.0f;
     float base_y = (g_lab.studio_mode && sp->is_flying) ? fminf(sp->hover_y, 3.5f) : sp->hover_y;
     float tgt_y  = base_y + (aim_weakpoint ? (sp->head_y * sc) : (sp->height * sc * 0.5f));
+    float hz     = aim_weakpoint ? (horde_arch_head_z(sp->head_part_id) * sc) : 0.0f;
     float orig[4] = { 0.0f, tgt_y + 0.35f, 12.0f, 1.0f };
-    float tgt[4]  = { 0.0f, tgt_y, 0.0f, 1.0f };
+    float tgt[4]  = { sinf(g_lab.hero_yaw) * hz, tgt_y, cosf(g_lab.hero_yaw) * hz, 1.0f };
     float dx = tgt[0] - orig[0], dy = tgt[1] - orig[1], dz = tgt[2] - orig[2];
     float len = fmaxf(sqrtf(dx*dx + dy*dy + dz*dz), 1e-4f);
     float dir[4] = { dx / len, dy / len, dz / len, 0.0f };
@@ -885,17 +886,28 @@ static void lab_draw_right_dock(EdWsCtx *ctx) {
         LAB_EDIT(ed_ui_slider_f32("Radius", &sp->radius, 0.15f, 4.0f, "%.2f m", dsp->radius), "Radius");
         LAB_EDIT(ed_ui_slider_f32("Height", &sp->height, 0.25f, 10.0f, "%.2f m", dsp->height), "Height");
         LAB_EDIT(ed_ui_slider_f32("Weakpt Y", &sp->head_y, 0.0f, 9.0f, "%.2f m", dsp->head_y), "Weakpt Y");
+        float hz_val = horde_arch_head_z(sp->head_part_id);
+        LabArchUndoBlob pre_z = { a, 0u, *sp, *vis };
+        uint32_t ev_z = ed_ui_slider_f32("Weakpt Z", &hz_val, -4.0f, 4.0f, "%.2f m",
+                                         horde_arch_head_z(dsp->head_part_id));
+        if (ev_z != ED_EDIT_NONE) {
+            sp->head_part_id = horde_arch_pack_head(horde_arch_head_part(sp->head_part_id), hz_val);
+            lab_track_edit(ctx->host, ctx->doc, a, ev_z, "Weakpt Z", &pre_z);
+        }
         LAB_EDIT(ed_ui_slider_f32("Weakpt R", &sp->head_r, 0.05f, 1.5f, "%.2f m", dsp->head_r), "Weakpt R");
-        int32_t hp_id = (int32_t)sp->head_part_id;
+        int32_t hp_id = (int32_t)horde_arch_head_part(sp->head_part_id);
         LabArchUndoBlob pre_p = { a, 0u, *sp, *vis };
-        uint32_t ev_p = ed_ui_slider_i32("Head Part", &hp_id, 0, 7, (int32_t)dsp->head_part_id);
+        uint32_t ev_p = ed_ui_slider_i32("Head Part", &hp_id, 0, 7,
+                                         (int32_t)horde_arch_head_part(dsp->head_part_id));
         if (ev_p != ED_EDIT_NONE) {
-            sp->head_part_id = (uint32_t)hp_id;
+            sp->head_part_id = horde_arch_pack_head((uint32_t)hp_id, horde_arch_head_z(sp->head_part_id));
             lab_track_edit(ctx->host, ctx->doc, a, ev_p, "Head Part", &pre_p);
         }
         if (g_lab.bcr_present[a]) {
             const BcrArchMeta *m = &g_lab.bcr_meta[a];
-            float drift_cm = fabsf(m->head_local[1] - sp->head_y) * 100.0f;
+            float dy = m->head_local[1] - sp->head_y;
+            float dz = m->head_local[2] - horde_arch_head_z(sp->head_part_id);
+            float drift_cm = sqrtf(dy * dy + dz * dz) * 100.0f;
             ed_ui_label_fmt(ED_FONT_MONO, drift_cm > 12.0f ? ED_COL_WARN : ED_COL_TEXT_MUTED,
                             "head_bone #%u drift: %.1f cm", m->head_bone, drift_cm);
         }
@@ -1039,11 +1051,12 @@ static void lab_draw_3d(EdWsCtx *ctx) {
 
     /* Cyan head_r weakpoint sphere + magenta head_bone drift dot */
     if (g_lab.ov_weakpoint && !ctx->game_view) {
-        float wp[4] = { 0.0f, base_y + sp->head_y * sc, 0.0f, 1.0f };
+        float cy = cosf(g_lab.hero_yaw), sy = sinf(g_lab.hero_yaw);
+        float hz = horde_arch_head_z(sp->head_part_id) * sc;
+        float wp[4] = { sy * hz, base_y + sp->head_y * sc, cy * hz, 1.0f };
         ed_gizmo_sphere(wp, fmaxf(sp->head_r * sc, 0.06f), 0xFF22D3EEu, false);
         if (g_lab.bcr_present[a]) {
             const BcrArchMeta *m = &g_lab.bcr_meta[a];
-            float cy = cosf(g_lab.hero_yaw), sy = sinf(g_lab.hero_yaw);
             float lx = m->head_local[0] * sc;
             float ly = m->head_local[1] * sc;
             float lz = m->head_local[2] * sc;
@@ -1057,8 +1070,9 @@ static void lab_draw_3d(EdWsCtx *ctx) {
     if (g_lab.ov_skeleton && !ctx->game_view) {
         float q[4] = { 0.0f, sinf(g_lab.hero_yaw * 0.5f), 0.0f, cosf(g_lab.hero_yaw * 0.5f) };
         ed_gizmo_axes(hero_base, q, 0.8f * sc, false);
+        float hz = horde_arch_head_z(sp->head_part_id) * sc;
         float p_mid[4]  = { 0.0f, base_y + sp->height * sc * 0.45f, 0.0f, 1.0f };
-        float p_head[4] = { 0.0f, base_y + sp->head_y * sc, 0.0f, 1.0f };
+        float p_head[4] = { sinf(g_lab.hero_yaw) * hz, base_y + sp->head_y * sc, cosf(g_lab.hero_yaw) * hz, 1.0f };
         ed_gizmo_line(hero_base, p_mid, ED_COL_BONE_C, 2.0f, false);
         ed_gizmo_line(p_mid, p_head, ED_COL_BONE_SEL, 2.0f, false);
         if (g_lab.bcr_present[a]) {
@@ -1170,6 +1184,7 @@ bool ed_ws_lab_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync) 
                 @"radius":       @(lab_clampf(s->radius, 0.05f, 16.0f)),
                 @"height":       @(lab_clampf(s->height, 0.1f, 32.0f)),
                 @"head_y":       @(lab_clampf(s->head_y, 0.0f, 32.0f)),
+                @"head_z":       @(lab_clampf(horde_arch_head_z(s->head_part_id), -32.0f, 32.0f)),
                 @"head_r":       @(lab_clampf(s->head_r, 0.02f, 8.0f)),
                 @"speed_min":    @(lab_clampf(s->speed_min, 0.0f, 60.0f)),
                 @"speed_max":    @(lab_clampf(s->speed_max, 0.0f, 60.0f)),
@@ -1182,7 +1197,7 @@ bool ed_ws_lab_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync) 
                 @"score_val":    @(s->score_val),
                 @"hover_y":      @(lab_clampf(s->hover_y, 0.0f, 64.0f)),
                 @"armor_mult":   @(lab_clampf(s->armor_mult, 0.0f, 4.0f)),
-                @"head_part_id": @(s->head_part_id),
+                @"head_part_id": @(horde_arch_head_part(s->head_part_id)),
             };
             NSDictionary *vd = @{
                 @"tint":         @[ @(lab_clampf(v->tint_r, 0.0f, 4.0f)),
@@ -1266,7 +1281,9 @@ bool ed_ws_lab_load(EdHostBridge *host, EdDocument *doc) {
                         s->score_val    = (uint32_t)lab_json_i(sd, @"score_val", (int32_t)s->score_val, 0, 100000);
                         s->hover_y      = lab_json_f(sd, @"hover_y", s->hover_y, 0.0f, 64.0f);
                         s->armor_mult   = lab_json_f(sd, @"armor_mult", s->armor_mult, 0.0f, 4.0f);
-                        s->head_part_id = (uint32_t)lab_json_i(sd, @"head_part_id", (int32_t)s->head_part_id, 0, 7);
+                        uint32_t hp_id  = (uint32_t)lab_json_i(sd, @"head_part_id", (int32_t)horde_arch_head_part(s->head_part_id), 0, 7);
+                        float    hz     = lab_json_f(sd, @"head_z", horde_arch_head_z(s->head_part_id), -32.0f, 32.0f);
+                        s->head_part_id = horde_arch_pack_head(hp_id, hz);
                     }
                     NSDictionary *vd = entry[@"visual"];
                     if ([vd isKindOfClass:[NSDictionary class]]) {

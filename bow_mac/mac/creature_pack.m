@@ -113,6 +113,10 @@ void creature_pack_apply_arch_specs(
         if (isfinite(m->head_local[1])) {
             specs[a].head_y = m->head_local[1];
         }
+        if (isfinite(m->head_local[2])) {
+            specs[a].head_part_id = horde_arch_pack_head(
+                horde_arch_head_part(specs[a].head_part_id), m->head_local[2]);
+        }
         if (isfinite(m->head_local[3]) && m->head_local[3] > 0.02f) {
             specs[a].head_r = m->head_local[3];
         }

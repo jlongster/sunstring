@@ -311,17 +311,32 @@ fragment float4 ed_terrain_brush_fs(EdBrushFsIn in [[stage_in]],
     const float2 dir = (d > 1e-4f) ? (rel / d) : float2(1.0f, 0.0f);
     const float  raw_fw_d = abs(dot(ddx_xz, dir)) + abs(dot(ddy_xz, dir));
     /* Clamp silhouette spikes so a foreground prop edge doesn't smear the ring. */
-    const float  fw_d = clamp(raw_fw_d, max(px_m * 0.75f, 1e-4f), max(px_m * 6.0f, 0.05f));
-    const float  fw_y = max(abs(ddx_y) + abs(ddy_y), px_m * 0.35f);
+    const float  fw_d = clamp(raw_fw_d, max(px_m * 0.75f, 1e-4f), max(px_m * 4.0f, 0.04f));
+    const float  raw_step_y = abs(ddx_y) + abs(ddy_y);
+    const float  fw_y = max(raw_step_y, px_m * 0.35f);
 
-    /* Reconstruct approximate surface normal Y for Scatter slope warning. */
+    /* Reconstruct approximate surface normal Y for vertical-wall rejection & Scatter warning. */
     const float3 tx = float3(ddx_xz.x, ddx_y, ddx_xz.y);
     const float3 ty = float3(ddy_xz.x, ddy_y, ddy_xz.y);
     const float3 cr = cross(ty, tx);
     const float  cl = length(cr);
     const float  ny = (cl > 1e-8f) ? abs(cr.y / cl) : 1.0f;
 
-    const float4 out_col = ed_tb_eval_brush(wp, ny, fw_d, fw_y, brush);
+    /* Fade out vertical walls (watchtowers/props), tall roofs/battlements, and
+     * thin grass-blade depth discontinuities so the ring stays crisp on terrain. */
+    const float slope_fade  = smoothstep(0.35f, 0.75f, ny);
+    const float dy_c        = abs(wp.y - brush.center_r[1]);
+    const float max_dy      = max(3.5f, brush.center_r[3] * 0.55f);
+    const float height_fade = 1.0f - smoothstep(max_dy, max_dy + 3.0f, dy_c);
+    const float disc_fade   = 1.0f - smoothstep(max(px_m * 4.5f, 0.18f),
+                                                max(px_m * 10.0f, 0.55f),
+                                                raw_step_y);
+    const float surf_fade   = slope_fade * height_fade * disc_fade;
+    if (surf_fade <= 1e-3f) {
+        discard_fragment();
+    }
+
+    const float4 out_col = ed_tb_eval_brush(wp, ny, fw_d, fw_y, brush) * surf_fade;
     if (out_col.a <= 1e-4f) {
         discard_fragment();
     }

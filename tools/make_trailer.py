@@ -6,11 +6,11 @@ make_trailer.py — Orchestrator for the SUNSTRING 1080p60 real-footage trailer.
 2. Captures each shot with ./build/bow_mac --record <clip.mp4> --script <script.json>
    (supports --only, --resume, --dry-run, --draft, --include-editor, --skip-render).
 3. Overlays subtle serif story cards (Georgia/Palatino with clean fallback),
-   applies Shot 16's 0.8 s hard smash-cut to black, Shot 17's 0.25 s Dawn flash,
+   applies Shot 16's 0.8 s hard smash-cut to black, Shot 17's 0.15 s Dawn flash,
    and a 0.25 s crossfade into the 5 s SUNSTRING outro card.
 4. Mixes REAL synced bow_mac procedural audio (~0.85) with trailer_score.py's
    beat-synced escalating 48 kHz stereo stem (~0.75) using a dynamic-preserving
-   limiter (alimiter=limit=0.89:level=false — NO loudnorm squashing!).
+   limiter (alimiter=limit=0.82:level=false — NO loudnorm squashing!).
 5. Encodes Slack-friendly H.264 MP4 (-crf 20 -maxrate 8M -bufsize 16M -pix_fmt yuv420p
    -movflags +faststart), writes a 6x4 (24-frame) contact sheet PNG, prints the
    per-10-second RMS escalation curve + volumedetect + ffprobe summary, and removes
@@ -748,7 +748,7 @@ def main(argv: list[str] | None = None) -> int:
     seed = int(defs.get("seed", 20261224))
     game_gain = float(args.game_gain if args.game_gain is not None else defs.get("game_audio_gain", 0.85))
     score_gain = float(args.score_gain if args.score_gain is not None else defs.get("score_audio_gain", 0.75))
-    limiter = float(defs.get("limiter_limit", 0.89))
+    limiter = float(defs.get("limiter_limit", 0.82))
     crf = 24 if args.draft else int(defs.get("crf", 20))
     preset = "veryfast" if args.draft else "medium"
     maxrate = "4M" if args.draft else str(defs.get("maxrate", "8M"))
@@ -928,13 +928,16 @@ def main(argv: list[str] | None = None) -> int:
         args.dry_run,
     )
 
-    # 6x4 (24-frame) contact sheet PNG
-    sheet_fps = 24.0 / total_dur
+    # 6x4 (24-frame) contact sheet PNG (evenly spaced, offset past transition flashes)
+    total_frames = max(24, int(round(total_dur * fps)))
+    pick_frames = [min(total_frames - 1, int(round(((k + 0.65) / 24.0) * total_dur * fps))) for k in range(24)]
+    sel_expr = "+".join(f"eq(n\\,{fn})" for fn in pick_frames)
     run_cmd(
         [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
             "-i", str(out_path),
-            "-vf", f"fps={sheet_fps:.6f},scale=480:270,tile=6x4:padding=4:margin=4:color=0x0B0908",
+            "-vf", f"select='{sel_expr}',scale=480:270,tile=6x4:padding=4:margin=4:color=0x0B0908",
+            "-fps_mode", "vfr",
             "-frames:v", "1",
             str(sheet_path),
         ],

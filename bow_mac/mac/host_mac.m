@@ -30,6 +30,12 @@
 #include "ed_mat_studio.h"
 #include "ed_terrain.h"
 #include "ed_replay.h"
+#include "ed_audio_viz.h"
+
+extern EdAudioViz *ed_ws_story_get_audio_viz(void);
+static void bow_audio_viz_pcm_tap(void *user, const float *interleaved_lr, uint32_t n_frames) {
+    if (user) ed_audio_viz_push_pcm((EdAudioViz *)user, interleaved_lr, n_frames);
+}
 
 #define BOW_PI 3.14159265358979323846f
 #define BOW_TAU 6.28318530717958647692f
@@ -91,7 +97,7 @@ _Static_assert(sizeof(BowFrame) <= BOW_FRAME_STRIDE && (BOW_FRAME_STRIDE % 256u)
 #define BOW_ORB_STRIDE ((uint32_t)(BOW_MAX_ORBS * sizeof(BowOrb)))
 #define BOW_WEATHER_MOTE_COUNT 16384u
 #define BOW_ALLY_VOLLEY_COUNT 384u
-#define BOW_RUIN_KIND_COUNT 4u
+#define BOW_RUIN_KIND_COUNT 12u
 #define BOW_RUIN_MAX_INST 12u
 #define BOW_MAX_SCRIPT_KEYS 256u
 
@@ -118,10 +124,18 @@ enum {
 };
 
 enum {
-    RUIN_FOURTH_RING     = 0u,
-    RUIN_WATCHER_STATUE  = 1u,
-    RUIN_ARCH_BROKEN     = 2u,
-    RUIN_ANCIENT_BRAZIER = 3u,
+    RUIN_FOURTH_RING            = 0u,
+    RUIN_WATCHER_STATUE         = 1u,
+    RUIN_ARCH_BROKEN            = 2u,
+    RUIN_ANCIENT_BRAZIER        = 3u,
+    RUIN_FALLEN_COLOSSUS_SKULL  = 4u,
+    RUIN_WATCHER_BANNER         = 5u,
+    RUIN_STONE_LANTERN          = 6u,
+    RUIN_RIFT_OBELISK           = 7u,
+    RUIN_GOLDEN_WAYGATE         = 8u,
+    RUIN_WATCHER_CAIRN          = 9u,
+    RUIN_OBSIDIAN_SPIRE_CLUSTER = 10u,
+    RUIN_ANCIENT_SUNDIAL        = 11u,
 };
 
 typedef struct WbBeamParams {
@@ -2192,6 +2206,14 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
         @"assets/props_ruins/watcher_statue.pjson",
         @"assets/props_ruins/ruin_arch_broken.pjson",
         @"assets/props_ruins/ancient_brazier.pjson",
+        @"assets/props_ruins/fallen_colossus_skull.pjson",
+        @"assets/props_ruins/watcher_banner.pjson",
+        @"assets/props_ruins/stone_lantern.pjson",
+        @"assets/props_ruins/rift_obelisk.pjson",
+        @"assets/props_ruins/golden_waygate.pjson",
+        @"assets/props_ruins/watcher_cairn.pjson",
+        @"assets/props_ruins/obsidian_spire_cluster.pjson",
+        @"assets/props_ruins/ancient_sundial.pjson",
     };
     WbHeroPropVert *rv[BOW_RUIN_KIND_COUNT] = {0};
     uint32_t *ri[BOW_RUIN_KIND_COUNT] = {0};
@@ -2288,6 +2310,158 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
         };
     }
     _ruinInstCount[RUIN_ANCIENT_BRAZIER] = 8u;
+
+    /* 5. Fallen Colossus Skulls: half-buried NW/NE landmarks facing into the valley. */
+    const float skulls[2][4] = {
+        { -35.0f, -21.0f,  0.78f, 1.15f },
+        {  34.0f, -14.5f, -0.82f, 0.95f },
+    };
+    for (uint32_t i = 0u; i < 2u; i++) {
+        float x = skulls[i][0], z = skulls[i][1];
+        _ruinInst[RUIN_FALLEN_COLOSSUS_SKULL][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.25f, .pz = z, .scale = skulls[i][3],
+            .yaw = skulls[i][2], .purity = 0.12f, .pulse = 0.10f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 500u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_FALLEN_COLOSSUS_SKULL] = 2u;
+
+    /* 6. Watcher Banners: flanking overlook path, watchtower approaches & Meridian Arch. */
+    const float banners[12][4] = {
+        {  -5.2f,  28.5f,  0.25f, 1.05f },
+        {   5.5f,  28.2f, -0.25f, 1.05f },
+        {  -4.2f,  21.5f,  0.30f, 1.00f },
+        {   7.0f,  19.5f, -0.35f, 1.00f },
+        {  10.0f,  17.8f, -0.55f, 1.05f },
+        { -18.6f,  19.5f,  0.55f, 1.05f },
+        {  15.2f,   5.2f, -0.75f, 1.00f },
+        { -33.8f,  -4.5f,  0.95f, 1.00f },
+        {  -5.8f, -42.5f,  0.18f, 1.15f },
+        {   5.8f, -42.5f, -0.18f, 1.15f },
+        {  -9.5f, -46.0f,  0.35f, 1.10f },
+        {   9.5f, -46.0f, -0.35f, 1.10f },
+    };
+    for (uint32_t i = 0u; i < 12u; i++) {
+        float x = banners[i][0], z = banners[i][1];
+        _ruinInst[RUIN_WATCHER_BANNER][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.10f, .pz = z, .scale = banners[i][3],
+            .yaw = banners[i][2], .purity = 0.85f, .pulse = 0.0f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 600u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_WATCHER_BANNER] = 12u;
+
+    /* 7. Stone Lanterns: warm glowing mossy lanterns along path, Tarn shore & shrine approaches. */
+    const float lanterns[12][3] = {
+        {  -3.6f,  31.0f,  0.20f },
+        {   4.6f,  31.2f, -0.20f },
+        {  -3.4f,  13.5f,  0.45f },
+        {   8.2f,  12.0f, -0.50f },
+        {   3.3f,   4.0f,  0.15f },
+        {   9.8f,  -1.0f, -0.35f },
+        {   3.4f, -22.0f,  0.30f },
+        {   9.5f, -24.0f, -0.40f },
+        {  -4.0f,   7.5f,  0.85f },
+        { -18.5f, -21.5f,  1.10f },
+        {  31.0f,  10.5f, -0.60f },
+        {  39.5f, -18.0f, -1.05f },
+    };
+    for (uint32_t i = 0u; i < 12u; i++) {
+        float x = lanterns[i][0], z = lanterns[i][1];
+        _ruinInst[RUIN_STONE_LANTERN][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.06f, .pz = z, .scale = 1.05f,
+            .yaw = lanterns[i][2], .purity = 0.90f, .pulse = 0.20f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = WB_PROP_FLAG_ACTIVE, .seed = 700u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_STONE_LANTERN] = 12u;
+
+    /* 8. Rift Obelisks: ominous crimson-fissured ring framing the northern sanctum (|x| >= 8). */
+    const float obelisks[6][4] = {
+        { -12.0f, -52.0f,  0.35f, 1.10f },
+        {  12.0f, -52.0f, -0.35f, 1.10f },
+        { -26.0f, -45.0f,  0.72f, 1.05f },
+        {  26.0f, -45.0f, -0.72f, 1.05f },
+        { -36.0f, -58.0f,  0.95f, 1.20f },
+        {  36.0f, -58.0f, -0.95f, 1.20f },
+    };
+    for (uint32_t i = 0u; i < 6u; i++) {
+        float x = obelisks[i][0], z = obelisks[i][1];
+        _ruinInst[RUIN_RIFT_OBELISK][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.30f, .pz = z, .scale = obelisks[i][3],
+            .yaw = obelisks[i][2], .purity = 0.0f, .pulse = 0.35f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = WB_PROP_FLAG_ACTIVE, .seed = 800u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_RIFT_OBELISK] = 6u;
+
+    /* 9. Golden Waygates: framing the east Amber Grove trail & west Tarn Sanctuary approach. */
+    const float waygates[2][4] = {
+        {  27.5f, 13.0f,  1.42f, 1.05f },
+        { -17.5f,  9.5f, -0.68f, 1.05f },
+    };
+    for (uint32_t i = 0u; i < 2u; i++) {
+        float x = waygates[i][0], z = waygates[i][1];
+        _ruinInst[RUIN_GOLDEN_WAYGATE][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.18f, .pz = z, .scale = waygates[i][3],
+            .yaw = waygates[i][2], .purity = 0.92f, .pulse = 0.10f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = WB_PROP_FLAG_ACTIVE, .seed = 900u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_GOLDEN_WAYGATE] = 2u;
+
+    /* 10. Watcher Cairns: solemn memorials near overlook, west flank & northern arch. */
+    const float cairns[4][4] = {
+        {  -6.8f,  33.0f,  0.45f, 1.00f },
+        { -33.0f,   4.5f,  1.15f, 1.05f },
+        { -12.5f, -36.5f,  0.35f, 1.05f },
+        {  12.5f, -36.0f, -0.40f, 1.00f },
+    };
+    for (uint32_t i = 0u; i < 4u; i++) {
+        float x = cairns[i][0], z = cairns[i][1];
+        _ruinInst[RUIN_WATCHER_CAIRN][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.12f, .pz = z, .scale = cairns[i][3],
+            .yaw = cairns[i][2], .purity = 0.78f, .pulse = 0.05f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 1000u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_WATCHER_CAIRN] = 4u;
+
+    /* 11. Obsidian Spire Clusters: jagged volcanic-basalt ring around the northern Rift sanctum. */
+    const float spires[8][4] = {
+        { -17.5f, -62.0f,  0.40f, 1.15f },
+        {  17.5f, -62.0f, -0.45f, 1.15f },
+        { -31.0f, -68.0f,  1.10f, 1.25f },
+        {  31.0f, -68.0f, -1.05f, 1.25f },
+        { -44.0f, -50.0f,  1.45f, 1.15f },
+        {  44.0f, -50.0f, -1.40f, 1.15f },
+        { -19.0f, -41.0f,  0.60f, 0.95f },
+        {  19.0f, -41.0f, -0.60f, 0.95f },
+    };
+    for (uint32_t i = 0u; i < 8u; i++) {
+        float x = spires[i][0], z = spires[i][1];
+        _ruinInst[RUIN_OBSIDIAN_SPIRE_CLUSTER][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.35f, .pz = z, .scale = spires[i][3],
+            .yaw = spires[i][2], .purity = 0.0f, .pulse = 0.25f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = WB_PROP_FLAG_ACTIVE, .seed = 1100u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_OBSIDIAN_SPIRE_CLUSTER] = 8u;
+
+    /* 12. Ancient Sundials: spawn overlook (off-path) & Pond-West Sanctuary approach. */
+    const float sundials[2][4] = {
+        {   7.8f, 32.2f, -0.25f, 1.00f },
+        { -24.0f,  3.5f,  0.65f, 1.05f },
+    };
+    for (uint32_t i = 0u; i < 2u; i++) {
+        float x = sundials[i][0], z = sundials[i][1];
+        _ruinInst[RUIN_ANCIENT_SUNDIAL][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.12f, .pz = z, .scale = sundials[i][3],
+            .yaw = sundials[i][2], .purity = 0.90f, .pulse = 0.10f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 1200u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_ANCIENT_SUNDIAL] = 2u;
     return YES;
 }
 
@@ -2677,7 +2851,9 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
 - (void)applyInitialWorldConfig {
     /* Determine starting game mode. */
     uint32_t mode = BOW_MODE_TITLE;
-    if (_cfg.demo_title != 0u) {
+    if (_cfg.reserved_v7 >= BOW_MODE_PAUSED && _cfg.reserved_v7 <= BOW_MODE_DEFEAT) {
+        mode = _cfg.reserved_v7;
+    } else if (_cfg.demo_title != 0u) {
         mode = BOW_MODE_TITLE;
     } else if (_cfg.demo_shrine >= 0 || _cfg.demo_finale > 0u || _cfg.story_mode != 0u) {
         mode = BOW_MODE_STORY;
@@ -3914,6 +4090,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
         else if (_cfg.editor_mode == 3u) ed_core_set_workspace(ED_WS_PLAYGROUND);
         else                             ed_core_set_workspace(ED_WS_WORLD);
     }
+    audio_mac_set_pcm_tap(bow_audio_viz_pcm_tap, ed_ws_story_get_audio_viz());
     return (_editorLib == nil) ? YES : _edMetalReady;
 }
 
@@ -4331,8 +4508,16 @@ static bool ed_con_stats(void *u, EdConsole *con) {
         bm->wind_params[2] = em->wind_speed;
         bm->wind_params[3] = em->wind_gust;
     }
+    EdPhotoState *photo = _edReady ? ed_core_photo() : NULL;
+    BOOL photoHideHud = (photo && ed_photo_should_hide_hud(photo)) ? YES : NO;
+    if (photo && photo->active) {
+        if (photo->mood_override) {
+            (void)bow_v6_set_mood_override(_world, (int32_t)photo->mood_idx);
+        }
+        ed_photo_apply_mood(photo, &_slotMood[slot]);
+    }
     _slotDt[slot] = stepIn.dt_raw;
-    _slotHideHud[slot] = _hideHud || (edInEdit && !edJumpIn);
+    _slotHideHud[slot] = _hideHud || photoHideHud || (edInEdit && !edJumpIn);
     _slotHideBow[slot] = _hideBow || (_curMode == BOW_MODE_TITLE) ||
                          (_edReady && ed_core_should_hide_viewmodel() && !edJumpIn);
 
@@ -5330,6 +5515,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     if (_edReady && _edMetalReady) {
         BOOL needEdP8 = (ed_core_get_mode() != ED_MODE_PLAY) ||
                         ed_console_is_visible(ed_core_console()) ||
+                        (ed_core_photo()->active) ||
                         ed_core_get_capture().want_mouse ||
                         ed_pie_is_active() ||
                         (ed_core_get_audit().prim_count > 0u) ||
@@ -5437,7 +5623,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
         [self syncEditorTerrainIfDirty];
 
         EdMode curEdMode = ed_core_get_mode();
-        BOOL conOpen = ed_console_is_open(ed_core_console()) ? YES : NO;
+        BOOL conOpen = (ed_console_is_open(ed_core_console()) || ed_core_photo()->active) ? YES : NO;
         BOOL jumpIn = (curEdMode != ED_MODE_PLAY && ed_core_get_workspace() == ED_WS_PLAYGROUND && ed_ws_lab_is_jump_in());
         edActive = (curEdMode != ED_MODE_PLAY && !jumpIn);
         edCap = ed_core_get_capture();
@@ -5690,6 +5876,8 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     if (_replayPath || _recordKeysPath) {
         ed_replay_shutdown(&_edCliReplay);
     }
+    audio_mac_set_pcm_tap(NULL, NULL);
+    if (_audio) { audio_mac_destroy(_audio); _audio = NULL; }
     if (_edBrushReady) { ed_terrain_brush_shutdown_metal(); _edBrushReady = NO; }
     if (_edReady) {
         ed_core_shutdown();

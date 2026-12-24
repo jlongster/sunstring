@@ -1,6 +1,16 @@
-# SUNSTRING (`bow` v6)
+# SUNSTRING (`bow` v8)
 
 A native 120 FPS first-person alpine-valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
+
+## What's in v8 (Landmarks, Shader Editor, Wave Designer, World Gen, Photo Mode, Vertex Paint & `Sunstring.app`)
+
+- **8 New Blender Landmark Props (48 placed instances):** `fallen_colossus_skull`, `watcher_banner`, `stone_lantern`, `rift_obelisk`, `golden_waygate`, `watcher_cairn`, `obsidian_spire_cluster`, and `ancient_sundial` under `assets/props_ruins/`, plus `dawn_citadel.json` and `eclipse_caldera.json` level presets and `waves.json`.
+- **In-Engine MSL 3.2 Shader Code Editor (`ed_shader_editor`):** Syntax-highlighted live editor, file browser with line counts, find, snippets, diagnostics, and `Cmd+S` save/hot-reload inside `VFX` (`--editor-shot shader_code`).
+- **Wave & Formation Designer (`ed_wave_designer`) + Audio Visualizer (`ed_audio_viz`):** Preset editor, 2-faction ratio bar, and 2D tactical formation radar in `Story` (`--editor-shot waves`), paired with a lock-free real-time PCM tap from `audio_mac` into the oscilloscope/FFT/LUFS visualizer.
+- **Procedural World Generator (`ed_world_gen`):** Level presets (Valley/Caldera/Citadel), hydraulic & thermal erosion, feature stamps, auto-biome splat, and auto-scatter in `World` (`--editor-shot world_gen`).
+- **Photo Mode (`ed_photo`) & 3D Vertex Paint (`ed_vpaint`):** Press `O` in Play mode (or `Cmd+K` → *Toggle Photo Mode*, `--editor-shot photo`) for freeze/slow-mo, FOV/prime lenses, roll, exposure EV, mood picker, rule-of-thirds/golden-ratio grids, 2.39:1 letterbox, and PNG capture. Live 3D creature vertex-color/roughness/emissive/`mat_id` painting with X-symmetry and LOD1/2 propagation lives in `Animate → Tools`.
+- **Double-Clickable `build/Sunstring.app`:** `bash tools/package_app.sh` builds an ad-hoc-signed macOS bundle with `AppIcon.icns` using APFS `cp -c` clones (~0 MB extra disk).
+- **HUD Screen Flags & QA:** Added `--demo-pause`, `--demo-victory`, and `--demo-defeat`. Unit tests: **75/75** (`vfx_core` 8, `ecs_core` 16, `bow_core` 51); `e2e_playtest.py --with-editor`: **26/26 PASS**; `verify_editor.sh --require-shots`: **PASS** (8/8 BCR1 round-trip `max|dM|=0`, 11/11 shots).
 
 ## What's in v7 (In-Engine 3D Editor & Animation Studio)
 
@@ -155,7 +165,10 @@ Target rings score **10** (gold bullseye), **8** (crimson), **6** (slate), and *
 ## Headless & Tests
 
 ```bash
-blood test --release bow_core
+blood test --release vfx_core && blood test --release ecs_core && blood test --release bow_core  # 8 + 16 + 51 = 75
+python3 tools/e2e_playtest.py --with-editor --json /tmp/qa_v8.json
+bash tools/verify_editor.sh --require-shots
+bash tools/package_app.sh
 ./build/bow_mac --shot out.ppm --width 1920 --height 1080 --cam 0 34 0 -4
 ./build/bow_mac --shot orrery.ppm --width 1920 --height 1080 --demo-orrery
 ./build/bow_mac --shot blast.ppm --width 1920 --height 1080 --horde 5k --demo-blast
@@ -163,6 +176,18 @@ blood test --release bow_core
 ```
 
 ## Benchmarks (Apple M1 Pro, 16-core GPU, 1920×1080)
+
+### v8 (48 New Landmarks, 8/8 Creatures, 33 Editor Modules, Full PBR/GTAO/Volumetrics/VFX)
+
+Measured headless on **v8** with `./build/bow_mac --bench-horde 0,5k,20k,50k,100k --frames 30 --width 1920 --height 1080 --no-audio` (8/8 `creatures.bcr` at 1,561.9 KiB, 337 props, 85k grass, VFX on, Metal 3.2):
+
+| Config | Alive | VFX | p50 (ms) | p95 (ms) | p99 (ms) | Implied FPS | `budget_q` | `lod_bias` | VRAM (MB) |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `0` | 0 | on | 7.538 | 10.904 | 11.792 | 132.7 | 0.150 | 0.650 | 350.2 |
+| `5k` | 5,000 | on | 9.407 | 15.469 | 15.829 | 106.3 | 0.150 | 0.650 | 350.2 |
+| `20k` | 20,000 | on | 9.624 | 9.684 | 9.684 | 103.9 | 0.150 | 0.650 | 350.2 |
+| `50k` | 50,000 | on | 11.656 | 11.732 | 11.755 | 85.8 | 0.150 | 0.650 | 350.2 |
+| `100k` | 100,000 | on | 14.746 | 14.922 | 27.268 | 67.8 | 0.150 | 0.650 | 350.2 |
 
 ### v6 (*SUNSTRING*: 8/8 Creatures, 2-Faction Army, Hero Props/Beams/Weather, SDF HUD, 5 Moods, Perf)
 

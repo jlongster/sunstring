@@ -24,6 +24,7 @@
 #include "ed_anim_abi.h"
 #include "ed_ui.h"
 #include "ed_console.h"
+#include "ed_photo.h"
 #include "ed_profiler.h"
 #include "ed_gizmo.h"
 #include "ed_rig.h"
@@ -185,7 +186,11 @@ typedef enum : uint8_t {
     ED_SHOT_VFX         = 8u,
     ED_SHOT_STORY       = 9u,
     ED_SHOT_PALETTE     = 10u,
-    ED_SHOT_HELP        = 11u
+    ED_SHOT_HELP        = 11u,
+    ED_SHOT_SHADER_CODE = 12u,
+    ED_SHOT_WORLD_GEN   = 13u,
+    ED_SHOT_WAVES       = 14u,
+    ED_SHOT_PHOTO       = 15u
 } EdShotTarget;
 
 /* -------------------------------------------------------------------------- */
@@ -547,6 +552,10 @@ void                  ed_core_log(EdConLevel lvl, EdConCategory cat, const char 
 /* Deep GPU/CPU Profiler, 24 MiB SLC Estimator & .gputrace (singleton, matches ed_core_console) */
 EdProfiler           *ed_core_profiler(void);
 
+/* In-game Photo Mode (O in Play mode, or Cmd+K) */
+EdPhotoState         *ed_core_photo(void);
+void                  ed_core_toggle_photo(void);
+
 struct EdReplay;
 struct EdMatStudio;
 
@@ -612,9 +621,11 @@ void ed_ws_world_draw(EdWsCtx *ctx);
 bool ed_ws_world_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods);
 bool ed_ws_world_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync);
 bool ed_ws_world_load(EdHostBridge *host, EdDocument *doc);
+bool ed_ws_world_load_file(EdHostBridge *host, EdDocument *doc, const char *filename);
 void ed_ws_world_get_brush_gpu(EdTerrainBrushGpu *out);
 void ed_ws_world_set_brush_active(bool active);
 void ed_ws_world_set_left_tab(int tab); /* 0=Outliner, 1=Prefabs, 2=Assets */
+void ed_ws_world_open_gen(void);
 
 /* Cmd+2: ECS Inspector, 131k GPU Horde Pick, Systems & Profiler */
 void ed_ws_ecs_init(EdHostBridge *host);
@@ -678,6 +689,8 @@ uint32_t ed_ws_vfx_get_debug_view(void);
 void ed_ws_vfx_open_materials(void);
 bool ed_ws_vfx_is_materials_open(void);
 struct EdMatStudio *ed_ws_vfx_get_mat_studio(void);
+void ed_ws_vfx_open_code(void);
+bool ed_ws_vfx_wants_text(void);
 
 /* Cmd+6: Story, Shrines/Relics, Audio Mixer/Soundboard & CamSeq */
 void ed_ws_story_init(EdHostBridge *host);
@@ -689,6 +702,7 @@ bool ed_ws_story_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods);
 bool ed_ws_story_save(EdHostBridge *host, const EdDocument *doc, bool full_fsync);
 bool ed_ws_story_load(EdHostBridge *host, EdDocument *doc);
 void ed_ws_story_open_graph(void);
+void ed_ws_story_open_waves(void);
 
 /* -------------------------------------------------------------------------- */
 /* 8. ed_camseq_* — Centripetal Catmull-Rom + SQUAD Camera & HEVC MP4 Export  */

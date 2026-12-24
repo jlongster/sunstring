@@ -136,6 +136,11 @@ void audio_mac_get_mix(const BowAudioHost *host, BowAudioMix *out_mix);
 void audio_mac_set_muted(BowAudioHost *host, bool muted);
 void audio_mac_get_meters(const BowAudioHost *host, BowAudioMeters *out_meters);
 
+/* Optional lock-free, real-time-safe PCM tap (called on the audio IO thread;
+ * must perform zero allocations, zero locks, zero syscalls, zero ObjC). */
+typedef void (*BowAudioPcmTapFn)(void *userdata, const float *interleaved_lr, uint32_t n_frames);
+void audio_mac_set_pcm_tap(BowAudioPcmTapFn fn, void *userdata);
+
 /* Streaming 48 kHz stereo IEEE-float32 WAV writer (for frame-synced --record). */
 BowAudioWavWriter *audio_wav_open(const char *path);
 bool               audio_wav_write_f32(BowAudioWavWriter *w,

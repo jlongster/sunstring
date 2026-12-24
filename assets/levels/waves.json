@@ -1,0 +1,109 @@
+{
+  "schema": 1,
+  "presets": [
+    {
+      "name": "First Skirmish",
+      "rift_count": 120,
+      "dawn_count": 24,
+      "formation": "Line",
+      "mood": 0,
+      "center_x": 0.0,
+      "center_z": -10.0,
+      "radius": 28.0,
+      "facing_deg": 0.0,
+      "seed": 1001,
+      "arch_pct": [65.0, 15.0, 5.0, 15.0, 0.0, 75.0, 25.0, 0.0]
+    },
+    {
+      "name": "Wolf Pack Hunt",
+      "rift_count": 640,
+      "dawn_count": 40,
+      "formation": "Pincer",
+      "mood": 1,
+      "center_x": 12.0,
+      "center_z": -16.0,
+      "radius": 44.0,
+      "facing_deg": -15.0,
+      "seed": 2002,
+      "arch_pct": [84.0, 10.0, 0.0, 6.0, 0.0, 40.0, 60.0, 0.0]
+    },
+    {
+      "name": "Wendigo Ambush",
+      "rift_count": 480,
+      "dawn_count": 60,
+      "formation": "Surround",
+      "mood": 2,
+      "center_x": -18.0,
+      "center_z": -22.0,
+      "radius": 38.0,
+      "facing_deg": 20.0,
+      "seed": 3003,
+      "arch_pct": [22.0, 60.0, 6.0, 8.0, 0.0, 70.0, 30.0, 4.0]
+    },
+    {
+      "name": "Wyvern Sky-Storm",
+      "rift_count": 1200,
+      "dawn_count": 120,
+      "formation": "Wedge",
+      "mood": 2,
+      "center_x": 0.0,
+      "center_z": -34.0,
+      "radius": 58.0,
+      "facing_deg": 0.0,
+      "seed": 4004,
+      "arch_pct": [14.0, 6.0, 66.0, 4.0, 0.0, 55.0, 45.0, 10.0]
+    },
+    {
+      "name": "Beetle Domino",
+      "rift_count": 2400,
+      "dawn_count": 0,
+      "formation": "Phalanx",
+      "mood": 1,
+      "center_x": 0.0,
+      "center_z": -14.0,
+      "radius": 32.0,
+      "facing_deg": 0.0,
+      "seed": 5005,
+      "arch_pct": [18.0, 4.0, 0.0, 76.0, 2.0, 70.0, 30.0, 0.0]
+    },
+    {
+      "name": "Behemoth Siege",
+      "rift_count": 3200,
+      "dawn_count": 800,
+      "formation": "Wedge",
+      "mood": 3,
+      "center_x": 0.0,
+      "center_z": -28.0,
+      "radius": 62.0,
+      "facing_deg": 0.0,
+      "seed": 6006,
+      "arch_pct": [30.0, 18.0, 10.0, 18.0, 16.0, 65.0, 35.0, 8.0]
+    },
+    {
+      "name": "Pelennor Clash 25k",
+      "rift_count": 18000,
+      "dawn_count": 7000,
+      "formation": "Cavalry Flank",
+      "mood": 4,
+      "center_x": 0.0,
+      "center_z": -20.0,
+      "radius": 88.0,
+      "facing_deg": 0.0,
+      "seed": 7007,
+      "arch_pct": [42.0, 20.0, 12.0, 14.0, 6.0, 52.0, 48.0, 6.0]
+    },
+    {
+      "name": "Eclipse Apocalypse 100k",
+      "rift_count": 82000,
+      "dawn_count": 18000,
+      "formation": "Surround",
+      "mood": 3,
+      "center_x": 0.0,
+      "center_z": -24.0,
+      "radius": 108.0,
+      "facing_deg": 0.0,
+      "seed": 8008,
+      "arch_pct": [40.0, 18.0, 14.0, 15.0, 5.0, 60.0, 40.0, 8.0]
+    }
+  ]
+}

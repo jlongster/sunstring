@@ -24,7 +24,7 @@
  *
  * Invariants:
  *   - Pure ObjC ARC + C23, zero warnings under `-Wall -Wextra -Werror`.
- *   - Zero dependency on `game_abi.h` or `audio_abi.h`.
+ *   - Wires `ed_wave_designer` (`Waves` bottom-dock tab) & `ed_audio_viz`.
  *   - Zero 3-lane vectors (all 3D vectors are `float[4]` or scalars).
  *   - Printable ASCII UI labels only (guarantees `missing_glyphs == 0`).
  */
@@ -38,6 +38,8 @@
 
 #include "ed_core.h"
 #include "ed_graph.h"
+#include "ed_audio_viz.h"
+#include "ed_wave_designer.h"
 
 /* Companion functions exported by `ed_camseq.m`. */
 typedef void (*EdCamSeqEventFn)(void *user, const char *event_trigger,
@@ -55,8 +57,10 @@ extern void        ed_camseq_set_default_paths(const char *seq_json_path,
                                                const char *mp4_out_path);
 extern uint64_t    ed_camseq_record_frame_count(void);
 
-/* Optional companion query for M10 host_mac.m audio/trailer wire-up. */
-float ed_ws_story_get_trailer_intensity(void);
+/* Optional companion queries for host_mac.m audio/trailer/wave wire-up. */
+float       ed_ws_story_get_trailer_intensity(void);
+EdAudioViz *ed_ws_story_get_audio_viz(void);
+void        ed_ws_story_open_waves(void);
 
 /* -------------------------------------------------------------------------- */
 /* Cheat IDs forwarded to `EdStoryHooks.trigger_cheat(user, id, val)`         */
@@ -94,7 +98,7 @@ enum : uint32_t {
 #define ST_UID_LORE_BASE   0x00030000ULL
 
 static const char *const kRightTabs[3]  = { "All", "Lore/Army", "Audio" };
-static const char *const kBottomTabs[4] = { "Split", "Director", "CamSeq", "Quest Graph" };
+static const char *const kBottomTabs[5] = { "Split", "Director", "CamSeq", "Quest Graph", "Waves" };
 
 static const char *const kBusNames[ED_MAX_AUDIO_BUSES] = {
     "MASTER", "SFX", "MUSIC", "AMB", "REVERB"
@@ -286,10 +290,14 @@ typedef struct StoryWsState {
     bool          rec_mux_wav;
 } StoryWsState;
 
-static EdGraph  g_story_graph;
-static bool     g_story_graph_inited;
-static bool     g_story_victory;
-static uint32_t g_story_seals_broken;
+static EdGraph        g_story_graph;
+static bool           g_story_graph_inited;
+static bool           g_story_victory;
+static uint32_t       g_story_seals_broken;
+static EdWaveDesigner g_wave_designer;
+static bool           g_wave_designer_inited;
+static EdAudioViz     g_audio_viz;
+static bool           g_audio_viz_inited;
 
 static StoryWsState g_st = {
     .right_tab           = 0,
@@ -528,6 +536,106 @@ static void st_trigger_clash(EdHostBridge *host) {
                 g_st.dawn_count, g_st.rift_count);
 }
 
+static void st_on_wave_spawn(const EdWavePreset *preset, uint32_t preset_idx, void *userdata) {
+    (void)preset_idx;
+    (void)userdata;
+    if (!preset) return;
+    EdHostBridge *host = g_st.last_host;
+    EdDocument   *doc  = g_st.last_doc;
+
+    g_st.rift_count     = (int32_t)preset->rift_count;
+    g_st.dawn_count     = (int32_t)preset->dawn_count;
+    g_st.clash_radius_m = preset->radius;
+    g_st.clash_z_m      = preset->center_z;
+
+    float sent_pct = preset->arch_pct[HORDE_ARCH_DAWN_SENTINEL];
+    float stag_pct = preset->arch_pct[HORDE_ARCH_DAWN_STAG];
+    float dawn_sum = sent_pct + stag_pct;
+    if (dawn_sum > 1e-4f) {
+        g_st.dawn_sentinel_ratio = st_clampf(sent_pct / dawn_sum, 0.0f, 1.0f);
+    }
+
+    if (doc && preset->mood < doc->mood_count) {
+        doc->active_mood = preset->mood;
+        if (host && host->apply_mood) {
+            host->apply_mood(host->user, &doc->moods[preset->mood]);
+        }
+    }
+
+    if (host && host->story.trigger_cheat) {
+        st_cheat(host, ED_CHEAT_SET_DAWN_RATIO, g_st.dawn_sentinel_ratio);
+        st_cheat(host, ED_CHEAT_SET_CLASH_RADIUS, preset->radius);
+        if (preset->rift_count > 0u && preset->dawn_count > 0u) {
+            st_cheat(host, ED_CHEAT_SPAWN_RIFT_ARMY, (float)preset->rift_count);
+            st_cheat(host, ED_CHEAT_TRIGGER_ARMY_CLASH, (float)preset->dawn_count);
+        } else if (preset->rift_count > 0u) {
+            st_cheat(host, ED_CHEAT_SPAWN_RIFT_ARMY, (float)preset->rift_count);
+        } else if (preset->dawn_count > 0u) {
+            st_cheat(host, ED_CHEAT_SPAWN_DAWN_ARMY, (float)preset->dawn_count);
+        }
+    } else if (host && host->push_horde_delta) {
+        uint32_t counts[HORDE_ARCH_COUNT];
+        ed_wave_preset_compute_counts(preset, counts);
+        uint32_t rift_tot = preset->rift_count > 256u ? 256u : preset->rift_count;
+        uint32_t dawn_tot = preset->dawn_count > 256u ? 256u : preset->dawn_count;
+        uint32_t ri = 0u, di = 0u;
+        for (uint32_t a = 0u; a < HORDE_ARCH_COUNT; ++a) {
+            bool is_ally = (a == HORDE_ARCH_DAWN_SENTINEL || a == HORDE_ARCH_DAWN_STAG);
+            uint32_t f_src = is_ally ? preset->dawn_count : preset->rift_count;
+            uint32_t f_cap = is_ally ? dawn_tot : rift_tot;
+            if (f_src == 0u || f_cap == 0u || counts[a] == 0u) continue;
+            uint32_t n = (uint32_t)(((uint64_t)counts[a] * (uint64_t)f_cap + f_src - 1u) / f_src);
+            for (uint32_t k = 0u; k < n; ++k) {
+                uint32_t idx = is_ally ? di : ri;
+                if (idx >= f_cap) break;
+                float wx = preset->center_x, wz = preset->center_z;
+                ed_wave_sample_formation(preset, idx, f_cap, is_ally, a, &wx, &wz);
+                HordeDeltaCmd cmd;
+                memset(&cmd, 0, sizeof(cmd));
+                cmd.op  = DELTA_OP_SPAWN;
+                cmd.arg = a;
+                cmd.px  = wx;
+                cmd.py  = 4.0f;
+                cmd.pz  = wz;
+                cmd.pw  = 1.0f;
+                host->push_horde_delta(host->user, &cmd);
+                if (is_ally) ++di; else ++ri;
+            }
+        }
+    }
+
+    if (host && host->audio.play_sfx && preset->dawn_count > 0u) {
+        host->audio.play_sfx(host->audio.user, 37u /* SFX_DAWN_HORN */, 0.95f, 1.0f);
+    }
+}
+
+static void st_ensure_wave_designer(EdHostBridge *host) {
+    if (g_wave_designer_inited) return;
+    char wp[ST_PATH_CAP];
+    st_make_asset_path(host, "levels/waves.json", wp, sizeof(wp));
+    ed_wave_designer_init(&g_wave_designer, wp);
+    ed_wave_designer_set_spawn_cb(&g_wave_designer, st_on_wave_spawn, NULL);
+    g_wave_designer_inited = true;
+}
+
+static void st_ensure_audio_viz(EdHostBridge *host) {
+    if (g_audio_viz_inited) return;
+    ed_audio_viz_init(&g_audio_viz, 48000u);
+    char ep[ST_PATH_CAP];
+    if (host && host->build_dir && host->build_dir[0]) {
+        snprintf(ep, sizeof(ep), "%s/preview_10s.wav", host->build_dir);
+    } else {
+        snprintf(ep, sizeof(ep), "build/preview_10s.wav");
+    }
+    ed_audio_viz_set_export_path(&g_audio_viz, ep);
+    g_audio_viz_inited = true;
+}
+
+EdAudioViz *ed_ws_story_get_audio_viz(void) {
+    st_ensure_audio_viz(g_st.last_host);
+    return &g_audio_viz;
+}
+
 static void st_play_pad(EdHostBridge *host, int pad_idx) {
     if (pad_idx < 0 || pad_idx >= (int)ED_MAX_SFX_PADS) return;
     const StSfxPad *bank = (g_st.sfx_bank == 0) ? kSfxBankA : kSfxBankB;
@@ -655,6 +763,8 @@ void ed_ws_story_init(EdHostBridge *host) {
     ed_camseq_set_default_paths(sp, mp);
     ed_graph_init(&g_story_graph);
     g_story_graph_inited = true;
+    st_ensure_wave_designer(host);
+    st_ensure_audio_viz(host);
 
     if (!g_st.inited) {
         EdCmdItem ci;
@@ -686,6 +796,10 @@ void ed_ws_story_init(EdHostBridge *host) {
 void ed_ws_story_shutdown(void) {
     if (ed_camseq_is_recording()) {
         ed_camseq_record_end();
+    }
+    if (g_audio_viz_inited) {
+        ed_audio_viz_shutdown(&g_audio_viz);
+        g_audio_viz_inited = false;
     }
     ed_camseq_set_event_callback(NULL, NULL);
 }
@@ -1242,11 +1356,15 @@ static void st_draw_right_dock(EdWsCtx *ctx) {
     ed_ui_spacing(3.0f);
 
     if (g_st.right_tab == 0) {
-        /* Compact overview: Serif Lore + 5-Bus Mixer + 24-Pad SFX (all visible!) */
-        st_draw_serif_lore_card(le, 94.0f);
+        /* Compact overview: Serif Lore + 5-Bus Mixer + compact Audio Viz + 24-Pad SFX */
+        st_draw_serif_lore_card(le, 134.0f);
         ed_ui_spacing(3.0f);
         if (ed_ui_section("5-Bus Audio Mixer", true)) {
             st_draw_audio_mixer(host, true);
+            ed_ui_spacing(3.0f);
+            st_ensure_audio_viz(host);
+            EdRect vr = ed_ui_next_rect(128.0f);
+            ed_audio_viz_draw(&g_audio_viz, NULL, vr);
         }
         if (ed_ui_section("SFX Soundboard (24)", true)) {
             st_draw_sfx_soundboard(host, true);
@@ -1255,7 +1373,7 @@ static void st_draw_right_dock(EdWsCtx *ctx) {
             st_draw_army_clash(host);
         }
     } else if (g_st.right_tab == 1) {
-        st_draw_serif_lore_card(le, 128.0f);
+        st_draw_serif_lore_card(le, 152.0f);
         ed_ui_spacing(4.0f);
         if (ed_ui_section("Inline Lore Editor", true)) {
             StLoreEntry pre = *le;
@@ -1328,6 +1446,11 @@ static void st_draw_right_dock(EdWsCtx *ctx) {
     } else {
         if (ed_ui_section("5-Bus Procedural Mixer", true)) {
             st_draw_audio_mixer(host, false);
+        }
+        if (ed_ui_section("Scope / Spectrum / VU", true)) {
+            st_ensure_audio_viz(host);
+            EdRect vr = ed_ui_next_rect(224.0f);
+            ed_audio_viz_draw(&g_audio_viz, NULL, vr);
         }
         if (ed_ui_section("24-Pad SFX Soundboard", true)) {
             st_draw_sfx_soundboard(host, false);
@@ -1437,6 +1560,10 @@ static bool g_story_graph_refit = false;
 void ed_ws_story_open_graph(void) {
     g_st.bottom_tab = 3;
     g_story_graph_refit = true;
+}
+
+void ed_ws_story_open_waves(void) {
+    g_st.bottom_tab = 4;
 }
 
 static void st_draw_quest_graph(EdWsCtx *ctx, EdRect r) {
@@ -1573,7 +1700,7 @@ static void st_draw_bottom_dock(EdWsCtx *ctx) {
     if (ctx->bottom_pt.w < 200.0f || ctx->bottom_pt.h < 60.0f) return;
     if (!ed_ui_panel_begin("Director & Camera Sequencer", ctx->bottom_pt, false)) return;
 
-    g_st.bottom_tab = ed_ui_tabs("st_btabs", kBottomTabs, 4, g_st.bottom_tab);
+    g_st.bottom_tab = ed_ui_tabs("st_btabs", kBottomTabs, 5, g_st.bottom_tab);
     ed_ui_spacing(3.0f);
     EdRect body = ed_ui_avail_rect();
     if (body.w > 100.0f && body.h > 48.0f) {
@@ -1588,6 +1715,22 @@ static void st_draw_bottom_dock(EdWsCtx *ctx) {
             st_draw_director_curve(ctx, body);
         } else if (g_st.bottom_tab == 3) {
             st_draw_quest_graph(ctx, body);
+        } else if (g_st.bottom_tab == 4) {
+            st_ensure_wave_designer(ctx->host);
+            if (body.w >= 760.0f) {
+                const float gap = 8.0f;
+                float lw = floorf(body.w * 0.56f);
+                EdRect lr = { body.x, body.y, lw, body.h };
+                EdRect rr = { body.x + lw + gap, body.y, body.w - lw - gap, body.h };
+                (void)ed_wave_designer_draw(&g_wave_designer, lr);
+                bool pv_chg = false;
+                ed_ui_push_id_str("st_wave_pv");
+                ed_wave_designer_draw_preview(&g_wave_designer, rr, &pv_chg);
+                ed_ui_pop_id();
+                if (pv_chg) g_wave_designer.dirty = true;
+            } else {
+                (void)ed_wave_designer_draw(&g_wave_designer, body);
+            }
         } else {
             ed_camseq_draw_timeline(&ctx->doc->camseq, body, ctx->cam);
         }
@@ -1602,9 +1745,9 @@ static void st_draw_bottom_dock(EdWsCtx *ctx) {
 
 void ed_ws_story_draw(EdWsCtx *ctx) {
     if (!ctx || !ctx->doc) return;
-    if (g_st.bottom_tab == 3 && ctx->dock && ctx->dock->bottom_h < 380.0f) {
+    if ((g_st.bottom_tab == 3 || g_st.bottom_tab == 4) && ctx->dock && ctx->dock->bottom_h < 380.0f) {
         ctx->dock->bottom_h = 380.0f;
-        g_story_graph_refit = true;
+        if (g_st.bottom_tab == 3) g_story_graph_refit = true;
     }
     EdHostBridge *host = ctx->host;
     g_st.last_host = host;
@@ -1675,6 +1818,22 @@ void ed_ws_story_draw(EdWsCtx *ctx) {
         }
     }
 
+    /* Forward live 5-bus telemetry to ed_audio_viz */
+    if (g_audio_viz_inited) {
+        BowAudioMeters bm;
+        memset(&bm, 0, sizeof(bm));
+        for (uint32_t b = 0u; b < ED_MAX_AUDIO_BUSES && b < BOW_MIX_COUNT; ++b) {
+            bm.peak_l[b] = g_st.peak_l[b];
+            bm.peak_r[b] = g_st.peak_r[b];
+        }
+        bm.rms_master = 0.5f * (g_st.peak_l[ED_BUS_MASTER] + g_st.peak_r[ED_BUS_MASTER]) * 0.707f;
+        bm.intensity  = g_st.trailer_intensity;
+        if (host && host->audio.active_voices) {
+            bm.active_voices = host->audio.active_voices(host->audio.user);
+        }
+        ed_audio_viz_set_meters(&g_audio_viz, &bm);
+    }
+
     /* Step CamSeq playback (fires event_trigger callbacks & drives camera) */
     ed_camseq_step(&ctx->doc->camseq, dt, ctx->cam);
 
@@ -1695,6 +1854,13 @@ void ed_ws_story_draw(EdWsCtx *ctx) {
         float rb[4] = {  g_st.clash_radius_m, 4.0f, g_st.clash_z_m - 14.0f, 1.0f };
         ed_gizmo_line(da, db, ED_COL_GOLD, 2.5f, true);
         ed_gizmo_line(ra, rb, ED_COL_ERR,  2.5f, true);
+    }
+    if (g_st.bottom_tab == 4 && g_wave_designer_inited) {
+        const EdWavePreset *wp = ed_wave_designer_current(&g_wave_designer);
+        if (wp) {
+            const float wc[4] = { wp->center_x, 4.0f, wp->center_z, 1.0f };
+            ed_gizmo_ring(wc, up, wp->radius, ED_COL_ACCENT, 1.75f, true);
+        }
     }
 
     st_draw_left_dock(ctx);

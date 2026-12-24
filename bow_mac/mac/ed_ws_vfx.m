@@ -40,6 +40,7 @@
 
 #include "ed_core.h"
 #include "ed_mat_studio.h"
+#include "ed_shader_editor.h"
 
 /* Optional companion query for M10 host_mac.m Orrery tuning wire-up. */
 void ed_ws_vfx_get_orrery_tuning(uint32_t *out_tier, float *out_hit_age,
@@ -242,6 +243,10 @@ typedef struct VfxWsState {
     uint32_t      debug_view;
     bool          hot_reload;
     bool          force_err_log;
+    bool          code_open;
+    bool          code_wants_text;
+    bool          code_expand_req;
+    float         saved_bottom_h;
     uint32_t      last_reload_gen;
     double        last_manifest_poll_s;
     SfLibInfo     libs[VFX_MAX_LIBS];
@@ -1372,13 +1377,82 @@ void ed_ws_vfx_init(EdHostBridge *host) {
     }
 }
 
+static EdShaderEditor    g_shader_ed;
+static bool              g_shader_ed_inited;
+static uint64_t          g_shader_ed_err_hash;
+static bool              g_shader_ed_had_err;
+
+static void vx_on_shader_save(void *user, const char *abs_path, const char *rel_path) {
+    (void)abs_path;
+    EdHostBridge *h = g_vfx.last_host ? g_vfx.last_host : (EdHostBridge *)user;
+    const char *label = (rel_path && rel_path[0]) ? rel_path : "shader";
+    if (h && h->shaders) {
+        sp_trigger_reload(h->shaders, NULL);
+        ed_shader_ed_set_status(&g_shader_ed, "Saved — ShaderForge reloading...", false);
+        ed_ui_toast(ED_TOAST_INFO, "Saved %s — recompiling shaders...", label);
+    } else {
+        ed_ui_toast(ED_TOAST_OK, "Saved %s", label);
+    }
+}
+
+static void vx_ensure_shader_ed(EdHostBridge *host) {
+    if (g_shader_ed_inited) return;
+    char sdir[ED_SED_PATH_MAX];
+    if (host && host->root_dir && host->root_dir[0]) {
+        snprintf(sdir, sizeof(sdir), "%s/shaders", host->root_dir);
+    } else {
+        snprintf(sdir, sizeof(sdir), "shaders");
+    }
+    ed_shader_ed_init(&g_shader_ed, sdir, vx_on_shader_save, host);
+    (void)ed_shader_ed_open_file(&g_shader_ed, "bow.metal");
+    g_shader_ed_err_hash = 0u;
+    g_shader_ed_had_err  = false;
+    g_shader_ed_inited   = true;
+}
+
+static void vx_sync_shader_ed_diags(const ShaderPipeline *sp) {
+    if (!g_shader_ed_inited) return;
+    const char *err = sp ? sp_last_error(sp) : "";
+    if (err && err[0]) {
+        uint64_t h = ed_persist_fnv1a64(err, strlen(err));
+        if (!g_shader_ed_had_err || h != g_shader_ed_err_hash) {
+            (void)ed_shader_ed_set_diagnostics(&g_shader_ed, err);
+            g_shader_ed_err_hash = h;
+            g_shader_ed_had_err  = true;
+        }
+    } else if (g_shader_ed_had_err) {
+        ed_shader_ed_clear_diagnostics(&g_shader_ed);
+        g_shader_ed_err_hash = 0u;
+        g_shader_ed_had_err  = false;
+    }
+}
+
 void ed_ws_vfx_shutdown(void) {
     ed_ws_vfx_shutdown_metal();
+    if (g_shader_ed_inited) {
+        ed_shader_ed_shutdown(&g_shader_ed);
+        g_shader_ed_inited   = false;
+        g_shader_ed_err_hash = 0u;
+        g_shader_ed_had_err  = false;
+    }
+    g_vfx.code_wants_text = false;
     g_mat_last_bank    = NULL;
     g_mat_cpu_inited   = false;
     g_vfx.loop_preview = false;
     g_vfx.fx_tx_open   = false;
     g_vfx.mood_tx_open = false;
+}
+
+void ed_ws_vfx_open_code(void) {
+    g_vfx.code_open       = true;
+    g_vfx.force_err_log   = false;
+    g_vfx.code_expand_req = true;
+    vx_ensure_shader_ed(g_vfx.last_host);
+}
+
+bool ed_ws_vfx_wants_text(void) {
+    return g_vfx.code_open && g_shader_ed_inited &&
+           (g_vfx.code_wants_text || ed_shader_ed_wants_text(&g_shader_ed));
 }
 
 void ed_ws_vfx_open_materials(void) {
@@ -1433,6 +1507,7 @@ void ed_ws_vfx_enter(EdWsCtx *ctx) {
 }
 
 void ed_ws_vfx_leave(EdWsCtx *ctx) {
+    g_vfx.code_wants_text = false;
     (void)ctx;
     g_vfx.loop_preview = false;
     g_vfx.drag_size_pt = -1;
@@ -2205,10 +2280,13 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
             x += pw + 6.0f;
         }
 
-        /* kBowDebugView 0..10 quick buttons */
+        /* kBowDebugView 0..10 quick buttons (leave room for Code + Log tabs) */
+        const float code_w = 50.0f;
+        const float log_w  = 40.0f;
+        const float right_reserve = code_w + gap + log_w + 6.0f;
         const float bw = 42.0f;
         for (uint32_t i = 0u; i < VFX_DBG_COUNT; ++i) {
-            if (x + bw + 46.0f > xmax) break;
+            if (x + bw + right_reserve > xmax) break;
             bool act = (g_vfx.debug_view == i);
             ed_ui_push_id_u64(0xD000ULL + i);
             if (ed_ui_button_at((EdRect){ x, bar.y, bw, bar.h },
@@ -2219,12 +2297,33 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
             x += bw + gap;
         }
 
-        /* Right-aligned Log toggle */
-        if (xmax - x >= 40.0f) {
-            bool show_log = g_vfx.force_err_log || (g_vfx.right_tab == 2);
-            if (ed_ui_button_at((EdRect){ xmax - 40.0f, bar.y, 40.0f, bar.h },
+        /* Right-aligned Code (live MSL editor) & Log toggles */
+        if (xmax - x >= code_w + gap + log_w) {
+            if (ed_ui_button_at((EdRect){ xmax - log_w - gap - code_w, bar.y, code_w, bar.h },
+                                "Code", g_vfx.code_open ? ED_BTN_PRIMARY : ED_BTN_DEFAULT)) {
+                g_vfx.code_open = !g_vfx.code_open;
+                if (g_vfx.code_open) {
+                    g_vfx.force_err_log   = false;
+                    g_vfx.code_expand_req = true;
+                    vx_ensure_shader_ed(host);
+                } else {
+                    g_vfx.code_wants_text = false;
+                    if (ctx->dock && g_vfx.saved_bottom_h > 0.0f) {
+                        ctx->dock->bottom_h = g_vfx.saved_bottom_h;
+                        g_vfx.saved_bottom_h = 0.0f;
+                    }
+                }
+            }
+        }
+        if (xmax - x >= log_w) {
+            bool show_log = !g_vfx.code_open && (g_vfx.force_err_log || (g_vfx.right_tab == 2));
+            if (ed_ui_button_at((EdRect){ xmax - log_w, bar.y, log_w, bar.h },
                                 "Log", show_log ? ED_BTN_PRIMARY : ED_BTN_DEFAULT)) {
                 g_vfx.force_err_log = !g_vfx.force_err_log;
+                if (g_vfx.force_err_log) {
+                    g_vfx.code_open = false;
+                    g_vfx.code_wants_text = false;
+                }
             }
         }
     }
@@ -2233,9 +2332,15 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
     EdRect body = ed_ui_avail_rect();
     if (body.w > 120.0f && body.h > 40.0f) {
         bool show_log = g_vfx.force_err_log || (g_vfx.right_tab == 2 && has_err);
-        if (show_log || g_vfx.right_tab == 2) {
+        if (g_vfx.code_open) {
+            vx_ensure_shader_ed(host);
+            vx_sync_shader_ed_diags(sp);
+            g_vfx.code_wants_text = ed_shader_ed_draw(&g_shader_ed, body);
+        } else if (show_log || g_vfx.right_tab == 2) {
+            g_vfx.code_wants_text = false;
             vx_draw_error_log(ctx, body);
         } else {
+            g_vfx.code_wants_text = false;
             const float gap = 8.0f;
             float left_w = floorf(body.w * 0.54f);
             EdRect lr = { body.x, body.y, left_w, body.h };
@@ -2473,14 +2578,27 @@ void ed_ws_vfx_draw(EdWsCtx *ctx) {
 
     vx_update_viewport_and_gizmos(ctx);
 
-    if (ctx->game_view) return;
+    if (g_vfx.code_expand_req && ctx->dock) {
+        if (ctx->dock->bottom_h < 380.0f) {
+            if (g_vfx.saved_bottom_h <= 0.0f) g_vfx.saved_bottom_h = ctx->dock->bottom_h;
+            ctx->dock->bottom_h = 380.0f;
+        }
+        ctx->dock->has_bottom  = true;
+        ctx->dock->bottom_open = true;
+        g_vfx.code_expand_req  = false;
+    }
+
+    if (ctx->game_view) {
+        g_vfx.code_wants_text = false;
+        return;
+    }
     vx_draw_left_dock(ctx);
     vx_draw_right_dock(ctx);
     vx_draw_bottom_dock(ctx);
 }
 
 bool ed_ws_vfx_handle_key(EdWsCtx *ctx, uint16_t key, uint32_t mods) {
-    if (!ctx || !ctx->allow_kbd) return false;
+    if (!ctx || !ctx->allow_kbd || ed_ws_vfx_wants_text()) return false;
     if (key == ED_KEY_R && (mods & (ED_MOD_CMD | ED_MOD_SHIFT)) == (ED_MOD_CMD | ED_MOD_SHIFT)) {
         if (ctx->host && ctx->host->shaders) {
             sp_trigger_reload(ctx->host->shaders, NULL);

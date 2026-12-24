@@ -15,7 +15,7 @@
     "seed": 20261224,
     "game_audio_gain": 0.85,
     "score_audio_gain": 0.75,
-    "limiter_limit": 0.89,
+    "limiter_limit": 0.82,
     "crf": 20,
     "maxrate": "8M",
     "bufsize": "16M",
@@ -160,7 +160,7 @@
         "end": 4.4,
         "fade_in": 0.7,
         "fade_out": 0.7,
-        "size": 50,
+        "size": 56,
         "color": "0xF6ECD9"
       },
       "keys": [
@@ -237,7 +237,7 @@
         "end": 3.9,
         "fade_in": 0.6,
         "fade_out": 0.6,
-        "size": 50,
+        "size": 56,
         "color": "0xF6ECD9"
       },
       "keys": [
@@ -302,7 +302,7 @@
         "end": 4.2,
         "fade_in": 0.5,
         "fade_out": 0.5,
-        "size": 50,
+        "size": 56,
         "color": "0xF8DFB0"
       },
       "keys": [
@@ -865,7 +865,7 @@
         "end": 3.8,
         "fade_in": 0.45,
         "fade_out": 0.5,
-        "size": 54,
+        "size": 58,
         "color": "0xFFE6A8"
       },
       "keys": [
@@ -1271,7 +1271,7 @@
         "--vfx-showcase"
       ],
       "transition_in": "dawn_flash",
-      "transition_s": 0.25,
+      "transition_s": 0.15,
       "keys": [
         {
           "t": 0,

@@ -817,10 +817,12 @@ inline void horde_seed_one_ally(
     float u_z     = horde_u01(h2);
     float u_scale = horde_u01(h3);
 
-    /* ~68% Dawn Sentinel (5), ~32% Dawn Stag (6). */
-    uint arch = (u_arch < 0.68f) ? HORDE_ARCH_DAWN_SENTINEL : HORDE_ARCH_DAWN_STAG;
+    /* ~65% Dawn Sentinel (5), ~35% Dawn Stag (6). */
+    uint arch = (u_arch < 0.65f) ? HORDE_ARCH_DAWN_SENTINEL : HORDE_ARCH_DAWN_STAG;
     HordeArchSpec spec = arch_specs[arch];
-    float scale = 0.92f + 0.16f * u_scale;
+    float scale = (arch == HORDE_ARCH_DAWN_STAG)
+                ? (0.98f + 0.16f * u_scale)
+                : (0.92f + 0.16f * u_scale);
     float r = spec.radius * scale;
 
     /* Heroic sweeping crescent battle-line in southern/mid meadow (z in [4, 28]),
@@ -829,14 +831,24 @@ inline void horde_seed_one_ally(
     float half_w = mix(18.0f, 54.0f, sqrt(span_t));
     float2 player_xz = float2(frame.player_x, frame.player_z);
 
-    float s = u_x * 2.0f - 1.0f; /* [-1, 1] */
-    /* Stags slightly favor the sweeping cavalry flanks; Sentinels anchor the center. */
+    float s   = u_x * 2.0f - 1.0f; /* [-1, 1] */
+    float z_t = u_z;
+    /* Dawn Stags: ~40% charge in the central front vanguard right alongside Sentinels
+     * (so ground-level clash views are packed with radiant antlers), and ~60% sweep
+     * the left/right cavalry flanks in a forward-leaning crescent. */
     if (arch == HORDE_ARCH_DAWN_STAG) {
-        s = (s >= 0.0f ? 1.0f : -1.0f) * mix(0.28f, 1.0f, abs(s));
+        float u_role = (u_arch - 0.65f) * (1.0f / 0.35f);
+        if (u_role < 0.40f) {
+            s   = s * 0.55f;
+            z_t = u_z * 0.72f;
+        } else {
+            s   = (s >= 0.0f ? 1.0f : -1.0f) * mix(0.32f, 1.0f, abs(s));
+            z_t = u_z * 0.88f;
+        }
     }
     float x = s * half_w;
     float arc_z = (1.0f - s * s) * 4.5f;
-    float z = clamp(mix(4.0f, 23.5f, u_z) + arc_z, 4.0f, 28.0f);
+    float z = clamp(mix(4.0f, 23.5f, z_t) + arc_z, 4.0f, 28.0f);
     float2 xz = float2(x, z);
 
     /* Keep a comfortable clear bubble immediately around the player. */
@@ -2585,7 +2597,8 @@ inline float horde_test_arrow_enemy(
     /* Weakpoint sphere using exact VS part-transform formula. */
     float3x3 root_R     = horde_yaw_pitch_mat(u.yaw, u.pitch);
     float    speed_norm = clamp(u.speed / max(spec.speed_max, 0.1f), 0.0f, 1.5f);
-    uint     hp_id      = min(spec.head_part_id, HORDE_PARTS_PER_ARCH - 1u);
+    uint     hp_id      = min(horde_arch_head_part(spec.head_part_id), HORDE_PARTS_PER_ARCH - 1u);
+    float    head_z     = horde_arch_head_z(spec.head_part_id);
     uint     hp_alive   = (u.part_mask >> hp_id) & 1u;
     float    t_head     = 2.0f;
     if (hp_alive != 0u) {
@@ -2596,7 +2609,7 @@ inline float horde_test_arrow_enemy(
             u.phase, speed_norm, u.state, 1u,
             rest_piv, anim_piv, part_R
         );
-        float3 head_local = anim_piv + part_R * (float3(0.0f, spec.head_y, 0.0f) - rest_piv);
+        float3 head_local = anim_piv + part_R * (float3(0.0f, spec.head_y, head_z) - rest_piv);
         float3 head_off   = root_R * (head_local * eff_scale);
         t_head = horde_ray_sphere_t(ro, d_rel, head_off, spec.head_r * eff_scale + head_pad);
     }

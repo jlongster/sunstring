@@ -70,7 +70,7 @@ ED_SA(sizeof(EdOvLineGpu)    == 32, "EdOvLineGpu");
 ED_SA(sizeof(EdOvWeightDraw) == 32, "EdOvWeightDraw");
 ED_SA(sizeof(EdOvFragFlags)  == 16, "EdOvFragFlags");
 
-#define ED_OV_MAX_LINES (ED_MAX_BONES * 4u) /* 3 axes + 1 parent link per bone */
+#define ED_OV_MAX_LINES (ED_MAX_BONES * 4u + 32u) /* 3 axes + 1 parent link per bone + root glyph */
 #define ED_OV_MAX_GHOST_MATS ((ED_MAX_GHOSTS + 1u) * ED_MAX_BONES)
 
 /* -------------------------------------------------------------------------- */
@@ -1122,15 +1122,84 @@ void ed_anim_overlay_update(uint32_t ring_slot, const EdOverlayFrame *frame,
         if (gf & ED_BONE_GF_SEL)    col = ED_COL_BONE_SEL;
         if (gf & ED_BONE_GF_HOV)    col = 0xFFFFFFFFu;
 
+        /* Replace the ground-origin root bone's chunky vertical octahedron
+         * (0,0,0 -> pelvis) with a sleek, flat ground-origin ring + diamond. */
+        bool is_root_name = (strcmp(bn->name, "root") == 0 ||
+                             strcmp(bn->name, "Root") == 0 ||
+                             strcmp(bn->name, "ROOT") == 0);
+        bool is_ground_root = (b == 0u) &&
+                              (is_root_name || (bn->parent < 0 && bn->head[1] < 0.05f));
+
         db[b].head_r[0] = hw[0]; db[b].head_r[1] = hw[1]; db[b].head_r[2] = hw[2]; db[b].head_r[3] = rh;
         db[b].tail_r[0] = tw[0]; db[b].tail_r[1] = tw[1]; db[b].tail_r[2] = tw[2]; db[b].tail_r[3] = rt;
         ov_mat34_to_quat(&cur_pose.model[b], desc->hero_yaw_rad, db[b].rot_q);
         db[b].color_rgba8 = col;
-        db[b].flags       = gf;
+        db[b].flags       = is_ground_root ? (gf | ED_BONE_GF_HIDDEN) : gf;
         db[b].bone_idx    = (uint16_t)b;
         db[b].parent_idx  = (bn->parent >= 0 && (uint32_t)bn->parent < bc)
                                 ? (uint16_t)bn->parent : 0xFFFFu;
         db[b].length_m    = len;
+
+        if (!hidden && is_ground_root) {
+            bool r_hov = (gf & ED_BONE_GF_HOV) != 0u;
+            bool r_sel = (gf & (ED_BONE_GF_SEL | ED_BONE_GF_ACTIVE)) != 0u;
+            uint32_t ring_col = r_hov ? 0xE6FFFFFFu
+                              : (r_sel ? ((ED_COL_BONE_SEL & 0x00FFFFFFu) | 0xCC000000u)
+                                       : 0x66C8D0DCu);
+            uint32_t dia_col  = r_hov ? 0xFFFFFFFFu
+                              : (r_sel ? ((ED_COL_BONE_SEL & 0x00FFFFFFu) | 0xE6000000u)
+                                       : 0x7AD8E0ECu);
+            float lw = (r_hov || r_sel) ? 1.8f : 1.25f;
+            float gy = hw[1] + 0.004f * sc;
+            float rr = ov_clampf(0.18f * sc, 0.05f, 0.65f);
+            float cy = cosf(desc->hero_yaw_rad);
+            float sy = sinf(desc->hero_yaw_rad);
+            const uint32_t segs = 16u;
+            const float tau = 6.28318530718f;
+            for (uint32_t si = 0u; si < segs && lc < ED_OV_MAX_LINES; ++si) {
+                float a0 = tau * ((float)si / (float)segs);
+                float a1 = tau * ((float)(si + 1u) / (float)segs);
+                dl[lc++] = (EdOvLineGpu){
+                    { hw[0] + cosf(a0) * rr, gy, hw[2] + sinf(a0) * rr, lw },
+                    { hw[0] + cosf(a1) * rr, gy, hw[2] + sinf(a1) * rr, ov_u32_as_f32(ring_col) }
+                };
+            }
+            /* Inscribed directional diamond (elongated tip along +Z forward). */
+            float dr = rr * 0.62f;
+            float df = rr * 0.92f;
+            float pts[4][2] = {
+                {  sy * df,  cy * df },
+                {  cy * dr, -sy * dr },
+                { -sy * dr, -cy * dr },
+                { -cy * dr,  sy * dr }
+            };
+            for (uint32_t di = 0u; di < 4u && lc < ED_OV_MAX_LINES; ++di) {
+                uint32_t dn = (di + 1u) & 3u;
+                dl[lc++] = (EdOvLineGpu){
+                    { hw[0] + pts[di][0], gy, hw[2] + pts[di][1], lw },
+                    { hw[0] + pts[dn][0], gy, hw[2] + pts[dn][1], ov_u32_as_f32(dia_col) }
+                };
+            }
+            /* Tiny origin cross + faint tether to pelvis only when selected/hovered. */
+            float cr = rr * 0.22f;
+            if (lc + 2u <= ED_OV_MAX_LINES) {
+                dl[lc++] = (EdOvLineGpu){
+                    { hw[0] - cr, gy, hw[2], 1.1f },
+                    { hw[0] + cr, gy, hw[2], ov_u32_as_f32(dia_col) }
+                };
+                dl[lc++] = (EdOvLineGpu){
+                    { hw[0], gy, hw[2] - cr, 1.1f },
+                    { hw[0], gy, hw[2] + cr, ov_u32_as_f32(dia_col) }
+                };
+            }
+            if ((r_sel || r_hov) && len > 0.02f && lc < ED_OV_MAX_LINES) {
+                uint32_t tcol = (ring_col & 0x00FFFFFFu) | 0x48000000u;
+                dl[lc++] = (EdOvLineGpu){
+                    { hw[0], gy, hw[2], 1.0f },
+                    { tw[0], tw[1], tw[2], ov_u32_as_f32(tcol) }
+                };
+            }
+        }
 
         if (!hidden && show_axes && lc + 3u <= ED_OV_MAX_LINES) {
             float alen = ov_clampf(len * 0.35f, 0.03f, 0.16f);

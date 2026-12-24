@@ -644,6 +644,38 @@ static void ecs_refresh_cpu_entities(EdHostBridge *host, double now_s, bool forc
     g_ecs.outliner_dirty = true;
 }
 
+static void ecs_cpu_friendly_name(const BowEdEntityInfo *e, char *out, size_t cap) {
+    if (!e || !out || cap == 0u) return;
+    if (e->id.gen == 1u) {
+        if (e->id.index == 0u) {
+            snprintf(out, cap, "Orrery Root");
+            return;
+        }
+        if (e->id.index >= 1u && e->id.index <= 3u) {
+            snprintf(out, cap, "Gimbal Ring %u", e->id.index - 1u);
+            return;
+        }
+        if (e->id.index >= 4u && e->id.index <= 7u) {
+            snprintf(out, cap, "Target %u", e->id.index - 4u);
+            return;
+        }
+        if (e->id.index >= 8u && e->id.index <= 11u &&
+            ((e->tags & (1u << 5u)) != 0u || e->loc.arch == 3u)) {
+            snprintf(out, cap, "Shrine %u", e->id.index - 8u);
+            return;
+        }
+        if (e->id.index >= 12u && e->id.index <= 21u && e->loc.arch == 4u) {
+            snprintf(out, cap, "Relic %u", e->id.index - 12u);
+            return;
+        }
+    }
+    if ((e->tags & (1u << 5u)) != 0u) {
+        snprintf(out, cap, "Shrine #%u", e->id.index);
+    } else {
+        snprintf(out, cap, "Entity");
+    }
+}
+
 static bool ecs_cpu_matches(uint32_t i, const EcsFilter *f, const float ref_pos[4]) {
     const BowEdEntityInfo *e = &g_ecs.cpu_ents[i];
     if (f->tier >= 0 && (int)e->loc.tier != f->tier) return false;
@@ -659,8 +691,11 @@ static bool ecs_cpu_matches(uint32_t i, const EcsFilter *f, const float ref_pos[
         if (dx*dx + dy*dy + dz*dz > f->max_radius * f->max_radius) return false;
     }
     if (f->text[0]) {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "%u:%u T%u a%u", e->id.index, e->id.gen, e->loc.tier, e->loc.arch);
+        char fname[32];
+        char buf[96];
+        ecs_cpu_friendly_name(e, fname, sizeof(fname));
+        snprintf(buf, sizeof(buf), "%s %u:%u T%u a%u",
+                 fname, e->id.index, e->id.gen, e->loc.tier, e->loc.arch);
         if (!ecs_str_icontains(buf, f->text)) return false;
     }
     return true;
@@ -965,9 +1000,14 @@ static void ecs_draw_left_dock(EdWsCtx *ctx) {
     }
 
     uint32_t horde_alive = (ctx->host && ctx->host->frame) ? ctx->host->frame->horde_alive : 0u;
-    if (horde_alive == 0u && g_ecs.has_out) {
-        for (uint32_t a = 0; a < ED_MAX_ARCHES; ++a) horde_alive += g_ecs.last_out.arch_alive[a];
+    uint32_t tallied_sum = 0u;
+    if (g_ecs.has_out) {
+        for (uint32_t a = 0; a < ED_MAX_ARCHES; ++a) tallied_sum += ecs_arch_live_count(a);
     }
+    if (horde_alive == 0u && tallied_sum > 0u) {
+        horde_alive = tallied_sum;
+    }
+    const bool has_arch_tally = g_ecs.has_out && (tallied_sum > 0u || horde_alive == 0u);
 
     EdRect avail = ed_ui_avail_rect();
     float list_h = fmaxf(avail.h - 4.0f, 80.0f);
@@ -989,11 +1029,11 @@ static void ecs_draw_left_dock(EdWsCtx *ctx) {
             }
             case ECS_ROW_CPU_ENT: {
                 const BowEdEntityInfo *e = &g_ecs.cpu_ents[row->index];
-                snprintf(label, sizeof(label), "ent %u:%u", e->id.index, e->id.gen);
+                ecs_cpu_friendly_name(e, label, sizeof(label));
                 if ((e->loc.flags & HORDE_SLOT_ATTACHED) != 0u) {
-                    snprintf(badge, sizeof(badge), "T%u ATT", e->loc.tier);
+                    snprintf(badge, sizeof(badge), "%u:%u ATT", e->id.index, e->id.gen);
                 } else {
-                    snprintf(badge, sizeof(badge), "T%u", e->loc.tier);
+                    snprintf(badge, sizeof(badge), "%u:%u T%u", e->id.index, e->id.gen, e->loc.tier);
                 }
                 bool was_sel = (ctx->sel && ctx->sel->kind == ED_SEL_CPU_ENT &&
                                 ctx->sel->ent.index == e->id.index &&
@@ -1014,7 +1054,11 @@ static void ecs_draw_left_dock(EdWsCtx *ctx) {
             }
             case ECS_ROW_HORDE_ROOT: {
                 snprintf(label, sizeof(label), "GPU Horde (131k)");
-                snprintf(badge, sizeof(badge), "%u", horde_alive);
+                if (!has_arch_tally && horde_alive > 0u) {
+                    snprintf(badge, sizeof(badge), "%u alive", horde_alive);
+                } else {
+                    snprintf(badge, sizeof(badge), "%u", horde_alive);
+                }
                 bool open = ed_ui_tree_node(row->uid, 0, label, badge, false, &sel);
                 if (open != g_ecs.horde_open) { g_ecs.horde_open = open; g_ecs.outliner_dirty = true; }
                 break;
@@ -1030,7 +1074,11 @@ static void ecs_draw_left_dock(EdWsCtx *ctx) {
             case ECS_ROW_HORDE_ARCH: {
                 uint32_t a = row->index;
                 snprintf(label, sizeof(label), "%u: %s", a, kArchNames[a]);
-                snprintf(badge, sizeof(badge), "%u", ecs_arch_live_count(a));
+                if (has_arch_tally) {
+                    snprintf(badge, sizeof(badge), "%u", ecs_arch_live_count(a));
+                } else {
+                    snprintf(badge, sizeof(badge), "--");
+                }
                 bool was_sel = (g_ecs.arch_filter == (int)(a + 1u));
                 sel = was_sel;
                 (void)ed_ui_tree_node(row->uid, 1, label, badge, true, &sel);
@@ -1081,13 +1129,16 @@ static void ecs_draw_cpu_inspector(EdWsCtx *ctx, HordeEntityId id) {
     }
     BowEdEntityInfo *e = &g_ecs.cpu_ents[ci];
 
+    char fname[32];
+    ecs_cpu_friendly_name(e, fname, sizeof(fname));
     ed_ui_row_begin(2, NULL);
-    ed_ui_label_fmt(ED_FONT_MONO, ED_COL_TEXT_PRIMARY, "CPU %u:%u", e->id.index, e->id.gen);
+    ed_ui_label(fname, ED_FONT_UI_SEMI, ED_COL_TEXT_PRIMARY);
     if (ed_ui_button("Focus (F)", ED_BTN_GHOST)) ecs_focus_selected(ctx);
     ed_ui_row_end();
 
-    char tbadge[32];
-    snprintf(tbadge, sizeof(tbadge), "T%u  arch:%u  row:%u", e->loc.tier, e->loc.arch, e->loc.row);
+    char tbadge[48];
+    snprintf(tbadge, sizeof(tbadge), "%u:%u  T%u  arch:%u  row:%u",
+             e->id.index, e->id.gen, e->loc.tier, e->loc.arch, e->loc.row);
     ed_ui_badge(tbadge, ED_COL_RAISED, ED_COL_ACCENT);
     if ((e->loc.flags & HORDE_SLOT_ATTACHED) != 0u) {
         ed_ui_badge("AttachedTo", ED_COL_RAISED, ED_COL_GOLD);
@@ -2010,6 +2061,7 @@ void ed_ws_ecs_leave(EdWsCtx *ctx) {
 void ed_ws_ecs_draw(EdWsCtx *ctx) {
     if (!ctx) return;
     if (!g_ecs.initialized) ed_ws_ecs_init(ctx->host);
+    g_ecs.active = true;
 
     /* Apply deferred GPU pick selection */
     if (g_ecs.pending_sel_gpu) {
@@ -2117,6 +2169,7 @@ void ed_ws_ecs_push_inspect_out(const EdHordeInspectOut *out) {
     if (!out) return;
     g_ecs.last_out = *out;
     g_ecs.has_out  = true;
+    if (g_ecs.watch_count > 0u) g_ecs.outliner_dirty = true;
 
     if (out->pick_seq != 0u && out->pick_seq == g_ecs.inflight_pick_seq) {
         g_ecs.inflight_pick_seq = 0u;

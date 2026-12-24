@@ -35,6 +35,7 @@
 #include "ed_core.h"
 #include "ed_anim_tools.h"
 #include "ed_graph.h"
+#include "ed_vpaint.h"
 
 #include <ctype.h>
 #include <float.h>
@@ -271,6 +272,8 @@ typedef struct AnState {
 static AnState          g_ws;
 static EdAnimToolsState g_anim_tools;
 static bool             g_anim_tools_inited;
+static EdVpaint         g_vpaint;
+static bool             g_vpaint_inited;
 static EdGraph          g_anim_graph;
 static bool             g_anim_graph_inited;
 static uint32_t         g_anim_prev_clip    = ED_GRAPH_ID_NONE;
@@ -1233,6 +1236,8 @@ void ed_ws_anim_init(EdHostBridge *host) {
 
     ed_anim_tools_init(&g_anim_tools);
     g_anim_tools_inited = true;
+    ed_vpaint_init(&g_vpaint);
+    g_vpaint_inited = true;
     ed_graph_init(&g_anim_graph);
     g_anim_graph_inited = true;
     g_anim_prev_clip    = ED_GRAPH_ID_NONE;
@@ -1245,6 +1250,10 @@ void ed_ws_anim_shutdown(void) {
     if (g_anim_tools_inited) {
         ed_anim_tools_shutdown(&g_anim_tools);
         g_anim_tools_inited = false;
+    }
+    if (g_vpaint_inited) {
+        ed_vpaint_shutdown(&g_vpaint);
+        g_vpaint_inited = false;
     }
     free(g_at_before);
     g_at_before = NULL;
@@ -1591,6 +1600,21 @@ static void an_handle_viewport_3d(EdWsCtx *ctx, EdRect pill_rect) {
         ed_gizmo_sphere(cw, 0.045f, ED_COL_GOLD, false);
         float up[4] = { 0, 1, 0, 0 };
         ed_gizmo_ring(gw, up, 0.09f, cc, 2.0f, false);
+    }
+
+    /* ---- VERTEX PAINT BRUSH (when enabled from Tools tab) ---- */
+    if (g_vpaint_inited && g_vpaint.enabled && g_ws.lens != ED_LENS_WEIGHT) {
+        uint32_t vp_act = ed_vpaint_update_viewport(&g_vpaint, &g_ws.rig, &g_ws.cur_pose,
+                                                    in, ro_m, rd_m, ctx->dt, allow_hit);
+        if ((vp_act & ED_VP_ACT_BAKE_REQUESTED) != 0u) {
+            (void)ed_ws_anim_bake_bcr(ctx->host, false, NULL);
+        }
+        float vp_sc = g_ws.hero_pos[3] > 0.001f ? g_ws.hero_pos[3] : 1.0f;
+        ed_vpaint_draw_cursor_3d(&g_vpaint, g_ws.hero_pos, vp_sc);
+        if (g_vpaint.hover.valid || g_vpaint.stroking) {
+            ed_ui_set_cursor_hint(ED_CURSOR_CROSSHAIR);
+            return;
+        }
     }
 
     /* ---- WEIGHT LENS: live raycast onto deformed mesh + brush/eyedropper ---- */
@@ -2830,6 +2854,23 @@ static void an_draw_tools_inspector(EdWsCtx *ctx) {
             break;
         default:
             break;
+    }
+
+    if (!g_vpaint_inited) {
+        ed_vpaint_init(&g_vpaint);
+        g_vpaint_inited = true;
+    }
+    EdVpaintPanelCtx vpctx = {
+        .user = ctx,
+        .on_before_edit = NULL,
+        .on_after_edit = NULL,
+        .show_bake_button = true,
+        .default_open = false,
+        .pad0 = 0u, .pad1 = 0u,
+    };
+    uint32_t vp_act = ed_vpaint_draw_panel(&g_vpaint, &g_ws.rig, &vpctx);
+    if ((vp_act & ED_VP_ACT_BAKE_REQUESTED) != 0u) {
+        (void)ed_ws_anim_bake_bcr(ctx ? ctx->host : NULL, false, NULL);
     }
 }
 

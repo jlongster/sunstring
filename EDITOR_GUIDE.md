@@ -214,7 +214,7 @@ Press `` ` `` in **either Play or Edit mode** (`⇧` + `` ` `` toggles compact 4
 ## 13. Command Palette (`⌘K`)
 
 Press `⌘K` from anywhere to fuzzy-jump across workspaces, tools, PIE, shaders, and story beats (MRU-ordered):
-- `>` **Commands & Tools:** workspaces, PIE, Undo/Redo, Save, Bake, **Materials Studio**, **Prefabs Library**, **Asset Browser**, **Pose Library**, **Replay Recorder**, **Profiler**, **AI FSM Graph**, **Anim Blend Graph**, **Story Quest Graph**, **Capture .gputrace**, World/Local, Grid Snap, Sim controls.
+- `>` **Commands & Tools:** workspaces, PIE, Undo/Redo, Save, Bake, **Materials Studio**, **Prefabs Library**, **Asset Browser**, **Pose Library**, **Replay Recorder**, **Profiler**, **AI FSM Graph**, **Anim Blend Graph**, **Story Quest Graph**, **Shader Code Editor**, **World Generator / Erosion**, **Wave & Formation Designer**, **Load Eclipse Caldera**, **Load Dawn Citadel**, **Capture .gputrace**, World/Local, Grid Snap, Sim controls.
 - `/` **Shaders:** Recompile Shaders + Debug Views `0–9` (Final Lit, Albedo, World Normal, Roughness, Metallic/AO, Depth, Shadow Cascade, GTAO, Emissive, Overdraw).
 - `#` **Story:** Jump to Chapters 1–5, Unlock All 6 Arrows, Spawn Dawn Army, Trigger 2-Faction Army Clash, Trigger Victory / Defeat.
 
@@ -255,3 +255,33 @@ Press `?` in-editor at any time for the live cheat sheet (validated conflict-fre
 | `K` | Insert Keyframe | `M` / `⇧M` | Toggle X-Mirror / Swap Mirror Pose |
 | `I` | Toggle Interval Edit | `H` / `C` | Onion Ghosts / Cycle-Check Ghosts |
 | ``⌥` `` | Toggle Curve Drawer | `V` | Handle Mode Menu |
+---
+
+## 15. Additional Studio Tools & macOS Packaging
+
+### Shader Code Editor (`⌘5 → Code`, `⌘K → Shader Code Editor`)
+- Live in-engine MSL 3.2 and C-header editor (`ed_shader_editor`) in an expanded `380 pt` bottom dock, opening `shaders/bow.metal` by default with a recursive, filterable `shaders/` file picker.
+- Virtualized monospace buffer with syntax highlighting, `⌘F` find, 64-step undo/redo, clipboard (`⌘C`/`⌘V`/`⌘X`), and a quick snippet menu (GGX tint, Fresnel rim, FBM noise, debug return).
+- `⌘S` performs an atomic save (`fsync` + rename) and triggers ShaderForge hot-reload; `sp_last_error` diagnostics populate inline gutter badges, scrollbar ticks, and a clickable diagnostic strip.
+- Headless capture: `--editor-shot shader_code`.
+
+### World Generator & Bonus Maps (`⌘1 → Gen`, `⌘K → World Generator / Erosion`)
+- Available as the **Gen** tab in both the right-hand **Inspector** and **Terrain Brush** panels (`ed_world_gen`), fully undoable via `⌘Z` / `⇧⌘Z` with platform, spawn, and arch protection masks.
+- Includes **hydraulic-droplet & thermal erosion**, **7 feature stamps** (Ridge, Plateau, Crater, Mesa, Valley Carve, Smooth All, Reset Deltas), **4 auto-biome PBR splat painters** (Lush Alpine, Scorched Eclipse, Autumn Gold, Frost-Kissed), and **auto-scatter** for forests and rocks.
+- **Level Presets** load `valley.json` (Solen Vale) plus the two bonus maps: **`eclipse_caldera.json`** (Eclipse Caldera, `⌘K → Load Eclipse Caldera`) and **`dawn_citadel.json`** (Dawn Citadel, `⌘K → Load Dawn Citadel`).
+- Headless capture: `--editor-shot world_gen`.
+
+### Wave & Formation Designer (`⌘6 → Waves`, `⌘K → Wave & Formation Designer`)
+- Visual encounter editor (`ed_wave_designer`) for up to 16 named wave presets stored atomically in `assets/levels/waves.json`.
+- Configures Rift & Dawn counts, auto-normalized 8-archetype composition sliders (6 Rift + 2 Dawn), **6 formations** (Line, Wedge, Pincer, Phalanx, Surround, Cavalry Flank), spawn center/radius/facing/seed/mood, a 2D top-down tactical preview (Local and draggable full-Valley modes), and 1-click **Spawn / Test Wave**.
+- Headless capture: `--editor-shot waves`.
+
+### Audio Oscilloscope, FFT & Loudness (`⌘6 Story`)
+- Lock-free, allocation-free 48 kHz visualizer (`ed_audio_viz`) embedded in the Story audio panel: zero-crossing-triggered stereo oscilloscope (Overlay/Split, Freeze), **32-band log-spaced spectrum analyzer** (512-point radix-2 FFT, Hann window, peak-hold caps), L/R VU/dBFS meters, K-weighted momentary (400 ms) & short-term (3 s) LUFS-approx readouts, and 1-click **Export 10s Preview WAV**.
+
+### Packaging `Sunstring.app` (`tools/package_app.sh`)
+Builds a double-clickable, ad-hoc-signed macOS bundle at `build/Sunstring.app` (using APFS `cp -c` clones for ~0 MB extra disk space, without modifying `build/bow_mac`), bundling `bow_mac`, `*.metallib`, `shaders.manifest.json`, `creatures.bcr`, `hud_atlas.bin` (if present), and `assets/`:
+
+```bash
+./tools/package_app.sh [--out PATH] [--icon PNG] [--version X.Y.Z] [--dry-run]
+```
