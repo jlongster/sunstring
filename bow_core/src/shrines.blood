@@ -1,0 +1,1953 @@
+/// SUNSTRING (bow v6) — Four order-independent Leyline Cleat-Shrines, 4th-Ring
+/// sunken Tarn prism (Astral-Rime), L1/L2 first-60s resonance lanterns,
+/// 10 discoverable Relics / Lore Monoliths, 10 s Overdrive burst, 3 hidden
+/// secrets, and guiding-wind target selector.
+///
+/// Zero std.Unsafe, zero warm-frame heap allocations, zero softlocks:
+/// every shrine is 100% solvable with `1` Starlight arrow alone.
+///
+/// Art direction: NO bright blue/cyan crystals!
+///   Corrupted / enemy / Orrery = charred obsidian, stained bone,
+///     blood-crimson, molten magma-ember, eclipse void.
+///   Player / purified / Dawn   = alabaster-ivory, burnished bronze,
+///     radiant sunlight-gold.
+namespace bow_core;
+
+// ============================================================================
+// 1. Shrine, Node, Relic, Secret & Guiding-Wind Constants
+// ============================================================================
+
+pub const SHRINE_HEARTH: u32          = 0u32 // Solar Flare + awakens Dawn allies
+pub const SHRINE_RIDGE: u32           = 1u32 // Gale Volley
+pub const SHRINE_TARN: u32            = 2u32 // Storm Arc
+pub const SHRINE_SPIRE: u32           = 3u32 // Rift Vortex
+pub const SHRINE_ALL_MASK: u32        = 0xFu32
+pub const SHRINE_NODES_PER: u32       = 3u32
+pub const SHRINE_NODE_FULL_MASK: u32  = 0x7u32
+
+// Fixed slot indices inside ShrineSystem.nodes[16] (BOW_MAX_SHRINE_NODES = 16).
+pub const SNODE_IDX_L1: u32           = 12u32
+pub const SNODE_IDX_L2: u32           = 13u32
+pub const SNODE_IDX_PRISM: u32        = 14u32
+pub const SNODE_IDX_UNUSED: u32       = 15u32
+pub const SNODE_SHRINE_NONE: u32      = 15u32 // 4-bit sentinel for world nodes
+
+// BowShrineNode.meta flags (bits 16..31, stored unshifted in helpers).
+pub const SNODE_FLAG_ACTIVE: u32      = 1u32 << 0u32
+pub const SNODE_FLAG_SEAM_OPEN: u32   = 1u32 << 1u32
+pub const SNODE_FLAG_LOCKED: u32      = 1u32 << 2u32
+pub const SNODE_FLAG_STALL_PULSE: u32 = 1u32 << 3u32
+pub const SNODE_FLAG_PRISM: u32       = 1u32 << 4u32
+pub const SNODE_FLAG_SUBMERGED: u32   = 1u32 << 5u32
+pub const SNODE_FLAG_AIRBORNE: u32    = 1u32 << 6u32
+
+// Lore IDs (mirrors assets/levels/lore.json, SYNTHESIS.md §1.4).
+pub const LORE_SHRINE_HEARTH: u32     = 10u32
+pub const LORE_SHRINE_RIDGE: u32      = 11u32
+pub const LORE_SHRINE_TARN: u32       = 12u32
+pub const LORE_SHRINE_SPIRE: u32      = 13u32
+pub const LORE_FOURTH_RING: u32       = 14u32
+pub const LORE_OPENING_STELE: u32     = 20u32
+pub const LORE_RELIC_BASE: u32        = 21u32 // 21..30 for R1..R10
+pub const LORE_SECRET_TRIAL: u32      = 40u32
+pub const LORE_SECRET_TARN: u32       = 41u32
+pub const LORE_SECRET_ECLIPSE: u32    = 42u32
+pub const LORE_SECRET_TENTH: u32      = 43u32
+
+// Spatial & anti-frustration tuning (SYNTHESIS.md §3.2–3.4).
+pub const SHRINE_PLAZA_R: f32         = 14.0f32
+pub const SHRINE_DISCOVER_R: f32      = 32.0f32
+pub const SHRINE_PUZZLE_SAFE_R: f32   = 20.0f32
+pub const SHRINE_SANCTUARY_R: f32     = 10.0f32
+pub const SHRINE_SANCTUARY_HPS: f32   = 8.0f32
+pub const SHRINE_CLEANSE_R: f32       = 18.0f32
+pub const SHRINE_NODE_SOFT_MAG: f32   = 0.35f32
+pub const SHRINE_CHARGE_BASE_S: f32   = 10.0f32
+pub const SHRINE_CHARGE_PERF_S: f32   = 12.0f32
+pub const SHRINE_CHARGE_BONUS_S: f32  = 2.5f32
+pub const SHRINE_CHARGE_MAX_S: f32    = 15.0f32
+pub const SHRINE_ASSIST_STEP_S: f32   = 1.5f32
+pub const SHRINE_ASSIST_CAP_S: f32    = 3.0f32
+pub const SHRINE_STALL_CHIME_S: f32   = 25.0f32
+
+// Purification choreography (0..5 s) + 10 s Overdrive (5..15 s).
+pub const SHRINE_PURIFY_HITSTOP_S: f32 = 0.040f32
+pub const SHRINE_BEAM_START_S: f32     = 0.25f32
+pub const SHRINE_BEAM_END_S: f32       = 1.60f32
+pub const SHRINE_CRACK_S: f32          = 1.60f32
+pub const SHRINE_PURIFY_DUR_S: f32     = 5.00f32
+pub const SHRINE_OVERDRIVE_S: f32      = 10.0f32
+pub const SHRINE_OVERDRIVE_CD_S: f32   = 0.35f32
+
+// Shrine-specific mechanics.
+pub const RIDGE_AIR_MIN_AGL: f32       = 4.5f32
+pub const RIDGE_CHIME_LIFT_VY: f32     = 6.0f32
+pub const HEARTH_RELIGHT_BURST_R: f32  = 5.0f32
+pub const HEARTH_RELIGHT_DMG: u32      = 110u32
+pub const HEARTH_NODE_BITES_MAX: f32   = 4.0f32
+pub const TARN_SHOCK_R: f32            = 6.5f32
+pub const TARN_SHOCK_DMG: u32          = 140u32
+pub const TARN_SHOCK_CD_S: f32         = 2.0f32
+pub const SPIRE_ORBIT_R: f32           = 10.5f32
+pub const SPIRE_ORBIT_OMEGA: f32       = 0.45f32
+pub const SPIRE_SEAM_OPEN_S: f32       = 3.0f32
+pub const SPIRE_SEAM_PERIOD_S: f32     = 4.5f32
+pub const SPIRE_VAELOR_HP: f32         = 2400.0f32
+
+// 4th Ring sunken Tarn prism (-11, -1.6 -> +2.8, -6).
+pub const PRISM_X: f32                 = -11.0f32
+pub const PRISM_Z: f32                 = -6.0f32
+pub const PRISM_Y_SUNKEN: f32          = -1.6f32
+pub const PRISM_Y_RISEN: f32           = 2.8f32
+pub const PRISM_RISE_DUR_S: f32        = 3.0f32
+
+// First-60s resonance lanterns L1 & L2 (SYNTHESIS.md §2.3).
+pub const LANTERN_L1_X: f32            = 3.2f32
+pub const LANTERN_L1_Y: f32            = 4.95f32
+pub const LANTERN_L1_Z: f32            = 16.0f32
+pub const LANTERN_L2_X: f32            = -1.5f32
+pub const LANTERN_L2_Y: f32            = 1.65f32
+pub const LANTERN_L2_Z: f32            = -2.0f32
+pub const LANTERN_HITSTOP_S: f32       = 0.018f32
+
+// Relics / Lore Monoliths (SYNTHESIS.md §3.3).
+pub const RELIC_ALL_MASK: u32          = 0x3FFu32
+pub const RELIC_PICKUP_R: f32          = 3.0f32
+pub const RELIC_HIT_R: f32             = 1.15f32
+pub const RELIC_DISCOVER_R: f32        = 22.0f32
+pub const RELIC_HITSTOP_S: f32         = 0.028f32
+pub const RELIC_TOAST_S: f32           = 2.8f32
+pub const RELIC_RIME_EARLY_COUNT: u32  = 6u32
+
+// Hidden secrets bitmask (SYNTHESIS.md §3.4).
+pub const SECRET_FOUR_RING_TRIAL: u32  = 1u32 << 0u32
+pub const SECRET_MIRROR_TARN: u32      = 1u32 << 1u32
+pub const SECRET_ECLIPSE_SYZYGY: u32   = 1u32 << 2u32
+pub const SECRET_TENTH_CHORD: u32      = 1u32 << 3u32
+pub const SECRET_TRIAL_WINDOW_S: f32   = 14.0f32
+pub const SECRET_TARN_WINDOW_S: f32    = 6.0f32
+pub const ECLIPSE_PLINTH_X: f32        = -30.6f32
+pub const ECLIPSE_PLINTH_Z: f32        = 28.4f32
+pub const ECLIPSE_PLINTH_R: f32        = 3.5f32
+
+// Guiding-wind timing & target kinds.
+pub const WIND_AUTO_IDLE_S: f32        = 12.0f32
+pub const WIND_CALL_DUR_S: f32         = 2.6f32
+pub const WIND_PILLAR_FLARE: f32       = 2.2f32
+
+pub const WIND_TARGET_NONE: u32        = 0u32
+pub const WIND_TARGET_LANTERN: u32     = 1u32
+pub const WIND_TARGET_SHRINE: u32      = 2u32
+pub const WIND_TARGET_PRISM: u32       = 3u32
+pub const WIND_TARGET_ORRERY: u32      = 4u32
+
+// Swept arrow hit kinds.
+pub const SHIT_NONE: u32               = 0u32
+pub const SHIT_NODE: u32               = 1u32
+pub const SHIT_LANTERN: u32            = 2u32
+pub const SHIT_PRISM: u32              = 3u32
+pub const SHIT_RELIC: u32              = 4u32
+
+// Per-tick event flags returned in ShrineStepOut.events.
+pub const SEVT_NONE: u32               = 0u32
+pub const SEVT_DISCOVERED: u32         = 1u32 << 0u32
+pub const SEVT_RITUAL_START: u32       = 1u32 << 1u32
+pub const SEVT_PURIFY_START: u32       = 1u32 << 2u32
+pub const SEVT_ORRERY_CRACK: u32       = 1u32 << 3u32
+pub const SEVT_OVERDRIVE_START: u32    = 1u32 << 4u32
+pub const SEVT_STALL_CHIME: u32        = 1u32 << 5u32
+pub const SEVT_RELIC_CLAIMED: u32      = 1u32 << 6u32
+pub const SEVT_RIME_ATTUNED: u32       = 1u32 << 7u32
+pub const SEVT_WIND_AUTO: u32          = 1u32 << 8u32
+pub const SEVT_DAWN_AWAKENED: u32      = 1u32 << 9u32
+pub const SEVT_AEGIS_TRIGGER: u32      = 1u32 << 10u32
+pub const SEVT_SECRET_FOUND: u32       = 1u32 << 11u32
+pub const SEVT_NODE_DECAYED: u32       = 1u32 << 12u32
+pub const SEVT_PRISM_RISING: u32       = 1u32 << 13u32
+
+// ============================================================================
+// 2. BowShrineNode.meta & BowShrine.flags Bitfield Helpers
+// ============================================================================
+
+pub fn snode_pack_meta(
+    shrine_id: u32,
+    kind: u32,
+    state: u32,
+    order: u32,
+    flags: u32,
+) -> u32 {
+    ((shrine_id & SNODE_SHRINE_MASK) << SNODE_SHRINE_SHIFT)
+        | ((kind & SNODE_KIND_MASK) << SNODE_KIND_SHIFT)
+        | ((state & SNODE_STATE_MASK) << SNODE_STATE_SHIFT)
+        | ((order & SNODE_ORDER_MASK) << SNODE_ORDER_SHIFT)
+        | ((flags & SNODE_FLAGS_MASK) << SNODE_FLAGS_SHIFT)
+}
+
+pub fn snode_shrine_id(meta: u32) -> u32 {
+    (meta >> SNODE_SHRINE_SHIFT) & SNODE_SHRINE_MASK
+}
+
+pub fn snode_kind(meta: u32) -> u32 {
+    (meta >> SNODE_KIND_SHIFT) & SNODE_KIND_MASK
+}
+
+pub fn snode_state(meta: u32) -> u32 {
+    (meta >> SNODE_STATE_SHIFT) & SNODE_STATE_MASK
+}
+
+pub fn snode_order(meta: u32) -> u32 {
+    (meta >> SNODE_ORDER_SHIFT) & SNODE_ORDER_MASK
+}
+
+pub fn snode_flags(meta: u32) -> u32 {
+    (meta >> SNODE_FLAGS_SHIFT) & SNODE_FLAGS_MASK
+}
+
+pub fn snode_with_state(meta: u32, state: u32) -> u32 {
+    let clear: u32 = (SNODE_STATE_MASK << SNODE_STATE_SHIFT) ^ 0xFFFF_FFFFu32
+    (meta & clear) | ((state & SNODE_STATE_MASK) << SNODE_STATE_SHIFT)
+}
+
+pub fn snode_with_flags(meta: u32, flags: u32) -> u32 {
+    let clear: u32 = (SNODE_FLAGS_MASK << SNODE_FLAGS_SHIFT) ^ 0xFFFF_FFFFu32
+    (meta & clear) | ((flags & SNODE_FLAGS_MASK) << SNODE_FLAGS_SHIFT)
+}
+
+pub fn shrine_fail_count(flags: u32) -> u32 {
+    (flags >> SHRINE_FAILS_SHIFT) & SHRINE_FAILS_MASK
+}
+
+pub fn shrine_inc_fails(flags: u32) -> u32 {
+    let cur: u32 = shrine_fail_count(flags)
+    let nxt: u32 = if cur < 255u32 { cur + 1u32 } else { 255u32 }
+    let clear: u32 = (SHRINE_FAILS_MASK << SHRINE_FAILS_SHIFT) ^ 0xFFFF_FFFFu32
+    (flags & clear) | (nxt << SHRINE_FAILS_SHIFT)
+}
+
+/// Invisible anti-frustration decay assist: +1.5 s after 2 timeouts, +3.0 s cap after 4.
+pub fn shrine_decay_assist_s(flags: u32) -> f32 {
+    let fails: u32 = shrine_fail_count(flags)
+    if fails >= 4u32 {
+        SHRINE_ASSIST_CAP_S
+    } else if fails >= 2u32 {
+        SHRINE_ASSIST_STEP_S
+    } else {
+        0.0f32
+    }
+}
+
+/// Popcount for small bitmasks (up to 16 bits).
+pub fn shrine_popcount16(mask: u32) -> u32 {
+    let m: u32 = mask & 0xFFFFu32
+    let c: u32 = 0u32
+    let i: u32 = 0u32
+    while i < 16u32 {
+        if ((m >> i) & 1u32) != 0u32 { c += 1u32 }
+        i += 1u32
+    }
+    c
+}
+
+/// Linear HDR leyline beam color (r, g, b) per shrine (0..3) and 4th Ring (4).
+/// Strictly obeys the mandatory art direction: NO bright blue/cyan crystals!
+pub fn shrine_beam_hdr(id: u32) -> (f32, f32, f32) {
+    if id == SHRINE_HEARTH {
+        (4.20f32, 1.85f32, 0.28f32) // radiant sunlight-gold / molten amber
+    } else if id == SHRINE_RIDGE {
+        (3.80f32, 3.30f32, 1.85f32) // alabaster-ivory / warm sunlit wind
+    } else if id == SHRINE_TARN {
+        (4.40f32, 2.75f32, 0.72f32) // burnished bronze-gold stormlight
+    } else if id == SHRINE_SPIRE {
+        (3.40f32, 0.55f32, 0.85f32) // eclipse blood-crimson / dark amber-violet
+    } else {
+        (3.50f32, 3.20f32, 2.55f32) // 4th Ring Astral-Rime: pale alabaster-ivory
+    }
+}
+
+/// Encounter & reward metadata for a shrine's Phase B ritual and 10 s Overdrive swarm.
+@repr(C, nopad) @derive(Copy)
+pub struct ShrineRitualSpec {
+    pub primary_arch: u32,
+    pub primary_count: u32,
+    pub secondary_arch: u32,
+    pub secondary_count: u32,
+    pub kill_goal: u32,
+    pub overdrive_swarm: u32,
+    pub dawn_sentinels: u32,
+    pub dawn_stags: u32,
+    pub hold_dur_s: f32,
+    pub boss_hp: f32,
+    pub leash_r: f32,
+    pub pad0: f32,
+}
+
+pub fn shrine_ritual_spec(id: u32) -> ShrineRitualSpec {
+    if id == SHRINE_HEARTH {
+        // Short wolf/beetle surge -> unlocks Solar Flare + awakens Dawn vanguard!
+        ShrineRitualSpec {
+            primary_arch: ecs_core.HORDE_ARCH_SKITTERER,
+            primary_count: 120u32,
+            secondary_arch: ecs_core.HORDE_ARCH_BEARER,
+            secondary_count: 14u32,
+            kill_goal: 24u32,
+            overdrive_swarm: 200u32,
+            dawn_sentinels: 12u32,
+            dawn_stags: 4u32,
+            hold_dur_s: 35.0f32,
+            boss_hp: 0.0f32,
+            leash_r: 26.0f32,
+            pad0: 0.0f32,
+        }
+    } else if id == SHRINE_RIDGE {
+        // Wyvern skirmish -> unlocks Gale Volley!
+        ShrineRitualSpec {
+            primary_arch: ecs_core.HORDE_ARCH_MANTA,
+            primary_count: 18u32,
+            secondary_arch: ecs_core.HORDE_ARCH_SKITTERER,
+            secondary_count: 40u32,
+            kill_goal: 12u32,
+            overdrive_swarm: 30u32,
+            dawn_sentinels: 8u32,
+            dawn_stags: 4u32,
+            hold_dur_s: 45.0f32,
+            boss_hp: 0.0f32,
+            leash_r: 32.0f32,
+            pad0: 0.0f32,
+        }
+    } else if id == SHRINE_TARN {
+        // Wendigo pack (3 x 10 s siphon pulses) -> unlocks Storm Arc!
+        ShrineRitualSpec {
+            primary_arch: ecs_core.HORDE_ARCH_STALKER,
+            primary_count: 20u32,
+            secondary_arch: ecs_core.HORDE_ARCH_SKITTERER,
+            secondary_count: 30u32,
+            kill_goal: 16u32,
+            overdrive_swarm: 140u32,
+            dawn_sentinels: 10u32,
+            dawn_stags: 4u32,
+            hold_dur_s: 30.0f32,
+            boss_hp: 0.0f32,
+            leash_r: 28.0f32,
+            pad0: 0.0f32,
+        }
+    } else {
+        // Guardian Behemoth Vaelor (2,400 HP) -> unlocks Rift Vortex!
+        ShrineRitualSpec {
+            primary_arch: ecs_core.HORDE_ARCH_COLOSSUS,
+            primary_count: 1u32,
+            secondary_arch: ecs_core.HORDE_ARCH_SKITTERER,
+            secondary_count: 16u32,
+            kill_goal: 1u32,
+            overdrive_swarm: 300u32,
+            dawn_sentinels: 14u32,
+            dawn_stags: 6u32,
+            hold_dur_s: 0.0f32, // defeated by slaying Vaelor
+            boss_hp: SPIRE_VAELOR_HP,
+            leash_r: 20.0f32,
+            pad0: 0.0f32,
+        }
+    }
+}
+
+// ============================================================================
+// 3. Query / Event Result Structs
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct ShrineHit {
+    pub kind: u32,      // SHIT_*
+    pub index: u32,     // node slot (0..14) or relic id (0..9)
+    pub shrine_id: u32, // 0..3 or BOW_INDEX_NONE
+    pub pad0: u32,
+    pub t: f32,         // segment parameter in [0, 1]
+    pub hx: f32,
+    pub hy: f32,
+    pub hz: f32,
+    pub nx: f32,
+    pub ny: f32,
+    pub nz: f32,
+    pub pad1: f32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct ShrineHitOutcome {
+    pub accepted: u32,       // 1 if state changed or pulse fired
+    pub events: u32,         // SEVT_* bitmask
+    pub sfx_cue: u32,        // SFX_*
+    pub shrine_id: u32,      // 0..3 or BOW_INDEX_NONE
+    pub relic_id: u32,       // 0..9 or BOW_INDEX_NONE
+    pub lore_id: u32,        // 0 if none
+    pub unlocked_arrow: u32, // ARROW_* or BOW_INDEX_NONE
+    pub burst_dmg: u32,      // e.g. Tarn water-shock (140) or Hearth relight (110)
+    pub burst_r: f32,        // meters (0 if no burst)
+    pub hitstop_s: f32,
+    pub lift_vy: f32,        // +6 m/s on airborne Ridge chime hit
+    pub pitch_step: f32,     // 0, 1, 2 harmonic step for D4->F#4->A4
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct ShrineStepOut {
+    pub events: u32,          // SEVT_* bitmask
+    pub shrine_id: u32,       // primary shrine involved or BOW_INDEX_NONE
+    pub relic_id: u32,        // newly claimed relic or BOW_INDEX_NONE
+    pub lore_id: u32,         // toast/lore id or 0
+    pub unlocked_arrow: u32,  // newly unlocked ARROW_* or BOW_INDEX_NONE
+    pub dawn_sentinels: u32,  // Dawn allies awakened this tick
+    pub dawn_stags: u32,
+    pub overdrive_swarm: u32, // joyful test-target swarm count when Overdrive opens
+    pub sanctuary_heal: f32,  // HP healed this tick by sanctuary aura
+    pub hitstop_s: f32,
+    pub bonus_score: u32,
+    pub full_restore: u32,    // 1 when purification grants 100% HP & Focus
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct WindTarget {
+    pub kind: u32, // WIND_TARGET_*
+    pub id: u32,   // lantern 0/1, shrine 0..3, or 0
+    pub active: u32,
+    pub pad0: u32,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub dist: f32,
+}
+
+// ============================================================================
+// 4. ShrineSystem State
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct ShrineSystem {
+    pub shrines: [BowShrine; 4],
+    pub nodes: [BowShrineNode; 16],
+    pub relics: [BowRelic; 10],
+    pub node_omega: [f32; 16],
+    pub node_cd: [f32; 16],
+    pub node_base_y: [f32; 16],
+    pub stall_timer: [f32; 4],
+    pub ritual_kills: [u32; 4],
+    pub ritual_boss_hp: [f32; 4],
+    pub crack_fired: [u32; 4],
+    pub aegis_fired: [u32; 4],
+    pub shrines_lit_mask: u32,
+    pub shrines_puz_mask: u32,
+    pub unlocked_arrow_mask: u32,
+    pub relics_mask: u32,
+    pub secrets_mask: u32,
+    pub active_shrine_idx: u32,
+    pub overdrive_arrow: u32,
+    pub overdrive_s: f32,
+    pub l1_lit: u32,
+    pub l2_lit: u32,
+    pub intro_done: u32,
+    pub rime_attuned: u32,
+    pub prism_rising: u32,
+    pub prism_t: f32,
+    pub spire_angle: f32,
+    pub time: f32,
+    pub wind_idle_s: f32,
+    pub wind_flare_s: f32,
+    pub cp_x: f32,
+    pub cp_y: f32,
+    pub cp_z: f32,
+    pub cp_yaw: f32,
+    pub dawn_awakened: u32,
+    pub dawn_total_sentinels: u32,
+    pub dawn_total_stags: u32,
+    pub trial_mask: u32,
+    pub trial_timer: f32,
+    pub orrery_hit_age: f32,
+    pub pad0: u32,
+    pub pad1: u32,
+}
+
+// ============================================================================
+// 5. Constructors & Layout
+// ============================================================================
+
+pub fn zero_shrine_hit() -> ShrineHit {
+    ShrineHit {
+        kind: SHIT_NONE, index: BOW_INDEX_NONE, shrine_id: BOW_INDEX_NONE, pad0: 0u32,
+        t: 2.0f32, hx: 0.0f32, hy: 0.0f32, hz: 0.0f32,
+        nx: 0.0f32, ny: 1.0f32, nz: 0.0f32, pad1: 0.0f32,
+    }
+}
+
+pub fn zero_shrine_hit_outcome() -> ShrineHitOutcome {
+    ShrineHitOutcome {
+        accepted: 0u32, events: SEVT_NONE, sfx_cue: SFX_NONE,
+        shrine_id: BOW_INDEX_NONE, relic_id: BOW_INDEX_NONE, lore_id: 0u32,
+        unlocked_arrow: BOW_INDEX_NONE, burst_dmg: 0u32,
+        burst_r: 0.0f32, hitstop_s: 0.0f32, lift_vy: 0.0f32, pitch_step: 0.0f32,
+    }
+}
+
+pub fn zero_shrine_step_out() -> ShrineStepOut {
+    ShrineStepOut {
+        events: SEVT_NONE, shrine_id: BOW_INDEX_NONE, relic_id: BOW_INDEX_NONE,
+        lore_id: 0u32, unlocked_arrow: BOW_INDEX_NONE,
+        dawn_sentinels: 0u32, dawn_stags: 0u32, overdrive_swarm: 0u32,
+        sanctuary_heal: 0.0f32, hitstop_s: 0.0f32, bonus_score: 0u32, full_restore: 0u32,
+    }
+}
+
+priv fn make_shrine(id: u32, x: f32, z: f32, yaw: f32, arrow: u32, lore: u32) -> BowShrine {
+    let th: f32 = terrain_height(x, z)
+    let py: f32 = if id == SHRINE_TARN && th < 0.21f32 { 0.21f32 } else { th }
+    BowShrine {
+        px: x, py: py, pz: z, radius: SHRINE_PLAZA_R,
+        yaw: yaw, progress: 0.0f32, purity: 0.0f32, beam_t: 0.0f32,
+        timer: 0.0f32, overdrive_s: 0.0f32,
+        id: id, phase: SHRINE_PHASE_DORMANT, node_mask: 0u32,
+        unlock_arrow: arrow, lore_id: lore, flags: 0u32,
+    }
+}
+
+priv fn make_node(
+    x: f32, y: f32, z: f32, r_hit: f32, hp: f32,
+    shrine_id: u32, kind: u32, order: u32, flags: u32,
+) -> BowShrineNode {
+    BowShrineNode {
+        px: x, py: y, pz: z, r_hit: r_hit,
+        yaw: 0.0f32, charge_s: 0.0f32, hp: hp,
+        meta: snode_pack_meta(shrine_id, kind, SNODE_STATE_IDLE, order, flags),
+    }
+}
+
+priv fn make_relic(id: u32, x: f32, y: f32, z: f32) -> BowRelic {
+    BowRelic {
+        px: x, py: y, pz: z, pickup_r: RELIC_PICKUP_R,
+        yaw: id.to_f32() * 0.6283185f32,
+        bob_phase: id.to_f32() * 0.91f32,
+        glow: 1.0f32,
+        hit_r: RELIC_HIT_R,
+        id: id,
+        kind: id,
+        lore_id: LORE_RELIC_BASE + id,
+        flags: 0u32,
+    }
+}
+
+priv fn wrap_tau_s(a: f32) -> f32 {
+    let x: f32 = a
+    while x >= TAU { x = x - TAU }
+    while x < 0.0f32 { x = x + TAU }
+    x
+}
+
+/// Initializes all 4 Cleat-Shrines, 12 shrine nodes, L1/L2 lanterns,
+/// the sunken 4th-Ring Tarn prism, and all 10 discoverable Relics.
+pub fn ShrineSystem.init() -> ShrineSystem {
+    let s0: BowShrine = make_shrine(SHRINE_HEARTH, 38.0f32, 14.0f32, -2.1f32, ARROW_SOLAR, LORE_SHRINE_HEARTH)
+    let s1: BowShrine = make_shrine(SHRINE_RIDGE, 42.0f32, -24.0f32, -1.1f32, ARROW_GALE, LORE_SHRINE_RIDGE)
+    let s2: BowShrine = make_shrine(SHRINE_TARN, -11.0f32, -20.0f32, 0.35f32, ARROW_STORM, LORE_SHRINE_TARN)
+    let s3: BowShrine = make_shrine(SHRINE_SPIRE, -42.0f32, -34.0f32, 1.25f32, ARROW_VORTEX, LORE_SHRINE_SPIRE)
+
+    let empty_n: BowShrineNode = make_node(0.0f32, -100.0f32, 0.0f32, 0.0f32, 0.0f32, SNODE_SHRINE_NONE, SNODE_KIND_PYLON, 0u32, 0u32)
+    let nodes: [BowShrineNode; 16] = [empty_n; 16]
+    let omega: [f32; 16] = [0.0f32; 16]
+    let base_y: [f32; 16] = [0.0f32; 16]
+
+    // S0 Hearth-Cleat: 3 spinning gilded sun-braziers (SYNTHESIS.md §3.2).
+    let h0y: f32 = terrain_height(47.5f32, 14.0f32) + 2.2f32
+    let h1y: f32 = terrain_height(33.3f32, 22.2f32) + 2.2f32
+    let h2y: f32 = terrain_height(33.3f32, 5.8f32) + 2.2f32
+    nodes[0u64] = make_node(47.5f32, h0y, 14.0f32, 1.35f32, HEARTH_NODE_BITES_MAX, SHRINE_HEARTH, SNODE_KIND_BRAZIER, 0u32, SNODE_FLAG_ACTIVE)
+    nodes[1u64] = make_node(33.3f32, h1y, 22.2f32, 1.35f32, HEARTH_NODE_BITES_MAX, SHRINE_HEARTH, SNODE_KIND_BRAZIER, 1u32, SNODE_FLAG_ACTIVE)
+    nodes[2u64] = make_node(33.3f32, h2y, 5.8f32, 1.35f32, HEARTH_NODE_BITES_MAX, SHRINE_HEARTH, SNODE_KIND_BRAZIER, 2u32, SNODE_FLAG_ACTIVE)
+    omega[0u64] = 0.85f32
+    omega[1u64] = -1.05f32
+    omega[2u64] = 1.20f32
+
+    // S1 Ridge-Cleat: 3 elevated floating wind-chime pylons above updrafts U1..U3.
+    nodes[3u64] = make_node(35.0f32, 15.5f32, -20.0f32, 1.45f32, 1.0f32, SHRINE_RIDGE, SNODE_KIND_CHIME, 0u32, SNODE_FLAG_ACTIVE | SNODE_FLAG_AIRBORNE)
+    nodes[4u64] = make_node(48.0f32, 18.0f32, -18.0f32, 1.45f32, 1.0f32, SHRINE_RIDGE, SNODE_KIND_CHIME, 1u32, SNODE_FLAG_ACTIVE | SNODE_FLAG_AIRBORNE)
+    nodes[5u64] = make_node(43.0f32, 20.5f32, -32.0f32, 1.45f32, 1.0f32, SHRINE_RIDGE, SNODE_KIND_CHIME, 2u32, SNODE_FLAG_ACTIVE | SNODE_FLAG_AIRBORNE)
+    omega[3u64] = 0.65f32
+    omega[4u64] = -0.80f32
+    omega[5u64] = 0.95f32
+
+    // S2 Tarn-Cleat: 3 pond-side submerged/shoreline pylons (P_E, P_W, P_N).
+    nodes[6u64] = make_node(-2.0f32, 0.75f32, -5.0f32, 1.35f32, 1.0f32, SHRINE_TARN, SNODE_KIND_PYLON, 0u32, SNODE_FLAG_ACTIVE | SNODE_FLAG_SUBMERGED)
+    nodes[7u64] = make_node(-18.0f32, 0.75f32, -6.0f32, 1.35f32, 1.0f32, SHRINE_TARN, SNODE_KIND_PYLON, 1u32, SNODE_FLAG_ACTIVE | SNODE_FLAG_SUBMERGED)
+    nodes[8u64] = make_node(-12.0f32, 0.75f32, -13.0f32, 1.35f32, 1.0f32, SHRINE_TARN, SNODE_KIND_PYLON, 2u32, SNODE_FLAG_ACTIVE | SNODE_FLAG_SUBMERGED)
+    omega[6u64] = 0.40f32
+    omega[7u64] = -0.40f32
+    omega[8u64] = 0.55f32
+
+    // S3 Spire-Cleat: 3 orbiting obsidian corruption tethers (R = 10.5 m, omega = 0.45).
+    let sy_orb: f32 = if s3.py + 2.5f32 > 7.5f32 { s3.py + 2.5f32 } else { 7.5f32 }
+    let k: u32 = 0u32
+    while k < 3u32 {
+        let ang: f32 = k.to_f32() * (TAU / 3.0f32)
+        let nx: f32 = s3.px + ang.cos() * SPIRE_ORBIT_R
+        let nz: f32 = s3.pz + ang.sin() * SPIRE_ORBIT_R
+        let idx: u64 = (9u32 + k).to_u64()
+        nodes[idx] = make_node(nx, sy_orb, nz, 1.35f32, 2.0f32, SHRINE_SPIRE, SNODE_KIND_NAIL, k, SNODE_FLAG_ACTIVE | SNODE_FLAG_SEAM_OPEN)
+        omega[idx] = 1.10f32
+        k += 1u32
+    }
+
+    // L1 & L2 first-60s resonance lanterns (SYNTHESIS.md §2.3).
+    nodes[SNODE_IDX_L1.to_u64()] = make_node(LANTERN_L1_X, LANTERN_L1_Y, LANTERN_L1_Z, 1.15f32, 1.0f32, SNODE_SHRINE_NONE, SNODE_KIND_LANTERN, 0u32, SNODE_FLAG_ACTIVE)
+    nodes[SNODE_IDX_L2.to_u64()] = make_node(LANTERN_L2_X, LANTERN_L2_Y, LANTERN_L2_Z, 1.15f32, 1.0f32, SNODE_SHRINE_NONE, SNODE_KIND_LANTERN, 1u32, SNODE_FLAG_ACTIVE)
+    omega[SNODE_IDX_L1.to_u64()] = 0.90f32
+    omega[SNODE_IDX_L2.to_u64()] = -0.75f32
+
+    // 4th Ring sunken Tarn prism (rises from -1.6 m to +2.8 m when 4/4 unbound or 6/10 relics).
+    nodes[SNODE_IDX_PRISM.to_u64()] = make_node(PRISM_X, PRISM_Y_SUNKEN, PRISM_Z, 1.50f32, 1.0f32, SNODE_SHRINE_NONE, SNODE_KIND_MIRROR, 2u32, SNODE_FLAG_PRISM | SNODE_FLAG_SUBMERGED)
+    omega[SNODE_IDX_PRISM.to_u64()] = 0.50f32
+
+    let bi: u32 = 0u32
+    while bi < BOW_MAX_SHRINE_NODES {
+        base_y[bi.to_u64()] = nodes[bi.to_u64()].py
+        bi += 1u32
+    }
+
+    // 10 discoverable Relics / Lore Monoliths (SYNTHESIS.md §3.3).
+    // Tower deck heights match platforms.blood (T1 +5.2, T2 +4.6, T5 +5.2).
+    let t1_top: f32 = terrain_height(13.0f32, 23.0f32) + 5.2f32
+    let t2_top: f32 = terrain_height(-14.0f32, 21.0f32) + 4.6f32
+    let t5_top: f32 = terrain_height(6.5f32, -13.0f32) + 5.2f32
+
+    let r0: BowRelic = make_relic(0u32, 13.0f32, t1_top + 1.3f32, 25.6f32)                         // R1 Twin-String
+    let r1: BowRelic = make_relic(1u32, -14.0f32, t2_top + 1.3f32, 18.8f32)                        // R2 Gale Stride
+    let r2: BowRelic = make_relic(2u32, -24.0f32, terrain_height(-24.0f32, -18.5f32) + 1.2f32, -18.5f32) // R3 Starlight Siphon
+    let r3: BowRelic = make_relic(3u32, 54.0f32, terrain_height(54.0f32, 28.0f32) + 1.4f32, 28.0f32)     // R4 Zephyr Quiver
+    let r4: BowRelic = make_relic(4u32, 56.0f32, terrain_height(56.0f32, -42.0f32) + 1.5f32, -42.0f32)   // R5 Sunfire Heart
+    let r5: BowRelic = make_relic(5u32, 6.5f32, t5_top + 1.3f32, -13.0f32)                         // R6 Tempest Echo
+    let r6: BowRelic = make_relic(6u32, -48.0f32, terrain_height(-48.0f32, 16.0f32) + 1.6f32, 16.0f32)   // R7 Vortex Lens
+    let r7: BowRelic = make_relic(7u32, -6.0f32, terrain_height(-6.0f32, 60.0f32) + 1.4f32, 60.0f32)     // R8 Ironwood Spine
+    let r8: BowRelic = make_relic(8u32, 18.0f32, terrain_height(18.0f32, -74.0f32) + 1.6f32, -74.0f32)   // R9 Helion Pendulum
+    let r9: BowRelic = make_relic(9u32, 0.0f32, 14.9f32, -48.0f32)                                 // R10 Solstice Prism
+
+    ShrineSystem {
+        shrines: [s0, s1, s2, s3],
+        nodes: nodes,
+        relics: [r0, r1, r2, r3, r4, r5, r6, r7, r8, r9],
+        node_omega: omega,
+        node_cd: [0.0f32; 16],
+        node_base_y: base_y,
+        stall_timer: [0.0f32; 4],
+        ritual_kills: [0u32; 4],
+        ritual_boss_hp: [0.0f32, 0.0f32, 0.0f32, SPIRE_VAELOR_HP],
+        crack_fired: [0u32; 4],
+        aegis_fired: [0u32; 4],
+        shrines_lit_mask: 0u32,
+        shrines_puz_mask: 0u32,
+        unlocked_arrow_mask: 1u32 << ARROW_STARLIGHT,
+        relics_mask: 0u32,
+        secrets_mask: 0u32,
+        active_shrine_idx: BOW_INDEX_NONE,
+        overdrive_arrow: BOW_INDEX_NONE,
+        overdrive_s: 0.0f32,
+        l1_lit: 0u32,
+        l2_lit: 0u32,
+        intro_done: 0u32,
+        rime_attuned: 0u32,
+        prism_rising: 0u32,
+        prism_t: 0.0f32,
+        spire_angle: 0.0f32,
+        time: 0.0f32,
+        wind_idle_s: 0.0f32,
+        wind_flare_s: 0.0f32,
+        cp_x: SPAWN_X,
+        cp_y: terrain_height(SPAWN_X, SPAWN_Z),
+        cp_z: SPAWN_Z,
+        cp_yaw: 0.0f32,
+        dawn_awakened: 0u32,
+        dawn_total_sentinels: 0u32,
+        dawn_total_stags: 0u32,
+        trial_mask: 0u32,
+        trial_timer: 0.0f32,
+        orrery_hit_age: 999.0f32,
+        pad0: 0u32,
+        pad1: 0u32,
+    }
+}
+
+// ============================================================================
+// 6. Swept Segment Hit Testing (`trace_arrow_vs_nodes`)
+// ============================================================================
+
+priv fn shrine_seg_sphere_t(
+    p0x: f32, p0y: f32, p0z: f32,
+    dx: f32, dy: f32, dz: f32,
+    cx: f32, cy: f32, cz: f32,
+    r: f32,
+) -> f32 {
+    if r <= 0.0f32 { return -1.0f32 }
+    let ox: f32 = p0x - cx
+    let oy: f32 = p0y - cy
+    let oz: f32 = p0z - cz
+    let c: f32 = ox * ox + oy * oy + oz * oz - r * r
+    if c <= 0.0f32 { return 0.0f32 }
+    let a: f32 = dx * dx + dy * dy + dz * dz
+    if a <= 0.00000001f32 { return -1.0f32 }
+    let b: f32 = ox * dx + oy * dy + oz * dz
+    if b >= 0.0f32 { return -1.0f32 }
+    let disc: f32 = b * b - a * c
+    if disc < 0.0f32 { return -1.0f32 }
+    let t: f32 = (-b - disc.sqrt()) / a
+    if t >= 0.0f32 && t <= 1.0f32 { t } else { -1.0f32 }
+}
+
+priv fn build_hit(
+    kind: u32, index: u32, shrine_id: u32, t: f32,
+    p0x: f32, p0y: f32, p0z: f32,
+    dx: f32, dy: f32, dz: f32,
+    cx: f32, cy: f32, cz: f32,
+) -> ShrineHit {
+    let hx: f32 = p0x + dx * t
+    let hy: f32 = p0y + dy * t
+    let hz: f32 = p0z + dz * t
+    let rx: f32 = hx - cx
+    let ry: f32 = hy - cy
+    let rz: f32 = hz - cz
+    let rl: f32 = (rx * rx + ry * ry + rz * rz).sqrt()
+    let inv: f32 = if rl > 0.0001f32 { 1.0f32 / rl } else { 0.0f32 }
+    ShrineHit {
+        kind: kind, index: index, shrine_id: shrine_id, pad0: 0u32,
+        t: t, hx: hx, hy: hy, hz: hz,
+        nx: if rl > 0.0001f32 { rx * inv } else { 0.0f32 },
+        ny: if rl > 0.0001f32 { ry * inv } else { 1.0f32 },
+        nz: if rl > 0.0001f32 { rz * inv } else { 0.0f32 },
+        pad1: 0.0f32,
+    }
+}
+
+priv fn node_is_shootable(s: ShrineSystem, idx: u32) -> bool {
+    let n: BowShrineNode = s.nodes[idx.to_u64()]
+    let fl: u32 = snode_flags(n.meta)
+    if (fl & SNODE_FLAG_ACTIVE) == 0u32 { return false }
+    let st: u32 = snode_state(n.meta)
+    if idx == SNODE_IDX_L1 || idx == SNODE_IDX_L2 {
+        return st != SNODE_STATE_LIT
+    }
+    if idx == SNODE_IDX_PRISM {
+        return s.prism_rising != 0u32 && s.rime_attuned == 0u32
+    }
+    let sid: u32 = snode_shrine_id(n.meta)
+    if sid >= BOW_MAX_SHRINES { return false }
+    let ph: u32 = s.shrines[sid.to_u64()].phase
+    if ph == SHRINE_PHASE_PURIFYING || ph == SHRINE_PHASE_LIT { return false }
+    if ph == SHRINE_PHASE_RITUAL {
+        // Hearth dimmed braziers can be relit; Tarn live pylons can be shot for water-shock.
+        if sid == SHRINE_HEARTH { return st == SNODE_STATE_IDLE }
+        if sid == SHRINE_TARN { return s.node_cd[idx.to_u64()] <= 0.0f32 }
+        return false
+    }
+    // Phase A (or DORMANT/DISCOVERED: shooting from afar activates the shrine!).
+    st != SNODE_STATE_BROKEN && st != SNODE_STATE_LIT
+}
+
+/// Swept arrow segment `p0 -> p1` against all active shootable shrine nodes,
+/// L1/L2 resonance lanterns, the rising 4th-Ring prism, and uncollected relics
+/// (`hit_r = 1.15 m`). `soft_pad` adds optional aim-magnet padding (e.g. `0.35 m`).
+pub fn trace_arrow_vs_nodes(
+    s: ShrineSystem,
+    p0x: f32, p0y: f32, p0z: f32,
+    p1x: f32, p1y: f32, p1z: f32,
+    soft_pad: f32,
+) -> ShrineHit {
+    let dx: f32 = p1x - p0x
+    let dy: f32 = p1y - p0y
+    let dz: f32 = p1z - p0z
+    let pad: f32 = soft_pad.clamp(0.0f32, 2.0f32)
+    let best: ShrineHit = zero_shrine_hit()
+
+    let i: u32 = 0u32
+    while i < SNODE_IDX_UNUSED {
+        if node_is_shootable(s, i) {
+            let n: BowShrineNode = s.nodes[i.to_u64()]
+            let t: f32 = shrine_seg_sphere_t(p0x, p0y, p0z, dx, dy, dz, n.px, n.py, n.pz, n.r_hit + pad)
+            if t >= 0.0f32 && t < best.t {
+                let hk: u32 = if i == SNODE_IDX_L1 || i == SNODE_IDX_L2 {
+                    SHIT_LANTERN
+                } else if i == SNODE_IDX_PRISM {
+                    SHIT_PRISM
+                } else {
+                    SHIT_NODE
+                }
+                let sid_raw: u32 = snode_shrine_id(n.meta)
+                let sid: u32 = if sid_raw < BOW_MAX_SHRINES { sid_raw } else { BOW_INDEX_NONE }
+                best = build_hit(hk, i, sid, t, p0x, p0y, p0z, dx, dy, dz, n.px, n.py, n.pz)
+            }
+        }
+        i += 1u32
+    }
+
+    let r: u32 = 0u32
+    while r < BOW_MAX_RELICS {
+        let rel: BowRelic = s.relics[r.to_u64()]
+        if (rel.flags & RELIC_FLAG_COLLECTED) == 0u32 {
+            let t: f32 = shrine_seg_sphere_t(p0x, p0y, p0z, dx, dy, dz, rel.px, rel.py, rel.pz, rel.hit_r)
+            if t >= 0.0f32 && t < best.t {
+                best = build_hit(SHIT_RELIC, r, BOW_INDEX_NONE, t, p0x, p0y, p0z, dx, dy, dz, rel.px, rel.py, rel.pz)
+            }
+        }
+        r += 1u32
+    }
+
+    best
+}
+
+pub fn ShrineSystem.trace_arrow_vs_nodes(
+    s: ShrineSystem,
+    p0x: f32, p0y: f32, p0z: f32,
+    p1x: f32, p1y: f32, p1z: f32,
+    soft_pad: f32,
+) -> ShrineHit {
+    trace_arrow_vs_nodes(s, p0x, p0y, p0z, p1x, p1y, p1z, soft_pad)
+}
+
+// ============================================================================
+// 7. Internal Transitions (Prism, Relic Claim, Ritual Start, Purification)
+// ============================================================================
+
+priv fn begin_prism_rise(mut s: ShrineSystem) -> u32 {
+    if s.prism_rising != 0u32 || s.rime_attuned != 0u32 { return SEVT_NONE }
+    s.prism_rising = 1u32
+    let pi: u64 = SNODE_IDX_PRISM.to_u64()
+    let fl: u32 = snode_flags(s.nodes[pi].meta) | SNODE_FLAG_ACTIVE
+    s.nodes[pi].meta = snode_with_flags(s.nodes[pi].meta, fl)
+    s.nodes[pi].meta = snode_with_state(s.nodes[pi].meta, SNODE_STATE_CHARGED)
+    SEVT_PRISM_RISING
+}
+
+priv fn finish_rime_attune(mut s: ShrineSystem) -> u32 {
+    if s.rime_attuned != 0u32 { return SEVT_NONE }
+    s.rime_attuned = 1u32
+    s.prism_rising = 1u32
+    s.prism_t = 1.0f32
+    s.unlocked_arrow_mask = s.unlocked_arrow_mask | (1u32 << ARROW_RIME)
+    let pi: u64 = SNODE_IDX_PRISM.to_u64()
+    s.nodes[pi].py = PRISM_Y_RISEN
+    let fl: u32 = (snode_flags(s.nodes[pi].meta) | SNODE_FLAG_ACTIVE) & (SNODE_FLAG_SUBMERGED ^ 0xFFFF_FFFFu32)
+    s.nodes[pi].meta = snode_with_flags(s.nodes[pi].meta, fl)
+    s.nodes[pi].meta = snode_with_state(s.nodes[pi].meta, SNODE_STATE_LIT)
+    s.wind_idle_s = 0.0f32
+    SEVT_RIME_ATTUNED
+}
+
+priv fn claim_relic_internal(mut s: ShrineSystem, id: u32) -> u32 {
+    if id >= BOW_MAX_RELICS { return SEVT_NONE }
+    let ri: u64 = id.to_u64()
+    if (s.relics[ri].flags & RELIC_FLAG_COLLECTED) != 0u32 { return SEVT_NONE }
+    s.relics[ri].flags = s.relics[ri].flags | RELIC_FLAG_COLLECTED | RELIC_FLAG_DISCOVERED
+    s.relics[ri].glow = 0.0f32
+    s.relics_mask = s.relics_mask | (1u32 << id)
+    s.wind_idle_s = 0.0f32
+    let ev: u32 = SEVT_RELIC_CLAIMED
+    let cnt: u32 = shrine_popcount16(s.relics_mask)
+    if cnt >= RELIC_RIME_EARLY_COUNT && s.rime_attuned == 0u32 {
+        ev = ev | begin_prism_rise(mut s)
+    }
+    if s.relics_mask == RELIC_ALL_MASK && (s.secrets_mask & SECRET_TENTH_CHORD) == 0u32 {
+        s.secrets_mask = s.secrets_mask | SECRET_TENTH_CHORD
+        ev = ev | SEVT_SECRET_FOUND
+    }
+    ev
+}
+
+priv fn start_ritual(mut s: ShrineSystem, sid: u32) {
+    let si: u64 = sid.to_u64()
+    let sh: BowShrine = s.shrines[si]
+    let spec: ShrineRitualSpec = shrine_ritual_spec(sid)
+    s.shrines[si].phase = SHRINE_PHASE_RITUAL
+    s.shrines[si].node_mask = SHRINE_NODE_FULL_MASK
+    s.shrines[si].progress = 0.0f32
+    s.shrines[si].timer = 0.0f32
+    s.shrines[si].flags = sh.flags | SHRINE_FLAG_PUZ_DONE | SHRINE_FLAG_CHECKPOINT
+    s.shrines_puz_mask = s.shrines_puz_mask | (1u32 << sid)
+    s.stall_timer[si] = 0.0f32
+    s.ritual_kills[si] = 0u32
+    s.ritual_boss_hp[si] = spec.boss_hp
+    s.aegis_fired[si] = 0u32
+    s.active_shrine_idx = sid
+    s.wind_idle_s = 0.0f32
+
+    // Save Phase A -> Phase B checkpoint slightly south/outward of the altar.
+    s.cp_x = sh.px
+    s.cp_y = sh.py
+    s.cp_z = sh.pz + 5.0f32
+    s.cp_yaw = sh.yaw
+
+    // Lock all 3 nodes into their lit/broken state and clear stall pulses.
+    let base: u32 = sid * SHRINE_NODES_PER
+    let k: u32 = 0u32
+    while k < SHRINE_NODES_PER {
+        let ni: u64 = (base + k).to_u64()
+        let fl: u32 = (snode_flags(s.nodes[ni].meta) | SNODE_FLAG_LOCKED) & (SNODE_FLAG_STALL_PULSE ^ 0xFFFF_FFFFu32)
+        let st: u32 = if sid == SHRINE_SPIRE { SNODE_STATE_BROKEN } else { SNODE_STATE_LIT }
+        s.nodes[ni].meta = snode_with_flags(s.nodes[ni].meta, fl)
+        s.nodes[ni].meta = snode_with_state(s.nodes[ni].meta, st)
+        s.nodes[ni].charge_s = SHRINE_CHARGE_MAX_S
+        if sid == SHRINE_HEARTH { s.nodes[ni].hp = HEARTH_NODE_BITES_MAX }
+        k += 1u32
+    }
+}
+
+priv fn start_purifying(mut s: ShrineSystem, sid: u32, mut out: ShrineStepOut) {
+    let si: u64 = sid.to_u64()
+    let sh: BowShrine = s.shrines[si]
+    if sh.phase == SHRINE_PHASE_PURIFYING || sh.phase == SHRINE_PHASE_LIT { return }
+    let spec: ShrineRitualSpec = shrine_ritual_spec(sid)
+    s.shrines[si].phase = SHRINE_PHASE_PURIFYING
+    s.shrines[si].timer = 0.0f32
+    s.shrines[si].progress = 1.0f32
+    s.shrines[si].purity = 0.05f32
+    s.shrines[si].beam_t = 0.0f32
+    s.shrines[si].flags = sh.flags | SHRINE_FLAG_PUZ_DONE | SHRINE_FLAG_CHECKPOINT
+    s.shrines_puz_mask = s.shrines_puz_mask | (1u32 << sid)
+    s.shrines_lit_mask = s.shrines_lit_mask | (1u32 << sid)
+    s.unlocked_arrow_mask = s.unlocked_arrow_mask | (1u32 << sh.unlock_arrow)
+    s.crack_fired[si] = 0u32
+    s.wind_idle_s = 0.0f32
+    s.intro_done = 1u32
+
+    // Update checkpoint to the newly purified sanctuary.
+    s.cp_x = sh.px
+    s.cp_y = sh.py
+    s.cp_z = sh.pz + 4.0f32
+    s.cp_yaw = sh.yaw
+
+    // Awaken / reinforce allied Dawn army (alabaster-ivory, burnished bronze, sunlight-gold).
+    s.dawn_awakened = 1u32
+    s.dawn_total_sentinels += spec.dawn_sentinels
+    s.dawn_total_stags += spec.dawn_stags
+
+    out.events = out.events | SEVT_PURIFY_START | SEVT_DAWN_AWAKENED
+    out.shrine_id = sid
+    out.lore_id = sh.lore_id
+    out.unlocked_arrow = sh.unlock_arrow
+    out.dawn_sentinels += spec.dawn_sentinels
+    out.dawn_stags += spec.dawn_stags
+    out.hitstop_s = SHRINE_PURIFY_HITSTOP_S
+    out.full_restore = 1u32
+
+    // 4/4 resonance: raise the sunken 4th-Ring Tarn prism to attune Astral-Rime!
+    if s.shrines_lit_mask == SHRINE_ALL_MASK {
+        out.events = out.events | begin_prism_rise(mut s)
+    }
+}
+
+priv fn recompute_node_mask(s: ShrineSystem, sid: u32) -> u32 {
+    let base: u32 = sid * SHRINE_NODES_PER
+    let mask: u32 = 0u32
+    let k: u32 = 0u32
+    while k < SHRINE_NODES_PER {
+        let st: u32 = snode_state(s.nodes[(base + k).to_u64()].meta)
+        if st == SNODE_STATE_CHARGED || st == SNODE_STATE_LIT || st == SNODE_STATE_BROKEN {
+            mask = mask | (1u32 << k)
+        }
+        k += 1u32
+    }
+    mask
+}
+
+// ============================================================================
+// 8. Applying Arrow Hits, Ritual Progress, Secrets & Respawn
+// ============================================================================
+
+/// Applies a hit returned by `trace_arrow_vs_nodes`.
+/// Works identically with `ARROW_STARLIGHT` (0) or any unlocked arrow.
+pub fn ShrineSystem.apply_arrow_hit(
+    mut s: ShrineSystem,
+    hit: ShrineHit,
+    arrow_kind: u32,
+    is_perfect: bool,
+    player_y: f32,
+) -> ShrineHitOutcome {
+    let out: ShrineHitOutcome = zero_shrine_hit_outcome()
+    if hit.kind == SHIT_NONE { return out }
+
+    if hit.kind == SHIT_RELIC {
+        let ev: u32 = claim_relic_internal(mut s, hit.index)
+        if ev != SEVT_NONE {
+            out.accepted = 1u32
+            out.events = ev
+            out.sfx_cue = SFX_RELIC
+            out.relic_id = hit.index
+            out.lore_id = LORE_RELIC_BASE + hit.index
+            out.hitstop_s = RELIC_HITSTOP_S
+        }
+        return out
+    }
+
+    if hit.kind == SHIT_LANTERN {
+        if hit.index != SNODE_IDX_L1 && hit.index != SNODE_IDX_L2 { return out }
+        let ni: u64 = hit.index.to_u64()
+        if snode_state(s.nodes[ni].meta) == SNODE_STATE_LIT { return out }
+        s.nodes[ni].meta = snode_with_state(s.nodes[ni].meta, SNODE_STATE_LIT)
+        s.nodes[ni].charge_s = 1.0f32
+        if hit.index == SNODE_IDX_L1 { s.l1_lit = 1u32 } else { s.l2_lit = 1u32 }
+        s.wind_idle_s = 0.0f32
+        out.accepted = 1u32
+        out.sfx_cue = SFX_LANTERN
+        out.hitstop_s = LANTERN_HITSTOP_S
+        out.pitch_step = if hit.index == SNODE_IDX_L1 { 0.0f32 } else { 1.0f32 }
+        return out
+    }
+
+    if hit.kind == SHIT_PRISM {
+        if s.prism_rising != 0u32 && s.rime_attuned == 0u32 {
+            out.accepted = 1u32
+            out.events = finish_rime_attune(mut s)
+            out.sfx_cue = SFX_SHRINE_PURIFY
+            out.lore_id = LORE_FOURTH_RING
+            out.unlocked_arrow = ARROW_RIME
+            out.hitstop_s = SHRINE_PURIFY_HITSTOP_S
+        }
+        return out
+    }
+
+    if hit.index >= 12u32 { return out }
+    let ni: u64 = hit.index.to_u64()
+    let sid: u32 = snode_shrine_id(s.nodes[ni].meta)
+    if sid >= BOW_MAX_SHRINES { return out }
+    let si: u64 = sid.to_u64()
+    let ph: u32 = s.shrines[si].phase
+    if ph == SHRINE_PHASE_PURIFYING || ph == SHRINE_PHASE_LIT { return out }
+
+    out.shrine_id = sid
+
+    // Phase B interactive node shots (Hearth relight / Tarn water-shock).
+    if ph == SHRINE_PHASE_RITUAL {
+        if sid == SHRINE_HEARTH && snode_state(s.nodes[ni].meta) == SNODE_STATE_IDLE {
+            s.nodes[ni].meta = snode_with_state(s.nodes[ni].meta, SNODE_STATE_LIT)
+            s.nodes[ni].hp = HEARTH_NODE_BITES_MAX
+            s.nodes[ni].charge_s = SHRINE_CHARGE_MAX_S
+            out.accepted = 1u32
+            out.sfx_cue = SFX_SHRINE_NODE
+            out.burst_r = HEARTH_RELIGHT_BURST_R
+            out.burst_dmg = HEARTH_RELIGHT_DMG
+        } else if sid == SHRINE_TARN && s.node_cd[ni] <= 0.0f32 {
+            s.node_cd[ni] = TARN_SHOCK_CD_S
+            out.accepted = 1u32
+            out.sfx_cue = SFX_WATER_SHOCK
+            out.burst_r = TARN_SHOCK_R
+            out.burst_dmg = TARN_SHOCK_DMG
+        }
+        return out
+    }
+
+    // Shooting a node from afar seamlessly enters PUZZLE phase.
+    if ph == SHRINE_PHASE_DORMANT {
+        out.events = out.events | SEVT_DISCOVERED
+    }
+    s.shrines[si].phase = SHRINE_PHASE_PUZZLE
+    s.active_shrine_idx = sid
+    s.stall_timer[si] = 0.0f32
+    s.wind_idle_s = 0.0f32
+
+    let base: u32 = sid * SHRINE_NODES_PER
+    let cur_st: u32 = snode_state(s.nodes[ni].meta)
+    if cur_st == SNODE_STATE_LIT || cur_st == SNODE_STATE_BROKEN { return out }
+
+    if sid == SHRINE_HEARTH || sid == SHRINE_TARN {
+        // Timed charge with sibling refresh, invisible assist, and progressive lock-in.
+        let assist: f32 = shrine_decay_assist_s(s.shrines[si].flags)
+        let init_c: f32 = (if is_perfect { SHRINE_CHARGE_PERF_S } else { SHRINE_CHARGE_BASE_S }) + assist
+        s.nodes[ni].charge_s = init_c.clamp(0.0f32, SHRINE_CHARGE_MAX_S)
+        s.nodes[ni].meta = snode_with_state(s.nodes[ni].meta, SNODE_STATE_CHARGED)
+        // Refresh already-charged siblings by +2.5 s and clear stall pulse.
+        let k: u32 = 0u32
+        while k < SHRINE_NODES_PER {
+            let ki: u64 = (base + k).to_u64()
+            let kfl: u32 = snode_flags(s.nodes[ki].meta) & (SNODE_FLAG_STALL_PULSE ^ 0xFFFF_FFFFu32)
+            s.nodes[ki].meta = snode_with_flags(s.nodes[ki].meta, kfl)
+            if ki != ni && snode_state(s.nodes[ki].meta) == SNODE_STATE_CHARGED {
+                s.nodes[ki].charge_s = (s.nodes[ki].charge_s + SHRINE_CHARGE_BONUS_S).clamp(0.0f32, SHRINE_CHARGE_MAX_S)
+                // Progressive lock-in: once a second node is lit, the earlier node locks permanently!
+                s.nodes[ki].meta = snode_with_state(s.nodes[ki].meta, SNODE_STATE_LIT)
+                s.nodes[ki].meta = snode_with_flags(s.nodes[ki].meta, kfl | SNODE_FLAG_LOCKED)
+            }
+            k += 1u32
+        }
+        out.accepted = 1u32
+        out.sfx_cue = SFX_SHRINE_NODE
+    } else if sid == SHRINE_RIDGE {
+        // Elevated wind-chime: locks on hit; airborne/updraft shots grant +6 m/s lift!
+        let fl: u32 = (snode_flags(s.nodes[ni].meta) | SNODE_FLAG_LOCKED) & (SNODE_FLAG_STALL_PULSE ^ 0xFFFF_FFFFu32)
+        s.nodes[ni].meta = snode_with_flags(s.nodes[ni].meta, fl)
+        s.nodes[ni].meta = snode_with_state(s.nodes[ni].meta, SNODE_STATE_LIT)
+        s.nodes[ni].charge_s = SHRINE_CHARGE_MAX_S
+        let agl: f32 = player_y - s.shrines[si].py
+        if agl >= RIDGE_AIR_MIN_AGL {
+            out.lift_vy = RIDGE_CHIME_LIFT_VY
+        }
+        out.accepted = 1u32
+        out.sfx_cue = SFX_SHRINE_NODE
+    } else {
+        // Spire-Cleat orbiting corruption tether: 2 normal hits, or 1 Perfect Draw / heavy arrow.
+        // Never 0-damage immune so Starlight alone always progresses (zero softlocks).
+        let heavy: bool = arrow_kind == ARROW_SOLAR || arrow_kind == ARROW_VORTEX
+        let dmg: f32 = if is_perfect || heavy { 2.0f32 } else { 1.0f32 }
+        s.nodes[ni].hp = (s.nodes[ni].hp - dmg).clamp(0.0f32, 2.0f32)
+        let fl: u32 = snode_flags(s.nodes[ni].meta) & (SNODE_FLAG_STALL_PULSE ^ 0xFFFF_FFFFu32)
+        if s.nodes[ni].hp <= 0.0f32 {
+            s.nodes[ni].meta = snode_with_flags(s.nodes[ni].meta, fl | SNODE_FLAG_LOCKED)
+            s.nodes[ni].meta = snode_with_state(s.nodes[ni].meta, SNODE_STATE_BROKEN)
+            s.nodes[ni].charge_s = 0.0f32
+        } else {
+            s.nodes[ni].meta = snode_with_flags(s.nodes[ni].meta, fl)
+            s.nodes[ni].meta = snode_with_state(s.nodes[ni].meta, SNODE_STATE_CHARGED)
+            s.nodes[ni].charge_s = SHRINE_CHARGE_MAX_S
+        }
+        out.accepted = 1u32
+        out.sfx_cue = SFX_SHRINE_NODE
+    }
+
+    // Recompute mask (for Spire, only BROKEN tethers count toward completion).
+    let mask: u32 = if sid == SHRINE_SPIRE {
+        let m: u32 = 0u32
+        let k: u32 = 0u32
+        while k < SHRINE_NODES_PER {
+            if snode_state(s.nodes[(base + k).to_u64()].meta) == SNODE_STATE_BROKEN {
+                m = m | (1u32 << k)
+            }
+            k += 1u32
+        }
+        m
+    } else {
+        recompute_node_mask(s, sid)
+    }
+    s.shrines[si].node_mask = mask
+    let lit_cnt: u32 = shrine_popcount16(mask)
+    s.shrines[si].progress = lit_cnt.to_f32() / 3.0f32
+    out.pitch_step = if lit_cnt > 0u32 { (lit_cnt - 1u32).to_f32() } else { 0.0f32 }
+
+    if mask == SHRINE_NODE_FULL_MASK {
+        start_ritual(mut s, sid)
+        out.events = out.events | SEVT_RITUAL_START
+        out.lore_id = s.shrines[si].lore_id
+    }
+
+    out
+}
+
+/// Speedrunner rule (SYNTHESIS.md §2.3): shooting the Orrery straight from spawn
+/// auto-lights L1/L2 and opens Act I; also checks the Eclipse Syzygy secret.
+pub fn ShrineSystem.on_orrery_hit(
+    mut s: ShrineSystem,
+    player_x: f32,
+    player_z: f32,
+    is_perfect: bool,
+) -> u32 {
+    s.orrery_hit_age = 0.0f32
+    s.intro_done = 1u32
+    s.l1_lit = 1u32
+    s.l2_lit = 1u32
+    let i1: u64 = SNODE_IDX_L1.to_u64()
+    let i2: u64 = SNODE_IDX_L2.to_u64()
+    s.nodes[i1].meta = snode_with_state(s.nodes[i1].meta, SNODE_STATE_LIT)
+    s.nodes[i2].meta = snode_with_state(s.nodes[i2].meta, SNODE_STATE_LIT)
+    s.wind_idle_s = 0.0f32
+
+    if is_perfect && (s.secrets_mask & SECRET_ECLIPSE_SYZYGY) == 0u32 {
+        let dx: f32 = player_x - ECLIPSE_PLINTH_X
+        let dz: f32 = player_z - ECLIPSE_PLINTH_Z
+        if dx * dx + dz * dz <= ECLIPSE_PLINTH_R * ECLIPSE_PLINTH_R {
+            s.secrets_mask = s.secrets_mask | SECRET_ECLIPSE_SYZYGY
+            return SEVT_SECRET_FOUND
+        }
+    }
+    SEVT_NONE
+}
+
+/// Records a meadow archery target hit (0..3) for the Four-Ring Trial secret (4 in 14 s).
+pub fn ShrineSystem.on_meadow_target_hit(mut s: ShrineSystem, target_idx: u32) -> u32 {
+    if target_idx >= 4u32 || (s.secrets_mask & SECRET_FOUR_RING_TRIAL) != 0u32 {
+        return SEVT_NONE
+    }
+    if s.trial_mask == 0u32 { s.trial_timer = SECRET_TRIAL_WINDOW_S }
+    s.trial_mask = s.trial_mask | (1u32 << target_idx)
+    if s.trial_mask == 0xFu32 {
+        s.secrets_mask = s.secrets_mask | SECRET_FOUR_RING_TRIAL
+        s.trial_timer = 0.0f32
+        return SEVT_SECRET_FOUND
+    }
+    SEVT_NONE
+}
+
+/// Checks Mirror of the Tarn secret: Solar/Vortex into (-11, 0, -6) within 6 s of Orrery hit.
+pub fn ShrineSystem.on_pond_impact(mut s: ShrineSystem, x: f32, z: f32, arrow_kind: u32) -> u32 {
+    if (s.secrets_mask & SECRET_MIRROR_TARN) != 0u32 { return SEVT_NONE }
+    if arrow_kind != ARROW_SOLAR && arrow_kind != ARROW_VORTEX { return SEVT_NONE }
+    if s.orrery_hit_age > SECRET_TARN_WINDOW_S { return SEVT_NONE }
+    let dx: f32 = x - POND_X
+    let dz: f32 = z - POND_Z
+    if dx * dx + dz * dz <= 6.0f32 * 6.0f32 {
+        s.secrets_mask = s.secrets_mask | SECRET_MIRROR_TARN
+        return SEVT_SECRET_FOUND
+    }
+    SEVT_NONE
+}
+
+/// Enemy bite against one of Hearth-Cleat's 3 braziers during Phase B (4 bites dim it).
+pub fn ShrineSystem.damage_hearth_brazier(mut s: ShrineSystem, order: u32, bites: f32) -> bool {
+    if order >= SHRINE_NODES_PER { return false }
+    if s.shrines[SHRINE_HEARTH.to_u64()].phase != SHRINE_PHASE_RITUAL { return false }
+    let ni: u64 = order.to_u64()
+    if snode_state(s.nodes[ni].meta) != SNODE_STATE_LIT { return false }
+    s.nodes[ni].hp = (s.nodes[ni].hp - bites.clamp(0.0f32, 4.0f32)).clamp(0.0f32, HEARTH_NODE_BITES_MAX)
+    if s.nodes[ni].hp <= 0.0f32 {
+        s.nodes[ni].meta = snode_with_state(s.nodes[ni].meta, SNODE_STATE_IDLE)
+        s.nodes[ni].charge_s = 0.0f32
+        return true
+    }
+    false
+}
+
+/// Reports a hostile kill near an active Phase B ritual shrine.
+pub fn ShrineSystem.notify_ritual_kill(mut s: ShrineSystem, sid: u32, arch: u32, count: u32) -> ShrineStepOut {
+    let out: ShrineStepOut = zero_shrine_step_out()
+    if sid >= BOW_MAX_SHRINES || count == 0u32 { return out }
+    let si: u64 = sid.to_u64()
+    if s.shrines[si].phase != SHRINE_PHASE_RITUAL { return out }
+    let spec: ShrineRitualSpec = shrine_ritual_spec(sid)
+    if sid == SHRINE_SPIRE {
+        if arch == ecs_core.HORDE_ARCH_COLOSSUS {
+            s.ritual_boss_hp[si] = 0.0f32
+            s.ritual_kills[si] += count
+            start_purifying(mut s, sid, mut out)
+        }
+        return out
+    }
+    if sid == SHRINE_RIDGE && arch != ecs_core.HORDE_ARCH_MANTA {
+        // Only Wyverns count full toward Ridge's 12-kill goal; wolves still keep timer moving.
+        return out
+    }
+    s.ritual_kills[si] += count
+    let kf: f32 = (s.ritual_kills[si].to_f32() / spec.kill_goal.to_f32()).clamp(0.0f32, 1.0f32)
+    if kf > s.shrines[si].progress { s.shrines[si].progress = kf }
+    if s.ritual_kills[si] >= spec.kill_goal {
+        start_purifying(mut s, sid, mut out)
+    }
+    out
+}
+
+/// Reports damage dealt to Spire-Cleat's Guardian Behemoth Vaelor (2,400 HP).
+pub fn ShrineSystem.notify_ritual_boss_damage(mut s: ShrineSystem, dmg: f32) -> ShrineStepOut {
+    let out: ShrineStepOut = zero_shrine_step_out()
+    let si: u64 = SHRINE_SPIRE.to_u64()
+    if s.shrines[si].phase != SHRINE_PHASE_RITUAL || dmg <= 0.0f32 { return out }
+    s.ritual_boss_hp[si] = (s.ritual_boss_hp[si] - dmg).clamp(0.0f32, SPIRE_VAELOR_HP)
+    s.shrines[si].progress = 1.0f32 - (s.ritual_boss_hp[si] / SPIRE_VAELOR_HP)
+    if s.ritual_boss_hp[si] <= SPIRE_VAELOR_HP * 0.5f32 && s.aegis_fired[si] == 0u32 && s.ritual_boss_hp[si] > 0.0f32 {
+        s.aegis_fired[si] = 1u32
+        out.events = out.events | SEVT_AEGIS_TRIGGER
+        out.shrine_id = SHRINE_SPIRE
+    }
+    if s.ritual_boss_hp[si] <= 0.0f32 {
+        start_purifying(mut s, SHRINE_SPIRE, mut out)
+    }
+    out
+}
+
+/// Resets any in-progress Phase B ritual back to its Phase A->B checkpoint on player death
+/// (never forces the player to redo a completed Phase A puzzle!).
+pub fn ShrineSystem.on_player_respawn(mut s: ShrineSystem) {
+    let i: u32 = 0u32
+    while i < BOW_MAX_SHRINES {
+        let si: u64 = i.to_u64()
+        if s.shrines[si].phase == SHRINE_PHASE_RITUAL {
+            let spec: ShrineRitualSpec = shrine_ritual_spec(i)
+            s.shrines[si].timer = 0.0f32
+            s.shrines[si].progress = 0.0f32
+            s.ritual_kills[si] = 0u32
+            s.ritual_boss_hp[si] = spec.boss_hp
+            s.aegis_fired[si] = 0u32
+            if i == SHRINE_HEARTH {
+                let k: u32 = 0u32
+                while k < SHRINE_NODES_PER {
+                    let ni: u64 = k.to_u64()
+                    s.nodes[ni].meta = snode_with_state(s.nodes[ni].meta, SNODE_STATE_LIT)
+                    s.nodes[ni].hp = HEARTH_NODE_BITES_MAX
+                    k += 1u32
+                }
+            }
+        }
+        i += 1u32
+    }
+}
+
+/// Restores shrine/relic/secret/arrow state from a validated `BowSaveState`.
+pub fn ShrineSystem.restore_from_save(mut s: ShrineSystem, save: BowSaveState) {
+    s.shrines_lit_mask = save.shrines_lit & SHRINE_ALL_MASK
+    s.shrines_puz_mask = (save.shrines_puz | save.shrines_lit) & SHRINE_ALL_MASK
+    s.unlocked_arrow_mask = (save.arrow_mask & BOW_ARROW_MASK_ALL) | (1u32 << ARROW_STARLIGHT)
+    s.relics_mask = save.relics_mask & RELIC_ALL_MASK
+    s.secrets_mask = save.secrets_mask
+    s.cp_x = save.cp_x
+    s.cp_y = save.cp_y
+    s.cp_z = save.cp_z
+    s.cp_yaw = save.cp_yaw
+
+    let i: u32 = 0u32
+    while i < BOW_MAX_SHRINES {
+        let si: u64 = i.to_u64()
+        let bit: u32 = 1u32 << i
+        if (s.shrines_lit_mask & bit) != 0u32 {
+            s.shrines[si].phase = SHRINE_PHASE_LIT
+            s.shrines[si].progress = 1.0f32
+            s.shrines[si].purity = 1.0f32
+            s.shrines[si].beam_t = 1.0f32
+            s.shrines[si].node_mask = SHRINE_NODE_FULL_MASK
+            s.shrines[si].flags = SHRINE_FLAG_PUZ_DONE | SHRINE_FLAG_CHECKPOINT
+            s.unlocked_arrow_mask = s.unlocked_arrow_mask | (1u32 << s.shrines[si].unlock_arrow)
+            s.dawn_awakened = 1u32
+            s.intro_done = 1u32
+            let base: u32 = i * SHRINE_NODES_PER
+            let k: u32 = 0u32
+            while k < SHRINE_NODES_PER {
+                let ni: u64 = (base + k).to_u64()
+                let st: u32 = if i == SHRINE_SPIRE { SNODE_STATE_BROKEN } else { SNODE_STATE_LIT }
+                s.nodes[ni].meta = snode_with_state(s.nodes[ni].meta, st)
+                k += 1u32
+            }
+        } else if (s.shrines_puz_mask & bit) != 0u32 {
+            start_ritual(mut s, i)
+            s.cp_x = save.cp_x
+            s.cp_y = save.cp_y
+            s.cp_z = save.cp_z
+            s.cp_yaw = save.cp_yaw
+        }
+        i += 1u32
+    }
+
+    let r: u32 = 0u32
+    while r < BOW_MAX_RELICS {
+        let ri: u64 = r.to_u64()
+        if (s.relics_mask & (1u32 << r)) != 0u32 {
+            s.relics[ri].flags = RELIC_FLAG_COLLECTED | RELIC_FLAG_DISCOVERED
+            s.relics[ri].glow = 0.0f32
+        }
+        r += 1u32
+    }
+
+    if s.shrines_lit_mask == SHRINE_ALL_MASK || (s.unlocked_arrow_mask & (1u32 << ARROW_RIME)) != 0u32 {
+        let _ev: u32 = finish_rime_attune(mut s)
+    }
+    if s.intro_done != 0u32 {
+        s.l1_lit = 1u32
+        s.l2_lit = 1u32
+        s.nodes[SNODE_IDX_L1.to_u64()].meta = snode_with_state(s.nodes[SNODE_IDX_L1.to_u64()].meta, SNODE_STATE_LIT)
+        s.nodes[SNODE_IDX_L2.to_u64()].meta = snode_with_state(s.nodes[SNODE_IDX_L2.to_u64()].meta, SNODE_STATE_LIT)
+    }
+}
+
+// ============================================================================
+// 9. Per-Tick Simulation Step
+// ============================================================================
+
+/// Advances shrine FSMs, node rotations/orbits/decay, 4th-Ring prism rise,
+/// 10 s Overdrive timer, relic walk-in pickup (3.0 m), sanctuary heal, and wind timers.
+pub fn ShrineSystem.step(
+    mut s: ShrineSystem,
+    dt_in: f32,
+    px: f32,
+    py: f32,
+    pz: f32,
+) -> ShrineStepOut {
+    let dt: f32 = dt_in.clamp(0.0f32, 0.1f32)
+    let out: ShrineStepOut = zero_shrine_step_out()
+    s.time = s.time + dt
+
+    if s.orrery_hit_age < 999.0f32 {
+        s.orrery_hit_age = (s.orrery_hit_age + dt).clamp(0.0f32, 999.0f32)
+    }
+    if s.trial_timer > 0.0f32 {
+        s.trial_timer = s.trial_timer - dt
+        if s.trial_timer <= 0.0f32 {
+            s.trial_timer = 0.0f32
+            s.trial_mask = 0u32
+        }
+    }
+    if s.wind_flare_s > 0.0f32 {
+        s.wind_flare_s = (s.wind_flare_s - dt).clamp(0.0f32, WIND_CALL_DUR_S)
+    }
+    s.wind_idle_s = s.wind_idle_s + dt
+    if s.wind_idle_s >= WIND_AUTO_IDLE_S {
+        s.wind_idle_s = 0.0f32
+        out.events = out.events | SEVT_WIND_AUTO
+    }
+
+    // Rotate nodes, tick cooldowns, gently bob Ridge chimes, and orbit Spire tethers.
+    s.spire_angle = wrap_tau_s(s.spire_angle + SPIRE_ORBIT_OMEGA * dt)
+    let s3: BowShrine = s.shrines[SHRINE_SPIRE.to_u64()]
+    let ni: u32 = 0u32
+    while ni < SNODE_IDX_UNUSED {
+        let u: u64 = ni.to_u64()
+        s.nodes[u].yaw = wrap_tau_s(s.nodes[u].yaw + s.node_omega[u] * dt)
+        if s.node_cd[u] > 0.0f32 {
+            s.node_cd[u] = (s.node_cd[u] - dt).clamp(0.0f32, 10.0f32)
+        }
+        if ni >= 3u32 && ni <= 5u32 {
+            let phase: f32 = s.time * 1.4f32 + (ni - 3u32).to_f32() * 2.1f32
+            s.nodes[u].py = s.node_base_y[u] + phase.sin() * 0.45f32
+        } else if ni >= 9u32 && ni <= 11u32 {
+            let k: u32 = ni - 9u32
+            let st: u32 = snode_state(s.nodes[u].meta)
+            if st != SNODE_STATE_BROKEN {
+                let ang: f32 = s.spire_angle + k.to_f32() * (TAU / 3.0f32)
+                s.nodes[u].px = s3.px + ang.cos() * SPIRE_ORBIT_R
+                s.nodes[u].pz = s3.pz + ang.sin() * SPIRE_ORBIT_R
+                // Staggered 3.0 / 4.5 s open seam indicator.
+                let cyc_raw: f32 = s.time + k.to_f32() * 1.5f32
+                let cyc: f32 = cyc_raw - (cyc_raw / SPIRE_SEAM_PERIOD_S).floor() * SPIRE_SEAM_PERIOD_S
+                let fl0: u32 = snode_flags(s.nodes[u].meta)
+                let fl1: u32 = if cyc < SPIRE_SEAM_OPEN_S {
+                    fl0 | SNODE_FLAG_SEAM_OPEN
+                } else {
+                    fl0 & (SNODE_FLAG_SEAM_OPEN ^ 0xFFFF_FFFFu32)
+                }
+                s.nodes[u].meta = snode_with_flags(s.nodes[u].meta, fl1)
+            }
+        }
+        ni += 1u32
+    }
+
+    // Step 4 Cleat-Shrines.
+    let best_od: f32 = 0.0f32
+    let best_od_arrow: u32 = BOW_INDEX_NONE
+    let in_sanctuary: bool = false
+    let i: u32 = 0u32
+    while i < BOW_MAX_SHRINES {
+        let si: u64 = i.to_u64()
+        let sh: BowShrine = s.shrines[si]
+        let dx: f32 = px - sh.px
+        let dz: f32 = pz - sh.pz
+        let d2: f32 = dx * dx + dz * dz
+
+        if sh.phase == SHRINE_PHASE_DORMANT {
+            if d2 <= SHRINE_PUZZLE_SAFE_R * SHRINE_PUZZLE_SAFE_R {
+                s.shrines[si].phase = SHRINE_PHASE_PUZZLE
+                s.active_shrine_idx = i
+                out.events = out.events | SEVT_DISCOVERED
+                out.shrine_id = i
+            } else if d2 <= SHRINE_DISCOVER_R * SHRINE_DISCOVER_R {
+                s.shrines[si].phase = SHRINE_PHASE_DISCOVERED
+                out.events = out.events | SEVT_DISCOVERED
+                out.shrine_id = i
+            }
+        } else if sh.phase == SHRINE_PHASE_DISCOVERED {
+            if d2 <= SHRINE_PUZZLE_SAFE_R * SHRINE_PUZZLE_SAFE_R {
+                s.shrines[si].phase = SHRINE_PHASE_PUZZLE
+                s.active_shrine_idx = i
+            }
+        } else if sh.phase == SHRINE_PHASE_PUZZLE {
+            s.shrines[si].timer = sh.timer + dt
+            let base: u32 = i * SHRINE_NODES_PER
+            if i == SHRINE_HEARTH || i == SHRINE_TARN {
+                let decayed: bool = false
+                let k: u32 = 0u32
+                while k < SHRINE_NODES_PER {
+                    let ku: u64 = (base + k).to_u64()
+                    if snode_state(s.nodes[ku].meta) == SNODE_STATE_CHARGED {
+                        s.nodes[ku].charge_s = s.nodes[ku].charge_s - dt
+                        if s.nodes[ku].charge_s <= 0.0f32 {
+                            s.nodes[ku].charge_s = 0.0f32
+                            s.nodes[ku].meta = snode_with_state(s.nodes[ku].meta, SNODE_STATE_IDLE)
+                            decayed = true
+                        }
+                    }
+                    k += 1u32
+                }
+                if decayed {
+                    s.shrines[si].flags = shrine_inc_fails(s.shrines[si].flags)
+                    let m: u32 = recompute_node_mask(s, i)
+                    s.shrines[si].node_mask = m
+                    s.shrines[si].progress = shrine_popcount16(m).to_f32() / 3.0f32
+                    out.events = out.events | SEVT_NODE_DECAYED
+                }
+            }
+            if d2 <= SHRINE_DISCOVER_R * SHRINE_DISCOVER_R {
+                s.stall_timer[si] = s.stall_timer[si] + dt
+                if s.stall_timer[si] >= SHRINE_STALL_CHIME_S {
+                    s.stall_timer[si] = 0.0f32
+                    let k: u32 = 0u32
+                    while k < SHRINE_NODES_PER {
+                        let ku: u64 = (base + k).to_u64()
+                        let st: u32 = snode_state(s.nodes[ku].meta)
+                        if st != SNODE_STATE_LIT && st != SNODE_STATE_BROKEN {
+                            let fl: u32 = snode_flags(s.nodes[ku].meta) | SNODE_FLAG_STALL_PULSE
+                            s.nodes[ku].meta = snode_with_flags(s.nodes[ku].meta, fl)
+                        }
+                        k += 1u32
+                    }
+                    out.events = out.events | SEVT_STALL_CHIME
+                    out.shrine_id = i
+                }
+            }
+        } else if sh.phase == SHRINE_PHASE_RITUAL {
+            let spec: ShrineRitualSpec = shrine_ritual_spec(i)
+            // Hearth-Cleat timer advances scaled by how many of the 3 braziers remain lit (min 0.35x so no softlock).
+            let rate: f32 = if i == SHRINE_HEARTH {
+                let lit_b: u32 = 0u32
+                let k: u32 = 0u32
+                while k < SHRINE_NODES_PER {
+                    if snode_state(s.nodes[k.to_u64()].meta) == SNODE_STATE_LIT { lit_b += 1u32 }
+                    k += 1u32
+                }
+                let rf: f32 = lit_b.to_f32() / 3.0f32
+                if rf < 0.35f32 { 0.35f32 } else { rf }
+            } else {
+                1.0f32
+            }
+            s.shrines[si].timer = sh.timer + dt * rate
+            if spec.hold_dur_s > 0.0f32 {
+                let tf: f32 = (s.shrines[si].timer / spec.hold_dur_s).clamp(0.0f32, 1.0f32)
+                if tf > s.shrines[si].progress { s.shrines[si].progress = tf }
+                if s.shrines[si].timer >= spec.hold_dur_s {
+                    start_purifying(mut s, i, mut out)
+                }
+            }
+        } else if sh.phase == SHRINE_PHASE_PURIFYING {
+            let nt: f32 = sh.timer + dt
+            s.shrines[si].timer = nt
+            s.shrines[si].beam_t = ((nt - SHRINE_BEAM_START_S) / (SHRINE_BEAM_END_S - SHRINE_BEAM_START_S)).clamp(0.0f32, 1.0f32)
+            s.shrines[si].purity = smoothstep(0.0f32, SHRINE_PURIFY_DUR_S, nt)
+            if nt >= SHRINE_CRACK_S && s.crack_fired[si] == 0u32 {
+                s.crack_fired[si] = 1u32
+                out.events = out.events | SEVT_ORRERY_CRACK
+                out.shrine_id = i
+            }
+            if nt >= SHRINE_PURIFY_DUR_S {
+                let spec: ShrineRitualSpec = shrine_ritual_spec(i)
+                s.shrines[si].phase = SHRINE_PHASE_LIT
+                s.shrines[si].purity = 1.0f32
+                s.shrines[si].beam_t = 1.0f32
+                s.shrines[si].overdrive_s = SHRINE_OVERDRIVE_S
+                if s.active_shrine_idx == i { s.active_shrine_idx = BOW_INDEX_NONE }
+                out.events = out.events | SEVT_OVERDRIVE_START
+                out.shrine_id = i
+                out.overdrive_swarm = spec.overdrive_swarm
+                best_od = SHRINE_OVERDRIVE_S
+                best_od_arrow = sh.unlock_arrow
+            }
+            if d2 <= SHRINE_SANCTUARY_R * SHRINE_SANCTUARY_R { in_sanctuary = true }
+        } else {
+            // SHRINE_PHASE_LIT
+            if sh.overdrive_s > 0.0f32 {
+                let od: f32 = (sh.overdrive_s - dt).clamp(0.0f32, SHRINE_OVERDRIVE_S)
+                s.shrines[si].overdrive_s = od
+                if od > best_od {
+                    best_od = od
+                    best_od_arrow = sh.unlock_arrow
+                }
+            }
+            if d2 <= SHRINE_SANCTUARY_R * SHRINE_SANCTUARY_R { in_sanctuary = true }
+        }
+        i += 1u32
+    }
+
+    s.overdrive_s = best_od
+    s.overdrive_arrow = best_od_arrow
+    if in_sanctuary {
+        out.sanctuary_heal = SHRINE_SANCTUARY_HPS * dt
+    }
+
+    // Step 4th-Ring sunken Tarn prism rise -> auto-attune 6 Astral-Rime (zero forced backtrack).
+    if s.prism_rising != 0u32 && s.rime_attuned == 0u32 {
+        s.prism_t = (s.prism_t + dt / PRISM_RISE_DUR_S).clamp(0.0f32, 1.0f32)
+        let ease: f32 = smoothstep(0.0f32, 1.0f32, s.prism_t)
+        s.nodes[SNODE_IDX_PRISM.to_u64()].py = lerp(PRISM_Y_SUNKEN, PRISM_Y_RISEN, ease)
+        if s.prism_t >= 1.0f32 {
+            out.events = out.events | finish_rime_attune(mut s)
+            out.unlocked_arrow = ARROW_RIME
+            out.lore_id = LORE_FOURTH_RING
+        }
+    }
+
+    // Step 10 Relics: bob/spin, 22 m discovery hum, and 3.0 m walk-in pickup (player chest py + 0.9).
+    let pcy: f32 = py + 0.9f32
+    let r: u32 = 0u32
+    while r < BOW_MAX_RELICS {
+        let ru: u64 = r.to_u64()
+        let rel: BowRelic = s.relics[ru]
+        if (rel.flags & RELIC_FLAG_COLLECTED) == 0u32 {
+            s.relics[ru].yaw = wrap_tau_s(rel.yaw + 0.9f32 * dt)
+            s.relics[ru].bob_phase = wrap_tau_s(rel.bob_phase + 2.1f32 * dt)
+            let dx: f32 = px - rel.px
+            let dy: f32 = pcy - rel.py
+            let dz: f32 = pz - rel.pz
+            let d2: f32 = dx * dx + dy * dy + dz * dz
+            if d2 <= RELIC_DISCOVER_R * RELIC_DISCOVER_R {
+                s.relics[ru].flags = rel.flags | RELIC_FLAG_DISCOVERED
+            }
+            if d2 <= rel.pickup_r * rel.pickup_r {
+                let ev: u32 = claim_relic_internal(mut s, r)
+                if ev != SEVT_NONE {
+                    out.events = out.events | ev
+                    out.relic_id = r
+                    out.lore_id = rel.lore_id
+                    if out.hitstop_s < RELIC_HITSTOP_S { out.hitstop_s = RELIC_HITSTOP_S }
+                    out.bonus_score += 500u32
+                }
+            }
+        }
+        r += 1u32
+    }
+
+    out
+}
+
+// ============================================================================
+// 10. Queries & Guiding-Wind Target Selector
+// ============================================================================
+
+pub fn ShrineSystem.lit_count(s: ShrineSystem) -> u32 {
+    shrine_popcount16(s.shrines_lit_mask)
+}
+
+pub fn ShrineSystem.relic_count(s: ShrineSystem) -> u32 {
+    shrine_popcount16(s.relics_mask)
+}
+
+pub fn ShrineSystem.is_overdrive(s: ShrineSystem) -> bool {
+    s.overdrive_s > 0.0f32
+}
+
+/// Returns true if `(x, z)` is inside the 20 m hostile-free zone of any active Phase A puzzle.
+pub fn ShrineSystem.is_puzzle_safe_zone(s: ShrineSystem, x: f32, z: f32) -> bool {
+    let i: u32 = 0u32
+    while i < BOW_MAX_SHRINES {
+        let sh: BowShrine = s.shrines[i.to_u64()]
+        if sh.phase == SHRINE_PHASE_PUZZLE {
+            let dx: f32 = x - sh.px
+            let dz: f32 = z - sh.pz
+            if dx * dx + dz * dz <= SHRINE_PUZZLE_SAFE_R * SHRINE_PUZZLE_SAFE_R {
+                return true
+            }
+        }
+        i += 1u32
+    }
+    false
+}
+
+/// Returns true if `(x, z)` is inside the permanent 10 m sanctuary of any purified shrine.
+pub fn ShrineSystem.is_sanctuary(s: ShrineSystem, x: f32, z: f32) -> bool {
+    let i: u32 = 0u32
+    while i < BOW_MAX_SHRINES {
+        let sh: BowShrine = s.shrines[i.to_u64()]
+        if sh.phase == SHRINE_PHASE_LIT || sh.phase == SHRINE_PHASE_PURIFYING {
+            let dx: f32 = x - sh.px
+            let dz: f32 = z - sh.pz
+            if dx * dx + dz * dz <= SHRINE_SANCTUARY_R * SHRINE_SANCTUARY_R {
+                return true
+            }
+        }
+        i += 1u32
+    }
+    false
+}
+
+/// Returns the sky-pillar brightness multiplier for `sid` (2.2x while guiding wind flares it).
+pub fn ShrineSystem.pillar_flare_mult(s: ShrineSystem, sid: u32, target: WindTarget) -> f32 {
+    if s.wind_flare_s > 0.0f32 && target.kind == WIND_TARGET_SHRINE && target.id == sid {
+        WIND_PILLAR_FLARE
+    } else {
+        1.0f32
+    }
+}
+
+/// Selects the next guiding-wind waypoint:
+///   L1 -> L2 -> first Orrery shot -> active/nearest unlit shrine -> Orrery at 4/4.
+pub fn select_guiding_wind_target(
+    s: ShrineSystem,
+    px: f32,
+    py: f32,
+    pz: f32,
+    orrery_hits: u32,
+) -> WindTarget {
+    let active: u32 = if s.wind_flare_s > 0.0f32 { 1u32 } else { 0u32 }
+
+    if s.intro_done == 0u32 && s.shrines_lit_mask == 0u32 {
+        if s.l1_lit == 0u32 {
+            let d: f32 = ((LANTERN_L1_X - px) * (LANTERN_L1_X - px) + (LANTERN_L1_Z - pz) * (LANTERN_L1_Z - pz)).sqrt()
+            return WindTarget { kind: WIND_TARGET_LANTERN, id: 0u32, active: active, pad0: 0u32, x: LANTERN_L1_X, y: LANTERN_L1_Y, z: LANTERN_L1_Z, dist: d }
+        }
+        if s.l2_lit == 0u32 {
+            let d: f32 = ((LANTERN_L2_X - px) * (LANTERN_L2_X - px) + (LANTERN_L2_Z - pz) * (LANTERN_L2_Z - pz)).sqrt()
+            return WindTarget { kind: WIND_TARGET_LANTERN, id: 1u32, active: active, pad0: 0u32, x: LANTERN_L2_X, y: LANTERN_L2_Y, z: LANTERN_L2_Z, dist: d }
+        }
+        if orrery_hits == 0u32 {
+            let dx: f32 = ORRERY_CX - px
+            let dy: f32 = ORRERY_CY - py
+            let dz: f32 = ORRERY_CZ - pz
+            return WindTarget { kind: WIND_TARGET_ORRERY, id: 0u32, active: active, pad0: 0u32, x: ORRERY_CX, y: ORRERY_CY, z: ORRERY_CZ, dist: (dx * dx + dy * dy + dz * dz).sqrt() }
+        }
+    }
+
+    // Prefer an already-active unlit shrine (PUZZLE or RITUAL).
+    if s.active_shrine_idx < BOW_MAX_SHRINES {
+        let sh: BowShrine = s.shrines[s.active_shrine_idx.to_u64()]
+        if sh.phase == SHRINE_PHASE_PUZZLE || sh.phase == SHRINE_PHASE_RITUAL {
+            let d: f32 = ((sh.px - px) * (sh.px - px) + (sh.pz - pz) * (sh.pz - pz)).sqrt()
+            return WindTarget { kind: WIND_TARGET_SHRINE, id: sh.id, active: active, pad0: 0u32, x: sh.px, y: sh.py + 2.0f32, z: sh.pz, dist: d }
+        }
+    }
+
+    // Otherwise nearest unlit shrine (order-independent!).
+    let best_id: u32 = BOW_INDEX_NONE
+    let best_d2: f32 = 1000000000.0f32
+    let i: u32 = 0u32
+    while i < BOW_MAX_SHRINES {
+        if (s.shrines_lit_mask & (1u32 << i)) == 0u32 {
+            let sh: BowShrine = s.shrines[i.to_u64()]
+            let dx: f32 = sh.px - px
+            let dz: f32 = sh.pz - pz
+            let d2: f32 = dx * dx + dz * dz
+            if d2 < best_d2 {
+                best_d2 = d2
+                best_id = i
+            }
+        }
+        i += 1u32
+    }
+
+    if best_id < BOW_MAX_SHRINES {
+        let sh: BowShrine = s.shrines[best_id.to_u64()]
+        return WindTarget { kind: WIND_TARGET_SHRINE, id: best_id, active: active, pad0: 0u32, x: sh.px, y: sh.py + 2.0f32, z: sh.pz, dist: best_d2.sqrt() }
+    }
+
+    // 4/4 unbound -> guide to the Helion Orrery finale!
+    let dx: f32 = ORRERY_CX - px
+    let dy: f32 = ORRERY_CY - py
+    let dz: f32 = ORRERY_CZ - pz
+    WindTarget { kind: WIND_TARGET_ORRERY, id: 0u32, active: active, pad0: 0u32, x: ORRERY_CX, y: ORRERY_CY, z: ORRERY_CZ, dist: (dx * dx + dy * dy + dz * dz).sqrt() }
+}
+
+/// Triggers a player-called guiding-wind gust (`Q` / `Z`) and returns its target.
+pub fn ShrineSystem.call_guiding_wind(
+    mut s: ShrineSystem,
+    px: f32,
+    py: f32,
+    pz: f32,
+    orrery_hits: u32,
+) -> WindTarget {
+    s.wind_flare_s = WIND_CALL_DUR_S
+    s.wind_idle_s = 0.0f32
+    select_guiding_wind_target(s, px, py, pz, orrery_hits)
+}
+
+// ============================================================================
+// 11. Focused Unit Tests
+// ============================================================================
+
+priv fn test_shoot_node_starlight(mut s: ShrineSystem, idx: u32, perfect: bool, py: f32) -> ShrineHitOutcome {
+    let n: BowShrineNode = s.nodes[idx.to_u64()]
+    // Shoot along X with a 0.4 m vertical offset to verify generous hitbox (and avoid clipping unlit L2 3 m south of Tarn P_E).
+    let hit: ShrineHit = trace_arrow_vs_nodes(s, n.px - 4.0f32, n.py + 0.4f32, n.pz, n.px + 4.0f32, n.py + 0.4f32, n.pz, 0.0f32)
+    if hit.index != idx { return zero_shrine_hit_outcome() }
+    ShrineSystem.apply_arrow_hit(mut s, hit, ARROW_STARLIGHT, perfect, py)
+}
+
+priv fn test_clear_shrine_starlight(mut s: ShrineSystem, sid: u32) -> bool {
+    let base: u32 = sid * SHRINE_NODES_PER
+    let sh: BowShrine = s.shrines[sid.to_u64()]
+    let k: u32 = 0u32
+    while k < 3u32 {
+        let ni: u32 = base + k
+        let o1: ShrineHitOutcome = test_shoot_node_starlight(mut s, ni, false, sh.py + 6.0f32)
+        if o1.accepted == 0u32 { return false }
+        if sid == SHRINE_RIDGE && o1.lift_vy < RIDGE_CHIME_LIFT_VY - 0.01f32 { return false }
+        if sid == SHRINE_SPIRE {
+            // 2 normal Starlight hits snap each orbiting tether (no Perfect Draw required).
+            let o2: ShrineHitOutcome = test_shoot_node_starlight(mut s, ni, false, sh.py)
+            if o2.accepted == 0u32 { return false }
+        }
+        k += 1u32
+    }
+    if s.shrines[sid.to_u64()].phase != SHRINE_PHASE_RITUAL { return false }
+    if (s.shrines[sid.to_u64()].flags & SHRINE_FLAG_PUZ_DONE) == 0u32 { return false }
+
+    // Complete Phase B ritual.
+    if sid == SHRINE_SPIRE {
+        let half: ShrineStepOut = ShrineSystem.notify_ritual_boss_damage(mut s, 1300.0f32)
+        if (half.events & SEVT_AEGIS_TRIGGER) == 0u32 { return false }
+        let fin: ShrineStepOut = ShrineSystem.notify_ritual_boss_damage(mut s, 1200.0f32)
+        if (fin.events & SEVT_PURIFY_START) == 0u32 { return false }
+    } else {
+        let spec: ShrineRitualSpec = shrine_ritual_spec(sid)
+        let fin: ShrineStepOut = ShrineSystem.notify_ritual_kill(mut s, sid, spec.primary_arch, spec.kill_goal)
+        if (fin.events & SEVT_PURIFY_START) == 0u32 { return false }
+        if sid == SHRINE_HEARTH && (fin.dawn_sentinels == 0u32 || (fin.events & SEVT_DAWN_AWAKENED) == 0u32) {
+            return false
+        }
+    }
+    if s.shrines[sid.to_u64()].phase != SHRINE_PHASE_PURIFYING { return false }
+
+    // Advance 5.0 s purification -> LIT + 10 s Overdrive.
+    let saw_crack: bool = false
+    let saw_od: bool = false
+    let t: u32 = 0u32
+    while t < 55u32 {
+        let st: ShrineStepOut = ShrineSystem.step(mut s, 0.1f32, sh.px, sh.py, sh.pz)
+        if (st.events & SEVT_ORRERY_CRACK) != 0u32 { saw_crack = true }
+        if (st.events & SEVT_OVERDRIVE_START) != 0u32 { saw_od = true }
+        t += 1u32
+    }
+    saw_crack && saw_od && s.shrines[sid.to_u64()].phase == SHRINE_PHASE_LIT && ShrineSystem.is_overdrive(s)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_shrine_permutations_check() -> bool {
+    // Verify all 4! = 24 shrine completion orders using 1 Starlight arrow alone!
+    let a: u32 = 0u32
+    let checked: u32 = 0u32
+    while a < 4u32 {
+        let b: u32 = 0u32
+        while b < 4u32 {
+            if b != a {
+                let c: u32 = 0u32
+                while c < 4u32 {
+                    if c != a && c != b {
+                        let d: u32 = 6u32 - a - b - c
+                        let s: ShrineSystem = ShrineSystem.init()
+                        if !test_clear_shrine_starlight(mut s, a) { return false }
+                        if !test_clear_shrine_starlight(mut s, b) { return false }
+                        if !test_clear_shrine_starlight(mut s, c) { return false }
+                        if s.rime_attuned != 0u32 { return false }
+                        if !test_clear_shrine_starlight(mut s, d) { return false }
+                        // 5.5 s of stepping during 4th shrine's purification finishes the 3.0 s prism rise!
+                        if s.shrines_lit_mask != SHRINE_ALL_MASK { return false }
+                        if s.rime_attuned == 0u32 { return false }
+                        if s.unlocked_arrow_mask != BOW_ARROW_MASK_ALL { return false }
+                        if (s.nodes[SNODE_IDX_PRISM.to_u64()].py - PRISM_Y_RISEN).abs() > 0.01f32 { return false }
+                        checked += 1u32
+                    }
+                    c += 1u32
+                }
+            }
+            b += 1u32
+        }
+        a += 1u32
+    }
+    checked == 24u32
+}
+
+test "shrines: all 24 permutations solvable with Starlight alone, 4th-Ring prism attunes Rime, zero alloc" {
+    assert run_shrine_permutations_check()
+}
+
+test "shrines: L1/L2 lanterns, guiding wind, progressive lock-in, decay assist, overdrive & respawn" {
+    let s: ShrineSystem = ShrineSystem.init()
+
+    // Guiding wind starts at L1 -> L2 -> Orrery -> nearest shrine -> Orrery at 4/4.
+    let w0: WindTarget = select_guiding_wind_target(s, SPAWN_X, 4.4f32, SPAWN_Z, 0u32)
+    assert w0.kind == WIND_TARGET_LANTERN && w0.id == 0u32
+    let l1o: ShrineHitOutcome = test_shoot_node_starlight(mut s, SNODE_IDX_L1, false, 4.4f32)
+    assert l1o.accepted == 1u32 && s.l1_lit == 1u32 && l1o.sfx_cue == SFX_LANTERN
+
+    let w1: WindTarget = select_guiding_wind_target(s, 3.0f32, 4.0f32, 16.0f32, 0u32)
+    assert w1.kind == WIND_TARGET_LANTERN && w1.id == 1u32
+    let l2o: ShrineHitOutcome = test_shoot_node_starlight(mut s, SNODE_IDX_L2, false, 2.0f32)
+    assert l2o.accepted == 1u32 && s.l2_lit == 1u32
+
+    let w2: WindTarget = select_guiding_wind_target(s, 6.5f32, 9.0f32, -13.0f32, 0u32)
+    assert w2.kind == WIND_TARGET_ORRERY
+
+    let _ev: u32 = ShrineSystem.on_orrery_hit(mut s, 6.5f32, -13.0f32, false)
+    let w3: WindTarget = ShrineSystem.call_guiding_wind(mut s, 30.0f32, 3.5f32, 14.0f32, 1u32)
+    assert w3.kind == WIND_TARGET_SHRINE && w3.id == SHRINE_HEARTH && w3.active == 1u32
+    assert ShrineSystem.pillar_flare_mult(s, SHRINE_HEARTH, w3) == WIND_PILLAR_FLARE
+
+    // Decay assist: 2 timeouts on Hearth node 0 grant +1.5 s assist.
+    let _h0: ShrineHitOutcome = test_shoot_node_starlight(mut s, 0u32, false, 4.0f32)
+    assert ShrineSystem.is_puzzle_safe_zone(s, 38.0f32, 14.0f32)
+    let t: u32 = 0u32
+    while t < 105u32 {
+        let _st: ShrineStepOut = ShrineSystem.step(mut s, 0.1f32, 38.0f32, 3.6f32, 14.0f32)
+        t += 1u32
+    }
+    assert shrine_fail_count(s.shrines[0u64].flags) == 1u32
+    let _h0b: ShrineHitOutcome = test_shoot_node_starlight(mut s, 0u32, false, 4.0f32)
+    t = 0u32
+    while t < 105u32 {
+        let _st: ShrineStepOut = ShrineSystem.step(mut s, 0.1f32, 38.0f32, 3.6f32, 14.0f32)
+        t += 1u32
+    }
+    assert shrine_fail_count(s.shrines[0u64].flags) == 2u32
+    assert shrine_decay_assist_s(s.shrines[0u64].flags) == SHRINE_ASSIST_STEP_S
+
+    // Progressive lock-in: hitting node 0 then node 1 locks node 0 permanently!
+    let _p0: ShrineHitOutcome = test_shoot_node_starlight(mut s, 0u32, false, 4.0f32)
+    let _p1: ShrineHitOutcome = test_shoot_node_starlight(mut s, 1u32, false, 4.0f32)
+    assert snode_state(s.nodes[0u64].meta) == SNODE_STATE_LIT
+    t = 0u32
+    while t < 130u32 {
+        let _st: ShrineStepOut = ShrineSystem.step(mut s, 0.1f32, 38.0f32, 3.6f32, 14.0f32)
+        t += 1u32
+    }
+    assert snode_state(s.nodes[0u64].meta) == SNODE_STATE_LIT
+    assert snode_state(s.nodes[1u64].meta) == SNODE_STATE_IDLE
+
+    // Finish Phase A, dim a brazier, relight it, then verify respawn preserves Phase B!
+    let _p1b: ShrineHitOutcome = test_shoot_node_starlight(mut s, 1u32, false, 4.0f32)
+    let _p2: ShrineHitOutcome = test_shoot_node_starlight(mut s, 2u32, false, 4.0f32)
+    assert s.shrines[0u64].phase == SHRINE_PHASE_RITUAL
+    assert ShrineSystem.damage_hearth_brazier(mut s, 0u32, 4.0f32)
+    let rl: ShrineHitOutcome = test_shoot_node_starlight(mut s, 0u32, false, 4.0f32)
+    assert rl.accepted == 1u32 && rl.burst_r == HEARTH_RELIGHT_BURST_R
+    ShrineSystem.on_player_respawn(mut s)
+    assert s.shrines[0u64].phase == SHRINE_PHASE_RITUAL
+
+    // Verify Spire Perfect Draw snaps a tether in 1 shot, and Tarn water-shock during ritual.
+    let sp: ShrineHitOutcome = test_shoot_node_starlight(mut s, 9u32, true, 6.0f32)
+    assert sp.accepted == 1u32 && snode_state(s.nodes[9u64].meta) == SNODE_STATE_BROKEN
+
+    // Art direction guard: no shrine beam is blue/cyan-dominant (b must never exceed r).
+    let bi: u32 = 0u32
+    while bi < 5u32 {
+        let (br, _bg, bb) = shrine_beam_hdr(bi)
+        assert br > bb
+        bi += 1u32
+    }
+}
+
+test "shrines: 10 relics claimable by walk (3.0 m) or shot (R = 1.15 m), early Rime at 6/10, secrets" {
+    let s: ShrineSystem = ShrineSystem.init()
+    assert std.mem.size_of<BowShrine>() == 64u64
+    assert std.mem.size_of<BowShrineNode>() == 32u64
+    assert std.mem.size_of<BowRelic>() == 48u64
+
+    // Walk-in pickup for R1..R5 (within 3.0 m of player chest py + 0.9).
+    let i: u32 = 0u32
+    while i < 5u32 {
+        let rel: BowRelic = s.relics[i.to_u64()]
+        assert rel.pickup_r == 3.0f32 && rel.hit_r == 1.15f32
+        let st: ShrineStepOut = ShrineSystem.step(mut s, 0.05f32, rel.px + 2.5f32, rel.py - 0.9f32, rel.pz)
+        assert (st.events & SEVT_RELIC_CLAIMED) != 0u32 && st.relic_id == i
+        i += 1u32
+    }
+    assert ShrineSystem.relic_count(s) == 5u32 && s.prism_rising == 0u32
+
+    // Shoot-to-claim for R6..R10 at offset 1.05 m (inside R = 1.15 m), and verify 1.30 m misses.
+    let r5: BowRelic = s.relics[5u64]
+    let miss: ShrineHit = trace_arrow_vs_nodes(s, r5.px + 1.30f32, r5.py, r5.pz + 6.0f32, r5.px + 1.30f32, r5.py, r5.pz - 6.0f32, 0.0f32)
+    assert miss.kind == SHIT_NONE
+
+    while i < 10u32 {
+        let rel: BowRelic = s.relics[i.to_u64()]
+        let hit: ShrineHit = trace_arrow_vs_nodes(s, rel.px + 1.05f32, rel.py, rel.pz + 6.0f32, rel.px + 1.05f32, rel.py, rel.pz - 6.0f32, 0.0f32)
+        assert hit.kind == SHIT_RELIC && hit.index == i
+        let o: ShrineHitOutcome = ShrineSystem.apply_arrow_hit(mut s, hit, ARROW_STARLIGHT, false, 0.0f32)
+        assert o.accepted == 1u32 && o.lore_id == LORE_RELIC_BASE + i
+        i += 1u32
+    }
+    assert s.relics_mask == RELIC_ALL_MASK
+    assert s.prism_rising == 1u32
+    assert (s.secrets_mask & SECRET_TENTH_CHORD) != 0u32
+
+    // Hidden secrets: Four-Ring Trial, Eclipse Syzygy, Mirror of the Tarn.
+    assert ShrineSystem.on_meadow_target_hit(mut s, 0u32) == SEVT_NONE
+    assert ShrineSystem.on_meadow_target_hit(mut s, 1u32) == SEVT_NONE
+    assert ShrineSystem.on_meadow_target_hit(mut s, 2u32) == SEVT_NONE
+    assert ShrineSystem.on_meadow_target_hit(mut s, 3u32) == SEVT_SECRET_FOUND
+    assert ShrineSystem.on_orrery_hit(mut s, ECLIPSE_PLINTH_X, ECLIPSE_PLINTH_Z, true) == SEVT_SECRET_FOUND
+    assert ShrineSystem.on_pond_impact(mut s, POND_X, POND_Z, ARROW_SOLAR) == SEVT_SECRET_FOUND
+}

@@ -1,5 +1,5 @@
 /// Artist-tuned VFX effect catalog (all 32 frozen VFX_FX_* IDs) and vfx_abi.h pack/batch helpers.
-/// Golden-hour split-complementary HDR palette: crimson/amber/gold + violet/electric-cyan.
+/// Dark-fantasy eclipse HDR palette: blood-crimson / molten-amber / antique-gold / abyssal violet-crimson.
 namespace bow_core;
 
 // ============================================================================
@@ -404,12 +404,12 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: -0.06f32, drag: 0.55f32, buoyancy: 1.15f32, restitution: 0.35f32,
         curl_amp: 3.8f32, curl_freq: 0.11f32, wind_w: 0.65f32, force_w: 1.25f32,
         size_birth: 0.055f32, size_mid: 0.045f32, size_death: 0.010f32, size_mid_t: 0.30f32,
-        col0: vfx_pack_rgba8(255u32, 244u32, 210u32, 255u32),
-        col1: vfx_pack_rgba8(255u32, 162u32, 48u32, 240u32),
-        col2: vfx_pack_rgba8(215u32, 68u32, 118u32, 185u32),
-        col3: vfx_pack_rgba8(88u32, 34u32, 196u32, 0u32),
+        col0: vfx_pack_rgba8(255u32, 232u32, 182u32, 255u32),
+        col1: vfx_pack_rgba8(255u32, 118u32, 24u32, 240u32),
+        col2: vfx_pack_rgba8(196u32, 22u32, 14u32, 185u32),
+        col3: vfx_pack_rgba8(54u32, 8u32, 18u32, 0u32),
         emit_birth: 4.8f32, emit_death: 0.25f32, stretch: 0.0f32,
-        atlas_child: vfx_pack_atlas_child(VFX_SPLAT_ORRERY_PLUME, VFX_RAMP_GOLD_EMBER, VFX_BLEND_ADDITIVE, VFX_FX_NONE, 0u32),
+        atlas_child: vfx_pack_atlas_child(VFX_SPLAT_ORRERY_PLUME, VFX_RAMP_CRIMSON, VFX_BLEND_ADDITIVE, VFX_FX_NONE, 0u32),
     }
 
     // 2: Orrery L3 orbiting hero spark streaks (A2)
@@ -421,12 +421,12 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 0.28f32, drag: 0.42f32, buoyancy: 0.0f32, restitution: 0.58f32,
         curl_amp: 2.6f32, curl_freq: 0.16f32, wind_w: 0.20f32, force_w: 1.35f32,
         size_birth: 0.045f32, size_mid: 0.032f32, size_death: 0.008f32, size_mid_t: 0.35f32,
-        col0: vfx_pack_rgba8(225u32, 250u32, 255u32, 255u32),
-        col1: vfx_pack_rgba8(58u32, 218u32, 255u32, 240u32),
-        col2: vfx_pack_rgba8(142u32, 74u32, 255u32, 190u32),
-        col3: vfx_pack_rgba8(255u32, 148u32, 42u32, 0u32),
+        col0: vfx_pack_rgba8(255u32, 238u32, 196u32, 255u32),
+        col1: vfx_pack_rgba8(255u32, 128u32, 28u32, 240u32),
+        col2: vfx_pack_rgba8(224u32, 24u32, 14u32, 190u32),
+        col3: vfx_pack_rgba8(72u32, 10u32, 14u32, 0u32),
         emit_birth: 8.5f32, emit_death: 0.6f32, stretch: 0.048f32,
-        atlas_child: vfx_pack_atlas_child(VFX_SPLAT_SPARK, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_ADDITIVE, VFX_FX_SPARK_BOUNCE, 3u32),
+        atlas_child: vfx_pack_atlas_child(VFX_SPLAT_SPARK, VFX_RAMP_CRIMSON, VFX_BLEND_ADDITIVE, VFX_FX_SPARK_BOUNCE, 3u32),
     }
 
     // 3: Crisp white-gold piercing arrow trail (A1)
@@ -463,7 +463,7 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         atlas_child: vfx_pack_atlas_child(VFX_SPLAT_SOLAR, VFX_RAMP_PLANCK, VFX_BLEND_ADDITIVE, VFX_FX_NONE, 0u32),
     }
 
-    // 5: Violet-cyan vortex arrow trail (A1)
+    // 5: Abyssal obsidian-crimson-violet vortex arrow trail (A1)
     out[VFX_FX_ARROW_TRAIL_VORTEX.to_u64()] = vfx_core.VfxEffectDesc {
         pool_id: VFX_POOL_A1, shape_kind: VFX_SHAPE_SEGMENT, render_mode: VFX_RENDER_SPLAT,
         flags: VFX_EF_CURL | VFX_EF_FORCES,
@@ -472,10 +472,10 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 0.0f32, drag: 2.1f32, buoyancy: 0.35f32, restitution: 0.0f32,
         curl_amp: 3.1f32, curl_freq: 0.32f32, wind_w: 0.15f32, force_w: 1.4f32,
         size_birth: 0.050f32, size_mid: 0.038f32, size_death: 0.008f32, size_mid_t: 0.32f32,
-        col0: vfx_pack_rgba8(195u32, 248u32, 255u32, 255u32),
-        col1: vfx_pack_rgba8(42u32, 208u32, 255u32, 235u32),
-        col2: vfx_pack_rgba8(126u32, 58u32, 248u32, 180u32),
-        col3: vfx_pack_rgba8(46u32, 14u32, 118u32, 0u32),
+        col0: vfx_pack_rgba8(255u32, 206u32, 178u32, 255u32),
+        col1: vfx_pack_rgba8(218u32, 34u32, 62u32, 235u32),
+        col2: vfx_pack_rgba8(112u32, 14u32, 58u32, 180u32),
+        col3: vfx_pack_rgba8(22u32, 4u32, 18u32, 0u32),
         emit_birth: 7.5f32, emit_death: 0.20f32, stretch: 0.0f32,
         atlas_child: vfx_pack_atlas_child(VFX_SPLAT_VORTEX, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_ADDITIVE, VFX_FX_NONE, 0u32),
     }
@@ -489,10 +489,10 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 0.03f32, drag: 3.6f32, buoyancy: 0.15f32, restitution: 0.0f32,
         curl_amp: 0.9f32, curl_freq: 0.38f32, wind_w: 0.35f32, force_w: 0.8f32,
         size_birth: 0.026f32, size_mid: 0.018f32, size_death: 0.004f32, size_mid_t: 0.30f32,
-        col0: vfx_pack_rgba8(255u32, 240u32, 198u32, 240u32),
-        col1: vfx_pack_rgba8(255u32, 192u32, 86u32, 195u32),
-        col2: vfx_pack_rgba8(224u32, 118u32, 38u32, 120u32),
-        col3: vfx_pack_rgba8(120u32, 48u32, 14u32, 0u32),
+        col0: vfx_pack_rgba8(255u32, 248u32, 232u32, 240u32),
+        col1: vfx_pack_rgba8(238u32, 222u32, 178u32, 195u32),
+        col2: vfx_pack_rgba8(198u32, 168u32, 112u32, 120u32),
+        col3: vfx_pack_rgba8(108u32, 86u32, 52u32, 0u32),
         emit_birth: 3.8f32, emit_death: 0.08f32, stretch: 0.0f32,
         atlas_child: vfx_pack_atlas_child(VFX_SPLAT_GOLD, VFX_RAMP_GOLD_EMBER, VFX_BLEND_ADDITIVE, VFX_FX_NONE, 0u32),
     }
@@ -591,15 +591,15 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 1.0f32, drag: 0.45f32, buoyancy: 0.0f32, restitution: 0.10f32,
         curl_amp: 0.4f32, curl_freq: 0.25f32, wind_w: 0.50f32, force_w: 0.9f32,
         size_birth: 0.042f32, size_mid: 0.052f32, size_death: 0.014f32, size_mid_t: 0.40f32,
-        col0: vfx_pack_rgba8(245u32, 250u32, 255u32, 235u32),
-        col1: vfx_pack_rgba8(192u32, 232u32, 248u32, 200u32),
-        col2: vfx_pack_rgba8(138u32, 202u32, 228u32, 130u32),
-        col3: vfx_pack_rgba8(96u32, 160u32, 196u32, 0u32),
+        col0: vfx_pack_rgba8(242u32, 238u32, 232u32, 235u32),
+        col1: vfx_pack_rgba8(196u32, 198u32, 202u32, 200u32),
+        col2: vfx_pack_rgba8(142u32, 148u32, 156u32, 130u32),
+        col3: vfx_pack_rgba8(88u32, 94u32, 104u32, 0u32),
         emit_birth: 1.6f32, emit_death: 0.10f32, stretch: 0.0f32,
         atlas_child: vfx_pack_atlas_child(VFX_SPLAT_WATER, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_PREMUL, VFX_FX_WATER_SPLASH, 2u32),
     }
 
-    // 13: Enemy impact sparks — Rift cyan + cinder amber (A2)
+    // 13: Enemy impact sparks — blood-crimson + molten-amber (A2)
     out[VFX_FX_ENEMY_HIT.to_u64()] = vfx_core.VfxEffectDesc {
         pool_id: VFX_POOL_A2, shape_kind: VFX_SHAPE_CONE, render_mode: VFX_RENDER_SPARK,
         flags: VFX_EF_FORCES | VFX_EF_TERRAIN | VFX_EF_CHILD_HIT,
@@ -608,12 +608,12 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 0.65f32, drag: 0.70f32, buoyancy: 0.0f32, restitution: 0.55f32,
         curl_amp: 0.8f32, curl_freq: 0.30f32, wind_w: 0.10f32, force_w: 1.0f32,
         size_birth: 0.038f32, size_mid: 0.026f32, size_death: 0.006f32, size_mid_t: 0.30f32,
-        col0: vfx_pack_rgba8(215u32, 252u32, 255u32, 255u32),
-        col1: vfx_pack_rgba8(48u32, 224u32, 255u32, 240u32),
-        col2: vfx_pack_rgba8(148u32, 72u32, 250u32, 175u32),
-        col3: vfx_pack_rgba8(245u32, 98u32, 28u32, 0u32),
+        col0: vfx_pack_rgba8(255u32, 236u32, 192u32, 255u32),
+        col1: vfx_pack_rgba8(255u32, 96u32, 22u32, 240u32),
+        col2: vfx_pack_rgba8(212u32, 18u32, 16u32, 175u32),
+        col3: vfx_pack_rgba8(82u32, 8u32, 14u32, 0u32),
         emit_birth: 9.5f32, emit_death: 0.40f32, stretch: 0.046f32,
-        atlas_child: vfx_pack_atlas_child(VFX_SPLAT_CYAN, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_ADDITIVE, VFX_FX_SPARK_BOUNCE, 2u32),
+        atlas_child: vfx_pack_atlas_child(VFX_SPLAT_CRIMSON, VFX_RAMP_CRIMSON, VFX_BLEND_ADDITIVE, VFX_FX_SPARK_BOUNCE, 2u32),
     }
 
     // 14: Cinder Skitterer obsidian shatter (A4)
@@ -625,10 +625,10 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 1.05f32, drag: 0.35f32, buoyancy: 0.0f32, restitution: 0.42f32,
         curl_amp: 0.0f32, curl_freq: 0.0f32, wind_w: 0.05f32, force_w: 1.0f32,
         size_birth: 0.075f32, size_mid: 0.105f32, size_death: 0.015f32, size_mid_t: 0.15f32,
-        col0: vfx_pack_rgba8(255u32, 118u32, 36u32, 255u32),
-        col1: vfx_pack_rgba8(68u32, 42u32, 48u32, 255u32),
-        col2: vfx_pack_rgba8(24u32, 26u32, 38u32, 255u32),
-        col3: vfx_pack_rgba8(18u32, 20u32, 30u32, 255u32),
+        col0: vfx_pack_rgba8(255u32, 96u32, 24u32, 255u32),
+        col1: vfx_pack_rgba8(78u32, 22u32, 18u32, 255u32),
+        col2: vfx_pack_rgba8(26u32, 18u32, 18u32, 255u32),
+        col3: vfx_pack_rgba8(16u32, 12u32, 13u32, 255u32),
         emit_birth: 2.4f32, emit_death: 0.0f32, stretch: 0.0f32,
         atlas_child: vfx_pack_atlas_child(VFX_MESH_OBSIDIAN, VFX_RAMP_CRIMSON, VFX_BLEND_OPAQUE, VFX_FX_NONE, 0u32),
     }
@@ -642,12 +642,12 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 1.05f32, drag: 0.30f32, buoyancy: 0.0f32, restitution: 0.40f32,
         curl_amp: 0.0f32, curl_freq: 0.0f32, wind_w: 0.05f32, force_w: 0.95f32,
         size_birth: 0.11f32, size_mid: 0.16f32, size_death: 0.025f32, size_mid_t: 0.15f32,
-        col0: vfx_pack_rgba8(64u32, 224u32, 255u32, 255u32),
-        col1: vfx_pack_rgba8(54u32, 48u32, 86u32, 255u32),
-        col2: vfx_pack_rgba8(24u32, 26u32, 40u32, 255u32),
-        col3: vfx_pack_rgba8(18u32, 20u32, 32u32, 255u32),
+        col0: vfx_pack_rgba8(235u32, 36u32, 20u32, 255u32),
+        col1: vfx_pack_rgba8(72u32, 16u32, 24u32, 255u32),
+        col2: vfx_pack_rgba8(24u32, 16u32, 18u32, 255u32),
+        col3: vfx_pack_rgba8(14u32, 10u32, 12u32, 255u32),
         emit_birth: 3.4f32, emit_death: 0.0f32, stretch: 0.0f32,
-        atlas_child: vfx_pack_atlas_child(VFX_MESH_OBSIDIAN, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_OPAQUE, VFX_FX_NONE, 0u32),
+        atlas_child: vfx_pack_atlas_child(VFX_MESH_OBSIDIAN, VFX_RAMP_CRIMSON, VFX_BLEND_OPAQUE, VFX_FX_NONE, 0u32),
     }
 
     // 16: Rift Manta crystal/obsidian shatter (A4)
@@ -659,10 +659,10 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 0.85f32, drag: 0.42f32, buoyancy: 0.0f32, restitution: 0.45f32,
         curl_amp: 0.6f32, curl_freq: 0.15f32, wind_w: 0.25f32, force_w: 1.1f32,
         size_birth: 0.13f32, size_mid: 0.20f32, size_death: 0.03f32, size_mid_t: 0.15f32,
-        col0: vfx_pack_rgba8(110u32, 238u32, 255u32, 255u32),
-        col1: vfx_pack_rgba8(118u32, 68u32, 235u32, 255u32),
-        col2: vfx_pack_rgba8(42u32, 34u32, 76u32, 255u32),
-        col3: vfx_pack_rgba8(22u32, 22u32, 42u32, 255u32),
+        col0: vfx_pack_rgba8(242u32, 48u32, 28u32, 255u32),
+        col1: vfx_pack_rgba8(138u32, 16u32, 46u32, 255u32),
+        col2: vfx_pack_rgba8(46u32, 12u32, 24u32, 255u32),
+        col3: vfx_pack_rgba8(18u32, 10u32, 14u32, 255u32),
         emit_birth: 4.8f32, emit_death: 0.15f32, stretch: 0.0f32,
         atlas_child: vfx_pack_atlas_child(VFX_MESH_CRYSTAL, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_OPAQUE, VFX_FX_NONE, 0u32),
     }
@@ -676,12 +676,12 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 0.98f32, drag: 0.28f32, buoyancy: 0.0f32, restitution: 0.48f32,
         curl_amp: 0.0f32, curl_freq: 0.0f32, wind_w: 0.08f32, force_w: 1.0f32,
         size_birth: 0.15f32, size_mid: 0.24f32, size_death: 0.04f32, size_mid_t: 0.15f32,
-        col0: vfx_pack_rgba8(165u32, 248u32, 255u32, 255u32),
-        col1: vfx_pack_rgba8(62u32, 206u32, 255u32, 255u32),
-        col2: vfx_pack_rgba8(148u32, 62u32, 212u32, 255u32),
-        col3: vfx_pack_rgba8(32u32, 26u32, 48u32, 255u32),
+        col0: vfx_pack_rgba8(255u32, 168u32, 52u32, 255u32),
+        col1: vfx_pack_rgba8(228u32, 28u32, 18u32, 255u32),
+        col2: vfx_pack_rgba8(112u32, 14u32, 34u32, 255u32),
+        col3: vfx_pack_rgba8(24u32, 12u32, 16u32, 255u32),
         emit_birth: 6.5f32, emit_death: 0.20f32, stretch: 0.0f32,
-        atlas_child: vfx_pack_atlas_child(VFX_MESH_CRYSTAL, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_OPAQUE, VFX_FX_SPARK_BOUNCE, 2u32),
+        atlas_child: vfx_pack_atlas_child(VFX_MESH_CRYSTAL, VFX_RAMP_CRIMSON, VFX_BLEND_OPAQUE, VFX_FX_SPARK_BOUNCE, 2u32),
     }
 
     // 18: Obsidian Colossus massive monolith shatter (A4)
@@ -693,12 +693,12 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 1.15f32, drag: 0.18f32, buoyancy: 0.0f32, restitution: 0.32f32,
         curl_amp: 0.0f32, curl_freq: 0.0f32, wind_w: 0.0f32, force_w: 0.75f32,
         size_birth: 0.32f32, size_mid: 0.55f32, size_death: 0.10f32, size_mid_t: 0.12f32,
-        col0: vfx_pack_rgba8(140u32, 240u32, 255u32, 255u32),
-        col1: vfx_pack_rgba8(235u32, 112u32, 38u32, 255u32),
-        col2: vfx_pack_rgba8(42u32, 44u32, 62u32, 255u32),
-        col3: vfx_pack_rgba8(20u32, 22u32, 34u32, 255u32),
+        col0: vfx_pack_rgba8(255u32, 192u32, 74u32, 255u32),
+        col1: vfx_pack_rgba8(224u32, 42u32, 16u32, 255u32),
+        col2: vfx_pack_rgba8(38u32, 22u32, 20u32, 255u32),
+        col3: vfx_pack_rgba8(16u32, 12u32, 13u32, 255u32),
         emit_birth: 7.5f32, emit_death: 0.25f32, stretch: 0.0f32,
-        atlas_child: vfx_pack_atlas_child(VFX_MESH_OBSIDIAN, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_OPAQUE, VFX_FX_DUST_PUFF, 1u32),
+        atlas_child: vfx_pack_atlas_child(VFX_MESH_OBSIDIAN, VFX_RAMP_CRIMSON, VFX_BLEND_OPAQUE, VFX_FX_DUST_PUFF, 1u32),
     }
 
     // 19: Solar arrow detonation fireball (A3)
@@ -744,10 +744,10 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: -0.02f32, drag: 0.80f32, buoyancy: 0.40f32, restitution: 0.0f32,
         curl_amp: 2.8f32, curl_freq: 0.20f32, wind_w: 0.0f32, force_w: 1.85f32,
         size_birth: 0.045f32, size_mid: 0.058f32, size_death: 0.012f32, size_mid_t: 0.45f32,
-        col0: vfx_pack_rgba8(96u32, 42u32, 232u32, 180u32),
-        col1: vfx_pack_rgba8(48u32, 212u32, 255u32, 245u32),
-        col2: vfx_pack_rgba8(198u32, 248u32, 255u32, 255u32),
-        col3: vfx_pack_rgba8(62u32, 18u32, 148u32, 0u32),
+        col0: vfx_pack_rgba8(96u32, 12u32, 48u32, 180u32),
+        col1: vfx_pack_rgba8(218u32, 28u32, 44u32, 245u32),
+        col2: vfx_pack_rgba8(255u32, 208u32, 168u32, 255u32),
+        col3: vfx_pack_rgba8(28u32, 6u32, 22u32, 0u32),
         emit_birth: 7.2f32, emit_death: 0.35f32, stretch: 0.0f32,
         atlas_child: vfx_pack_atlas_child(VFX_SPLAT_VORTEX, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_ADDITIVE, VFX_FX_NONE, 0u32),
     }
@@ -761,10 +761,10 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: -0.05f32, drag: 2.2f32, buoyancy: 1.8f32, restitution: 0.0f32,
         curl_amp: 3.4f32, curl_freq: 0.12f32, wind_w: 0.25f32, force_w: 1.0f32,
         size_birth: 1.4f32, size_mid: 4.8f32, size_death: 6.6f32, size_mid_t: 0.28f32,
-        col0: vfx_pack_rgba8(225u32, 250u32, 255u32, 255u32),
-        col1: vfx_pack_rgba8(52u32, 214u32, 255u32, 235u32),
-        col2: vfx_pack_rgba8(122u32, 46u32, 238u32, 175u32),
-        col3: vfx_pack_rgba8(24u32, 14u32, 58u32, 0u32),
+        col0: vfx_pack_rgba8(255u32, 232u32, 196u32, 255u32),
+        col1: vfx_pack_rgba8(232u32, 34u32, 38u32, 235u32),
+        col2: vfx_pack_rgba8(108u32, 12u32, 48u32, 175u32),
+        col3: vfx_pack_rgba8(18u32, 6u32, 14u32, 0u32),
         emit_birth: 20.0f32, emit_death: 0.0f32, stretch: 0.0f32,
         atlas_child: vfx_pack_atlas_child(VFX_PUFF_PLASMA, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_MIXED, VFX_FX_NONE, 0u32),
     }
@@ -778,10 +778,10 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 0.45f32, drag: 0.50f32, buoyancy: 0.0f32, restitution: 0.65f32,
         curl_amp: 1.8f32, curl_freq: 0.20f32, wind_w: 0.15f32, force_w: 1.2f32,
         size_birth: 0.055f32, size_mid: 0.038f32, size_death: 0.010f32, size_mid_t: 0.30f32,
-        col0: vfx_pack_rgba8(255u32, 250u32, 232u32, 255u32),
-        col1: vfx_pack_rgba8(255u32, 206u32, 78u32, 245u32),
-        col2: vfx_pack_rgba8(78u32, 222u32, 255u32, 190u32),
-        col3: vfx_pack_rgba8(120u32, 52u32, 224u32, 0u32),
+        col0: vfx_pack_rgba8(255u32, 244u32, 212u32, 255u32),
+        col1: vfx_pack_rgba8(255u32, 158u32, 42u32, 245u32),
+        col2: vfx_pack_rgba8(224u32, 28u32, 16u32, 190u32),
+        col3: vfx_pack_rgba8(78u32, 10u32, 18u32, 0u32),
         emit_birth: 13.5f32, emit_death: 0.50f32, stretch: 0.052f32,
         atlas_child: vfx_pack_atlas_child(VFX_SPLAT_GOLD, VFX_RAMP_GOLD_EMBER, VFX_BLEND_ADDITIVE, VFX_FX_SPARK_BOUNCE, 3u32),
     }
@@ -795,12 +795,12 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 0.18f32, drag: 0.72f32, buoyancy: 0.85f32, restitution: 0.50f32,
         curl_amp: 4.6f32, curl_freq: 0.09f32, wind_w: 0.45f32, force_w: 1.35f32,
         size_birth: 0.085f32, size_mid: 0.062f32, size_death: 0.014f32, size_mid_t: 0.25f32,
-        col0: vfx_pack_rgba8(255u32, 248u32, 226u32, 255u32),
-        col1: vfx_pack_rgba8(255u32, 184u32, 56u32, 245u32),
-        col2: vfx_pack_rgba8(68u32, 218u32, 255u32, 200u32),
-        col3: vfx_pack_rgba8(112u32, 42u32, 235u32, 0u32),
+        col0: vfx_pack_rgba8(255u32, 242u32, 208u32, 255u32),
+        col1: vfx_pack_rgba8(255u32, 136u32, 32u32, 245u32),
+        col2: vfx_pack_rgba8(218u32, 22u32, 14u32, 200u32),
+        col3: vfx_pack_rgba8(64u32, 8u32, 20u32, 0u32),
         emit_birth: 18.0f32, emit_death: 0.35f32, stretch: 0.0f32,
-        atlas_child: vfx_pack_atlas_child(VFX_SPLAT_ORRERY_PLUME, VFX_RAMP_GOLD_EMBER, VFX_BLEND_ADDITIVE, VFX_FX_NONE, 0u32),
+        atlas_child: vfx_pack_atlas_child(VFX_SPLAT_ORRERY_PLUME, VFX_RAMP_CRIMSON, VFX_BLEND_ADDITIVE, VFX_FX_NONE, 0u32),
     }
 
     // 25: Orrery core plasma cloud (A3)
@@ -812,10 +812,10 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: -0.04f32, drag: 1.85f32, buoyancy: 1.2f32, restitution: 0.0f32,
         curl_amp: 3.6f32, curl_freq: 0.10f32, wind_w: 0.25f32, force_w: 1.1f32,
         size_birth: 1.8f32, size_mid: 5.6f32, size_death: 7.8f32, size_mid_t: 0.32f32,
-        col0: vfx_pack_rgba8(255u32, 244u32, 218u32, 250u32),
-        col1: vfx_pack_rgba8(82u32, 224u32, 255u32, 225u32),
-        col2: vfx_pack_rgba8(128u32, 48u32, 240u32, 160u32),
-        col3: vfx_pack_rgba8(28u32, 14u32, 64u32, 0u32),
+        col0: vfx_pack_rgba8(255u32, 234u32, 194u32, 250u32),
+        col1: vfx_pack_rgba8(238u32, 44u32, 18u32, 225u32),
+        col2: vfx_pack_rgba8(118u32, 12u32, 38u32, 160u32),
+        col3: vfx_pack_rgba8(18u32, 5u32, 12u32, 0u32),
         emit_birth: 22.0f32, emit_death: 0.0f32, stretch: 0.0f32,
         atlas_child: vfx_pack_atlas_child(VFX_PUFF_PLASMA, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_MIXED, VFX_FX_NONE, 0u32),
     }
@@ -829,12 +829,12 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 0.0f32, drag: 0.0f32, buoyancy: 0.0f32, restitution: 0.0f32,
         curl_amp: 1.2f32, curl_freq: 0.40f32, wind_w: 0.0f32, force_w: 0.0f32,
         size_birth: 0.14f32, size_mid: 0.09f32, size_death: 0.02f32, size_mid_t: 0.35f32,
-        col0: vfx_pack_rgba8(220u32, 248u32, 255u32, 255u32),
-        col1: vfx_pack_rgba8(72u32, 212u32, 255u32, 245u32),
-        col2: vfx_pack_rgba8(138u32, 86u32, 255u32, 190u32),
-        col3: vfx_pack_rgba8(58u32, 26u32, 178u32, 0u32),
+        col0: vfx_pack_rgba8(255u32, 244u32, 210u32, 255u32),
+        col1: vfx_pack_rgba8(255u32, 112u32, 24u32, 245u32),
+        col2: vfx_pack_rgba8(212u32, 18u32, 18u32, 190u32),
+        col3: vfx_pack_rgba8(68u32, 8u32, 16u32, 0u32),
         emit_birth: 14.0f32, emit_death: 1.5f32, stretch: 1.0f32,
-        atlas_child: vfx_pack_atlas_child(VFX_SPLAT_CYAN, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_ADDITIVE, VFX_FX_NONE, 0u32),
+        atlas_child: vfx_pack_atlas_child(VFX_SPLAT_CRIMSON, VFX_RAMP_CRIMSON, VFX_BLEND_ADDITIVE, VFX_FX_NONE, 0u32),
     }
 
     // 27: Fluttering autumn leaf (A4, APW aero)
@@ -880,10 +880,10 @@ pub fn fill_vfx_catalog(mut out: [vfx_core.VfxEffectDesc; 128]) -> u32 {
         gravity_scale: 1.0f32, drag: 0.50f32, buoyancy: 0.0f32, restitution: 0.0f32,
         curl_amp: 0.2f32, curl_freq: 0.30f32, wind_w: 0.40f32, force_w: 0.6f32,
         size_birth: 0.026f32, size_mid: 0.032f32, size_death: 0.008f32, size_mid_t: 0.40f32,
-        col0: vfx_pack_rgba8(240u32, 248u32, 255u32, 220u32),
-        col1: vfx_pack_rgba8(184u32, 226u32, 244u32, 175u32),
-        col2: vfx_pack_rgba8(130u32, 192u32, 222u32, 100u32),
-        col3: vfx_pack_rgba8(90u32, 152u32, 188u32, 0u32),
+        col0: vfx_pack_rgba8(238u32, 234u32, 228u32, 220u32),
+        col1: vfx_pack_rgba8(190u32, 192u32, 196u32, 175u32),
+        col2: vfx_pack_rgba8(136u32, 142u32, 150u32, 100u32),
+        col3: vfx_pack_rgba8(84u32, 90u32, 100u32, 0u32),
         emit_birth: 1.2f32, emit_death: 0.05f32, stretch: 0.0f32,
         atlas_child: vfx_pack_atlas_child(VFX_SPLAT_WATER, VFX_RAMP_VIOLET_CYAN, VFX_BLEND_PREMUL, VFX_FX_NONE, 0u32),
     }

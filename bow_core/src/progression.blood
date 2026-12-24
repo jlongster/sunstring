@@ -1,0 +1,1058 @@
+/// SUNSTRING (bow v6) — Player progression & persistence:
+///   1. `PlayerMods` (all 10 joyful tangible Relic blessings + shrine Max HP +
+///      7-brazier bonus + Corona Blessing + Starlight Siphon leaky-bucket cap).
+///   2. `OrbRing` (`BowOrb[256]` magnetizing healing/focus spirit-orb ring with
+///      100k-horde coalescing and low-HP pity).
+///   3. `S / A / B / C` (+ `S*`) 100-point grade rubric (SYNTHESIS.md §5.4).
+///   4. `BowSaveState` IEEE 802.3 CRC32 (`@overflow(wrap)`), validation, and
+///      corrupt-save fallback (bytes 0..123, little-endian, zero std.Unsafe).
+///
+/// Art direction: NO bright blue/cyan crystals!
+///   Vitality orb = radiant sunlight-gold (+HP).
+///   Aether orb   = warm alabaster-ivory / amber (+Focus).
+///   Prism orb    = burnished bronze-gold & ivory (+HP & +Focus).
+namespace bow_core;
+
+// ============================================================================
+// 1. Relic Blessing IDs & PlayerMods
+// ============================================================================
+
+pub const RELIC_TWIN_STRING: u32      = 0u32 // R1: Perfect Draw +1 twin arrow (75% dmg)
+pub const RELIC_GALE_STRIDE: u32      = 1u32 // R2: +1 double-jump, dash CD -30%, sprint 12.6
+pub const RELIC_STARLIGHT_SIPHON: u32 = 2u32 // R3: kills heal +2/+8/+25 (18 HP/s cap)
+pub const RELIC_ZEPHYR_QUIVER: u32    = 3u32 // R4: draw times -22%, Focus drain -30%
+pub const RELIC_SUNFIRE_HEART: u32    = 4u32 // R5: Max HP +25, blast R +25%, +1 Solar charge
+pub const RELIC_TEMPEST_ECHO: u32     = 5u32 // R6: crits arc to 3 foes (9.5 m, 65 dmg, 120 ms ICD)
+pub const RELIC_VORTEX_LENS: u32      = 6u32 // R7: Vortex pull 25 m, dur +0.5 s, combo R +20%
+pub const RELIC_IRONWOOD_SPINE: u32   = 7u32 // R8: Perfect 280 ms, spd +18%, grav x0.78, +4 pierce
+pub const RELIC_HELION_PENDULUM: u32  = 8u32 // R9: Orrery core refunds 100% CDs, shock R +25%
+pub const RELIC_SOLSTICE_PRISM: u32   = 9u32 // R10: Volley +2 (7->9), combo 4.6 s, air-kill -0.35 s dash
+
+pub const BASE_MAX_HP: f32            = 100.0f32
+pub const SHRINE_BONUS_HP: f32        = 15.0f32 // 100 -> 160 across 4 shrines
+pub const SUNFIRE_BONUS_HP: f32       = 25.0f32 // 160 -> 185 with R5
+pub const BASE_MAX_FOCUS: f32         = 100.0f32
+pub const BASE_SPRINT_SPEED: f32      = 11.2f32
+pub const GALE_SPRINT_SPEED: f32      = 12.6f32
+pub const GALE_DOUBLE_JUMP_VY: f32    = 8.2f32
+pub const BASE_PERFECT_WINDOW_S: f32  = 0.220f32
+pub const IRONWOOD_PERFECT_S: f32     = 0.280f32
+pub const BASE_COMBO_DECAY_S: f32     = 3.2f32
+pub const SOLSTICE_COMBO_DECAY_S: f32 = 4.6f32
+pub const SIPHON_CAP_HPS: f32         = 18.0f32
+pub const BRAZIERS_ALL_MASK: u32      = 0x7Fu32 // 7 tower braziers (T1..T7)
+
+/// 128 B (32 x 4 B), strictly f32/u32, rebuilt deterministically from masks.
+@repr(C, nopad) @derive(Copy)
+pub struct PlayerMods {
+    pub max_hp: f32,
+    pub max_focus: f32,
+    pub draw_time_mult: f32,
+    pub focus_drain_mult: f32,
+    pub arrow_speed_mult: f32,
+    pub arrow_grav_mult: f32,
+    pub perfect_window_s: f32,
+    pub twin_dmg_mult: f32,
+    pub blast_radius_mult: f32,
+    pub combo_radius_mult: f32,
+    pub vortex_pull_r: f32,
+    pub vortex_dur_bonus_s: f32,
+    pub orrery_shock_mult: f32,
+    pub sprint_speed: f32,
+    pub dash_cd_mult: f32,
+    pub double_jump_vy: f32,
+    pub air_kill_dash_refund_s: f32,
+    pub combo_decay_s: f32,
+    pub siphon_heal_normal: f32,
+    pub siphon_heal_elite: f32,
+    pub siphon_heal_boss: f32,
+    pub siphon_cap_hps: f32,
+    pub tempest_arc_r: f32,
+    pub tempest_icd_s: f32,
+    pub twin_arrows: u32,
+    pub extra_air_jumps: u32,
+    pub extra_solar_charges: u32,
+    pub extra_pierce: u32,
+    pub volley_count: u32,
+    pub tempest_targets: u32,
+    pub tempest_dmg: u32,
+    pub flags: u32, // b0=orrery_cd_refund, b1=corona_blessing
+}
+
+pub const PMOD_FLAG_ORRERY_REFUND: u32   = 1u32 << 0u32
+pub const PMOD_FLAG_CORONA_BLESSING: u32 = 1u32 << 1u32
+
+priv fn has_relic(mask: u32, id: u32) -> bool {
+    (mask & (1u32 << id)) != 0u32
+}
+
+pub fn PlayerMods.base() -> PlayerMods {
+    PlayerMods {
+        max_hp: BASE_MAX_HP,
+        max_focus: BASE_MAX_FOCUS,
+        draw_time_mult: 1.0f32,
+        focus_drain_mult: 1.0f32,
+        arrow_speed_mult: 1.0f32,
+        arrow_grav_mult: 1.0f32,
+        perfect_window_s: BASE_PERFECT_WINDOW_S,
+        twin_dmg_mult: 0.0f32,
+        blast_radius_mult: 1.0f32,
+        combo_radius_mult: 1.0f32,
+        vortex_pull_r: VORTEX_PULL_R,
+        vortex_dur_bonus_s: 0.0f32,
+        orrery_shock_mult: 1.0f32,
+        sprint_speed: BASE_SPRINT_SPEED,
+        dash_cd_mult: 1.0f32,
+        double_jump_vy: 0.0f32,
+        air_kill_dash_refund_s: 0.0f32,
+        combo_decay_s: BASE_COMBO_DECAY_S,
+        siphon_heal_normal: 0.0f32,
+        siphon_heal_elite: 0.0f32,
+        siphon_heal_boss: 0.0f32,
+        siphon_cap_hps: 0.0f32,
+        tempest_arc_r: 0.0f32,
+        tempest_icd_s: 0.120f32,
+        twin_arrows: 0u32,
+        extra_air_jumps: 0u32,
+        extra_solar_charges: 0u32,
+        extra_pierce: 0u32,
+        volley_count: VOLLEY_COUNT,
+        tempest_targets: 0u32,
+        tempest_dmg: 0u32,
+        flags: 0u32,
+    }
+}
+
+/// Rebuilds `PlayerMods` deterministically from collected relics, lit shrines,
+/// discovered secrets, and lit tower braziers (SYNTHESIS.md §3.2–3.4).
+pub fn PlayerMods.rebuild(
+    relics_mask: u32,
+    shrines_lit_mask: u32,
+    secrets_mask: u32,
+    braziers_mask: u32,
+) -> PlayerMods {
+    let m: PlayerMods = PlayerMods.base()
+    let lit: u32 = shrine_popcount16(shrines_lit_mask & SHRINE_ALL_MASK)
+    m.max_hp = BASE_MAX_HP + lit.to_f32() * SHRINE_BONUS_HP
+
+    if has_relic(relics_mask, RELIC_TWIN_STRING) {
+        m.twin_arrows = 1u32
+        m.twin_dmg_mult = 0.75f32
+    }
+    if has_relic(relics_mask, RELIC_GALE_STRIDE) {
+        m.extra_air_jumps = 1u32
+        m.double_jump_vy = GALE_DOUBLE_JUMP_VY
+        m.dash_cd_mult = 0.70f32
+        m.sprint_speed = GALE_SPRINT_SPEED
+    }
+    if has_relic(relics_mask, RELIC_STARLIGHT_SIPHON) {
+        m.siphon_heal_normal = 2.0f32
+        m.siphon_heal_elite = 8.0f32
+        m.siphon_heal_boss = 25.0f32
+        m.siphon_cap_hps = SIPHON_CAP_HPS
+    }
+    if has_relic(relics_mask, RELIC_ZEPHYR_QUIVER) {
+        m.draw_time_mult = 0.78f32
+        m.focus_drain_mult = 0.70f32
+    }
+    if has_relic(relics_mask, RELIC_SUNFIRE_HEART) {
+        m.max_hp = m.max_hp + SUNFIRE_BONUS_HP
+        m.blast_radius_mult = 1.25f32
+        m.extra_solar_charges += 1u32
+    }
+    if has_relic(relics_mask, RELIC_TEMPEST_ECHO) {
+        m.tempest_targets = 3u32
+        m.tempest_arc_r = 9.5f32
+        m.tempest_dmg = 65u32
+        m.tempest_icd_s = 0.120f32
+    }
+    if has_relic(relics_mask, RELIC_VORTEX_LENS) {
+        m.vortex_pull_r = 25.0f32
+        m.vortex_dur_bonus_s = 0.5f32
+        m.combo_radius_mult = 1.20f32
+    }
+    if has_relic(relics_mask, RELIC_IRONWOOD_SPINE) {
+        m.perfect_window_s = IRONWOOD_PERFECT_S
+        m.arrow_speed_mult = 1.18f32
+        m.arrow_grav_mult = 0.78f32
+        m.extra_pierce = 4u32
+    }
+    if has_relic(relics_mask, RELIC_HELION_PENDULUM) {
+        m.flags = m.flags | PMOD_FLAG_ORRERY_REFUND
+        m.orrery_shock_mult = 1.25f32
+    }
+    if has_relic(relics_mask, RELIC_SOLSTICE_PRISM) {
+        m.volley_count = VOLLEY_COUNT + 2u32
+        m.combo_decay_s = SOLSTICE_COMBO_DECAY_S
+        m.air_kill_dash_refund_s = 0.35f32
+    }
+    if (braziers_mask & BRAZIERS_ALL_MASK) == BRAZIERS_ALL_MASK {
+        m.extra_solar_charges += 1u32
+    }
+    if (secrets_mask & SECRET_ECLIPSE_SYZYGY) != 0u32 {
+        m.flags = m.flags | PMOD_FLAG_CORONA_BLESSING
+    }
+    m
+}
+
+/// Refills and drains a 1-second leaky-bucket allowance for Starlight Siphon (18 HP/s cap).
+/// `used_hp` tracks HP already siphoned in the rolling window (call `siphon_tick` each frame).
+pub fn siphon_tick(mut used_hp: f32, dt: f32, cap_hps: f32) {
+    if cap_hps <= 0.0f32 {
+        used_hp = 0.0f32
+        return
+    }
+    used_hp = (used_hp - cap_hps * dt.clamp(0.0f32, 1.0f32)).clamp(0.0f32, cap_hps)
+}
+
+pub fn PlayerMods.eval_siphon_heal(m: PlayerMods, arch: u32, count: u32, mut used_hp: f32) -> f32 {
+    if m.siphon_cap_hps <= 0.0f32 || count == 0u32 { return 0.0f32 }
+    let per: f32 = if arch == ecs_core.HORDE_ARCH_COLOSSUS || arch == ARCH_RIFT_ARCHON {
+        m.siphon_heal_boss
+    } else if arch == ecs_core.HORDE_ARCH_STALKER || arch == ecs_core.HORDE_ARCH_MANTA {
+        m.siphon_heal_elite
+    } else {
+        m.siphon_heal_normal
+    }
+    let want: f32 = per * count.to_f32()
+    // Allow a single Behemoth kill to grant up to its 25 HP burst when bucket is empty.
+    let burst_cap: f32 = if per > m.siphon_cap_hps { per } else { m.siphon_cap_hps }
+    let avail: f32 = (burst_cap - used_hp).clamp(0.0f32, burst_cap)
+    let granted: f32 = if want < avail { want } else { avail }
+    used_hp = used_hp + granted
+    granted
+}
+
+// ============================================================================
+// 2. BowOrb[256] Magnetizing Spirit-Orb Ring
+// ============================================================================
+
+pub const ORB_DEFAULT_TTL_S: f32      = 7.5f32
+pub const ORB_TTL_Q8_SCALE: f32       = 16.0f32 // 0..255 => 0..15.9375 s (7.5 s = 120)
+pub const ORB_MAG_GROUND_R: f32       = 9.0f32
+pub const ORB_MAG_SPRINT_R: f32       = 14.0f32
+pub const ORB_MAG_LOW_HP_R: f32       = 16.0f32
+pub const ORB_MAG_AIR_R: f32          = 22.0f32
+pub const ORB_LOW_HP_THRESH: f32      = 35.0f32
+pub const ORB_PICKUP_R: f32           = 1.65f32
+pub const ORB_COALESCE_R: f32         = 2.4f32
+pub const ORB_HOVER_H: f32            = 0.65f32
+pub const ORB_MAX_SPEED: f32          = 42.0f32
+pub const ORB_GRAVITY: f32            = 12.0f32
+
+pub fn orb_pack_meta(kind: u32, val: u32, wt: u32, ttl_q8: u32) -> u32 {
+    ((kind & ORB_KIND_MASK) << ORB_KIND_SHIFT)
+        | ((val & ORB_VAL_MASK) << ORB_VAL_SHIFT)
+        | ((wt & ORB_WT_MASK) << ORB_WT_SHIFT)
+        | ((ttl_q8 & ORB_TTL_MASK) << ORB_TTL_SHIFT)
+}
+
+pub fn orb_kind(meta: u32) -> u32 { (meta >> ORB_KIND_SHIFT) & ORB_KIND_MASK }
+pub fn orb_val(meta: u32) -> u32 { (meta >> ORB_VAL_SHIFT) & ORB_VAL_MASK }
+pub fn orb_wt(meta: u32) -> u32 { (meta >> ORB_WT_SHIFT) & ORB_WT_MASK }
+pub fn orb_ttl_q8(meta: u32) -> u32 { (meta >> ORB_TTL_SHIFT) & ORB_TTL_MASK }
+
+pub fn orb_encode_ttl(ttl_s: f32) -> u32 {
+    (ttl_s * ORB_TTL_Q8_SCALE + 0.5f32).clamp(1.0f32, 255.0f32).floor().to_u32()
+}
+
+pub fn orb_ttl_seconds(meta: u32) -> f32 {
+    let q: u32 = orb_ttl_q8(meta)
+    if q == 0u32 { ORB_DEFAULT_TTL_S } else { q.to_f32() / ORB_TTL_Q8_SCALE }
+}
+
+pub fn zero_orb() -> BowOrb {
+    BowOrb {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, age: 0.0f32,
+        vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, meta: 0u32,
+    }
+}
+
+/// Computes the active spirit-orb magnet radius (SYNTHESIS.md §5.2).
+pub fn orb_magnet_radius(grounded: bool, sprinting: bool, player_hp: f32, magnet_on: bool) -> f32 {
+    if !magnet_on { return ORB_PICKUP_R + 0.55f32 }
+    let r: f32 = ORB_MAG_GROUND_R
+    if sprinting && ORB_MAG_SPRINT_R > r { r = ORB_MAG_SPRINT_R }
+    if player_hp < ORB_LOW_HP_THRESH && ORB_MAG_LOW_HP_R > r { r = ORB_MAG_LOW_HP_R }
+    if !grounded && ORB_MAG_AIR_R > r { r = ORB_MAG_AIR_R }
+    r
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct OrbStepResult {
+    pub heal_hp: f32,
+    pub gain_focus: f32,
+    pub last_x: f32,
+    pub last_y: f32,
+    pub last_z: f32,
+    pub picked_count: u32,
+    pub picked_vitality: u32,
+    pub picked_aether: u32,
+    pub picked_prism: u32,
+    pub active_count: u32,
+    pub pad0: u32,
+    pub pad1: u32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct OrbRing {
+    pub orbs: [BowOrb; 256],
+    pub cursor: u32,
+    pub active_count: u32,
+    pub rng: u32,
+    pub total_coalesced: u32,
+}
+
+pub fn OrbRing.init(seed: u32) -> OrbRing {
+    OrbRing {
+        orbs: [zero_orb(); 256],
+        cursor: 0u32,
+        active_count: 0u32,
+        rng: if seed == 0u32 { 0x51A7_0AB5u32 } else { seed ^ 0x51A7_0AB5u32 },
+        total_coalesced: 0u32,
+    }
+}
+
+pub fn OrbRing.clear(mut r: OrbRing) {
+    let i: u32 = 0u32
+    while i < BOW_MAX_ORBS {
+        r.orbs[i.to_u64()].meta = 0u32
+        i += 1u32
+    }
+    r.cursor = 0u32
+    r.active_count = 0u32
+}
+
+/// Spawns a spirit orb, coalescing into a nearby same-kind orb within `2.4 m`
+/// (or nearest same-kind orb when the 256-slot ring is full) to stay crisp at 100k hordes.
+@overflow(wrap)
+pub fn OrbRing.spawn(
+    mut r: OrbRing,
+    kind: u32,
+    x: f32, y: f32, z: f32,
+    vx: f32, vy: f32, vz: f32,
+    val_in: u32,
+    ttl_s: f32,
+) -> u32 {
+    if kind == ORB_KIND_FREE || kind > ORB_KIND_PRISM || val_in == 0u32 {
+        return BOW_INDEX_NONE
+    }
+    let val: u32 = if val_in > ORB_VAL_MASK { ORB_VAL_MASK } else { val_in }
+    let ttl_q: u32 = orb_encode_ttl(ttl_s)
+    let coal_r2: f32 = ORB_COALESCE_R * ORB_COALESCE_R
+
+    let free_idx: u32 = BOW_INDEX_NONE
+    let near_same: u32 = BOW_INDEX_NONE
+    let near_d2: f32 = 1000000000.0f32
+
+    let i: u32 = 0u32
+    while i < BOW_MAX_ORBS {
+        let o: BowOrb = r.orbs[i.to_u64()]
+        let ok: u32 = orb_kind(o.meta)
+        if ok == ORB_KIND_FREE {
+            if free_idx == BOW_INDEX_NONE { free_idx = i }
+        } else if ok == kind {
+            let dx: f32 = o.px - x
+            let dy: f32 = o.py - y
+            let dz: f32 = o.pz - z
+            let d2: f32 = dx * dx + dy * dy + dz * dz
+            if d2 <= coal_r2 && orb_val(o.meta) < ORB_VAL_MASK {
+                let nv_raw: u32 = orb_val(o.meta) + val
+                let nv: u32 = if nv_raw > ORB_VAL_MASK { ORB_VAL_MASK } else { nv_raw }
+                let nw_raw: u32 = orb_wt(o.meta) + 1u32
+                let nw: u32 = if nw_raw > ORB_WT_MASK { ORB_WT_MASK } else { nw_raw }
+                r.orbs[i.to_u64()].meta = orb_pack_meta(kind, nv, nw, ttl_q)
+                r.orbs[i.to_u64()].age = 0.0f32
+                r.total_coalesced += 1u32
+                return i
+            }
+            if d2 < near_d2 {
+                near_d2 = d2
+                near_same = i
+            }
+        }
+        i += 1u32
+    }
+
+    if free_idx != BOW_INDEX_NONE {
+        r.orbs[free_idx.to_u64()] = BowOrb {
+            px: x, py: y, pz: z, age: 0.0f32,
+            vx: vx, vy: vy, vz: vz,
+            meta: orb_pack_meta(kind, val, 1u32, ttl_q),
+        }
+        r.active_count += 1u32
+        r.cursor = (free_idx + 1u32) & (BOW_MAX_ORBS - 1u32)
+        return free_idx
+    }
+
+    // Ring full: coalesce into nearest same-kind orb if present, else overwrite cursor.
+    if near_same != BOW_INDEX_NONE {
+        let u: u64 = near_same.to_u64()
+        let o: BowOrb = r.orbs[u]
+        let nv_raw: u32 = orb_val(o.meta) + val
+        let nv: u32 = if nv_raw > ORB_VAL_MASK { ORB_VAL_MASK } else { nv_raw }
+        let nw_raw: u32 = orb_wt(o.meta) + 1u32
+        let nw: u32 = if nw_raw > ORB_WT_MASK { ORB_WT_MASK } else { nw_raw }
+        r.orbs[u].meta = orb_pack_meta(kind, nv, nw, ttl_q)
+        r.orbs[u].age = 0.0f32
+        r.total_coalesced += 1u32
+        return near_same
+    }
+
+    let slot: u32 = r.cursor & (BOW_MAX_ORBS - 1u32)
+    r.cursor = (slot + 1u32) & (BOW_MAX_ORBS - 1u32)
+    r.orbs[slot.to_u64()] = BowOrb {
+        px: x, py: y, pz: z, age: 0.0f32,
+        vx: vx, vy: vy, vz: vz,
+        meta: orb_pack_meta(kind, val, 1u32, ttl_q),
+    }
+    slot
+}
+
+/// Spawns a creature-kill drop with low-HP pity (when `player_hp < 35`, shifts 50%
+/// of Aether drops into Vitality; Behemoths/Archons drop Prismatic orbs).
+pub fn OrbRing.spawn_kill_drop(
+    mut r: OrbRing,
+    arch: u32,
+    x: f32, y: f32, z: f32,
+    player_hp: f32,
+) -> u32 {
+    let u0: f32 = rng_next(mut r.rng)
+    let u1: f32 = rng_next(mut r.rng)
+    let ang: f32 = u1 * TAU
+    let spd: f32 = 2.0f32 + u0 * 2.5f32
+    let vx: f32 = ang.cos() * spd
+    let vz: f32 = ang.sin() * spd
+    let vy: f32 = 4.5f32 + u0 * 2.0f32
+
+    if arch == ecs_core.HORDE_ARCH_COLOSSUS || arch == ARCH_RIFT_ARCHON {
+        return OrbRing.spawn(mut r, ORB_KIND_PRISM, x, y + 1.0f32, z, vx, vy, vz, 35u32, ORB_DEFAULT_TTL_S)
+    }
+
+    let is_elite: bool = arch == ecs_core.HORDE_ARCH_STALKER || arch == ecs_core.HORDE_ARCH_MANTA
+    let kind: u32 = if u0 < 0.35f32 { ORB_KIND_VITALITY } else { ORB_KIND_AETHER }
+    if kind == ORB_KIND_AETHER && player_hp < ORB_LOW_HP_THRESH {
+        let pity: f32 = rng_next(mut r.rng)
+        if pity < 0.50f32 { kind = ORB_KIND_VITALITY }
+    }
+    let val: u32 = if kind == ORB_KIND_VITALITY {
+        if is_elite { 14u32 } else { 6u32 }
+    } else {
+        if is_elite { 18u32 } else { 8u32 }
+    }
+    OrbRing.spawn(mut r, kind, x, y + 0.6f32, z, vx, vy, vz, val, ORB_DEFAULT_TTL_S)
+}
+
+/// Spawns a celebratory ring of Prismatic orbs on shrine purification.
+pub fn OrbRing.spawn_purify_burst(mut r: OrbRing, cx: f32, cy: f32, cz: f32, count: u32) {
+    let n: u32 = if count > 16u32 { 16u32 } else { count }
+    if n == 0u32 { return }
+    let i: u32 = 0u32
+    while i < n {
+        let ang: f32 = i.to_f32() * (TAU / n.to_f32())
+        let ox: f32 = cx + ang.cos() * 3.5f32
+        let oz: f32 = cz + ang.sin() * 3.5f32
+        let _idx: u32 = OrbRing.spawn(mut r, ORB_KIND_PRISM, ox, cy + 1.8f32, oz, ang.cos() * 3.0f32, 6.0f32, ang.sin() * 3.0f32, 20u32, 10.0f32)
+        i += 1u32
+    }
+}
+
+/// Steps all active spirit orbs: hover/gravity, magnet homing, pickup, and TTL expiry.
+pub fn OrbRing.step(
+    mut r: OrbRing,
+    dt_in: f32,
+    px: f32, py: f32, pz: f32,
+    grounded: bool,
+    sprinting: bool,
+    player_hp: f32,
+    magnet_on: bool,
+) -> OrbStepResult {
+    let dt: f32 = dt_in.clamp(0.0f32, 0.1f32)
+    let res: OrbStepResult = OrbStepResult {
+        heal_hp: 0.0f32, gain_focus: 0.0f32,
+        last_x: px, last_y: py, last_z: pz,
+        picked_count: 0u32, picked_vitality: 0u32, picked_aether: 0u32,
+        picked_prism: 0u32, active_count: 0u32, pad0: 0u32, pad1: 0u32,
+    }
+    let mag_r: f32 = orb_magnet_radius(grounded, sprinting, player_hp, magnet_on)
+    let mag_r2: f32 = mag_r * mag_r
+    let pick_r2: f32 = ORB_PICKUP_R * ORB_PICKUP_R
+    let tx: f32 = px
+    let ty: f32 = py + 1.0f32
+    let tz: f32 = pz
+    let damp_free: f32 = exp_neg(3.2f32 * dt)
+    let damp_mag: f32 = exp_neg(6.0f32 * dt)
+
+    let alive: u32 = 0u32
+    let i: u32 = 0u32
+    while i < BOW_MAX_ORBS {
+        let u: u64 = i.to_u64()
+        let o: BowOrb = r.orbs[u]
+        let k: u32 = orb_kind(o.meta)
+        if k != ORB_KIND_FREE {
+            let age: f32 = o.age + dt
+            let ttl: f32 = orb_ttl_seconds(o.meta)
+            if age >= ttl {
+                r.orbs[u].meta = 0u32
+            } else {
+                let dx: f32 = tx - o.px
+                let dy: f32 = ty - o.py
+                let dz: f32 = tz - o.pz
+                let d2: f32 = dx * dx + dy * dy + dz * dz
+                if d2 <= pick_r2 {
+                    let vf: f32 = orb_val(o.meta).to_f32()
+                    if k == ORB_KIND_VITALITY {
+                        res.heal_hp = res.heal_hp + vf
+                        res.picked_vitality += 1u32
+                    } else if k == ORB_KIND_AETHER {
+                        res.gain_focus = res.gain_focus + vf
+                        res.picked_aether += 1u32
+                    } else {
+                        res.heal_hp = res.heal_hp + vf
+                        res.gain_focus = res.gain_focus + vf
+                        res.picked_prism += 1u32
+                    }
+                    res.picked_count += 1u32
+                    res.last_x = o.px
+                    res.last_y = o.py
+                    res.last_z = o.pz
+                    r.orbs[u].meta = 0u32
+                } else {
+                    let vx: f32 = o.vx
+                    let vy: f32 = o.vy
+                    let vz: f32 = o.vz
+                    if d2 <= mag_r2 {
+                        let d: f32 = d2.sqrt()
+                        let inv: f32 = if d > 0.001f32 { 1.0f32 / d } else { 0.0f32 }
+                        let closeness: f32 = 1.0f32 - (d / mag_r).clamp(0.0f32, 1.0f32)
+                        let pull_spd: f32 = lerp(14.0f32, ORB_MAX_SPEED, closeness)
+                        let blend: f32 = 1.0f32 - damp_mag
+                        vx = lerp(vx, dx * inv * pull_spd, blend)
+                        vy = lerp(vy, dy * inv * pull_spd, blend)
+                        vz = lerp(vz, dz * inv * pull_spd, blend)
+                    } else {
+                        vx = vx * damp_free
+                        vz = vz * damp_free
+                        vy = vy - ORB_GRAVITY * dt
+                    }
+                    let nx: f32 = o.px + vx * dt
+                    let ny: f32 = o.py + vy * dt
+                    let nz: f32 = o.pz + vz * dt
+                    let th: f32 = terrain_height(nx, nz)
+                    let floor_y: f32 = (if th < WATER_Y { WATER_Y } else { th }) + ORB_HOVER_H
+                    if ny < floor_y {
+                        ny = floor_y
+                        if vy < 0.0f32 { vy = 0.0f32 }
+                    }
+                    r.orbs[u].px = nx
+                    r.orbs[u].py = ny
+                    r.orbs[u].pz = nz
+                    r.orbs[u].vx = vx
+                    r.orbs[u].vy = vy
+                    r.orbs[u].vz = vz
+                    r.orbs[u].age = age
+                    alive += 1u32
+                }
+            }
+        }
+        i += 1u32
+    }
+    r.active_count = alive
+    res.active_count = alive
+    res
+}
+
+// ============================================================================
+// 3. S / A / B / C (+ S*) 100-Point Grade Rubric (SYNTHESIS.md §5.4)
+// ============================================================================
+
+pub const GRADE_SCORE_CAP: f32        = 120000.0f32
+pub const GRADE_SPEED_FAST_S: f32     = 480.0f32  // 8:00 => 25 pts
+pub const GRADE_SPEED_SLOW_S: f32     = 1200.0f32 // 20:00 => 0 pts
+pub const GRADE_THRESH_S: f32         = 85.0f32
+pub const GRADE_THRESH_A: f32         = 68.0f32
+pub const GRADE_THRESH_B: f32         = 48.0f32
+
+@repr(C, nopad) @derive(Copy)
+pub struct GradeInput {
+    pub score: u32,
+    pub run_time_s: f32,
+    pub perfect_shots: u32,
+    pub total_shots: u32,
+    pub crit_hits: u32,
+    pub total_hits: u32,
+    pub combos_triggered: u32,
+    pub max_combo: u32,
+    pub deaths: u32,
+    pub hits_taken: u32,
+    pub relics_count: u32,
+    pub pad0: u32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct GradeBreakdown {
+    pub score_pts: f32,    // 0..40
+    pub speed_pts: f32,    // 0..25
+    pub style_pts: f32,    // 0..20
+    pub survival_pts: f32, // 0..15 (10 zero-death + 0.5/Relic)
+    pub total_pts: f32,    // 0..100
+    pub total_u32: u32,    // rounded 0..100
+    pub grade: u32,        // BOW_GRADE_C..BOW_GRADE_S
+    pub s_star: u32,       // 1 if S + 10/10 relics + no-hit + no-death
+}
+
+pub fn eval_run_grade(inp: GradeInput) -> GradeBreakdown {
+    // 1. Score: 0..40 (cap 120k).
+    let score_pts: f32 = (inp.score.to_f32() / GRADE_SCORE_CAP).clamp(0.0f32, 1.0f32) * 40.0f32
+
+    // 2. Speed: 0..25 (25 at <= 8:00, 0 at >= 20:00).
+    let speed_t: f32 = ((GRADE_SPEED_SLOW_S - inp.run_time_s) / (GRADE_SPEED_SLOW_S - GRADE_SPEED_FAST_S)).clamp(0.0f32, 1.0f32)
+    let speed_pts: f32 = speed_t * 25.0f32
+
+    // 3. Style: 0..20 (Perfect Draw % -> 8, Crit % -> 6, Combos -> 6).
+    let perf_rate: f32 = if inp.total_shots > 0u32 {
+        (inp.perfect_shots.to_f32() / inp.total_shots.to_f32()).clamp(0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+    let crit_rate: f32 = if inp.total_hits > 0u32 {
+        (inp.crit_hits.to_f32() / inp.total_hits.to_f32()).clamp(0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+    let perf_pts: f32 = (perf_rate / 0.50f32).clamp(0.0f32, 1.0f32) * 8.0f32
+    let crit_pts: f32 = (crit_rate / 0.35f32).clamp(0.0f32, 1.0f32) * 6.0f32
+    let combo_trig_pts: f32 = (inp.combos_triggered.to_f32() / 12.0f32).clamp(0.0f32, 1.0f32) * 4.0f32
+    let combo_max_pts: f32 = (inp.max_combo.to_f32() / 10.0f32).clamp(0.0f32, 1.0f32) * 2.0f32
+    let style_pts: f32 = (perf_pts + crit_pts + combo_trig_pts + combo_max_pts).clamp(0.0f32, 20.0f32)
+
+    // 4. Survival & Discovery: 0..15 (10 zero-death + 0.5/Relic).
+    let death_pts: f32 = if inp.deaths == 0u32 {
+        10.0f32
+    } else if inp.deaths == 1u32 {
+        6.0f32
+    } else if inp.deaths == 2u32 {
+        3.0f32
+    } else {
+        0.0f32
+    }
+    let rel_clamped: u32 = if inp.relics_count > BOW_MAX_RELICS { BOW_MAX_RELICS } else { inp.relics_count }
+    let survival_pts: f32 = death_pts + rel_clamped.to_f32() * 0.5f32
+
+    let total: f32 = (score_pts + speed_pts + style_pts + survival_pts).clamp(0.0f32, 100.0f32)
+    let grade: u32 = if total >= GRADE_THRESH_S {
+        BOW_GRADE_S
+    } else if total >= GRADE_THRESH_A {
+        BOW_GRADE_A
+    } else if total >= GRADE_THRESH_B {
+        BOW_GRADE_B
+    } else {
+        BOW_GRADE_C
+    }
+    let s_star: u32 = if grade == BOW_GRADE_S && rel_clamped >= BOW_MAX_RELICS && inp.hits_taken == 0u32 && inp.deaths == 0u32 {
+        1u32
+    } else {
+        0u32
+    }
+
+    GradeBreakdown {
+        score_pts: score_pts,
+        speed_pts: speed_pts,
+        style_pts: style_pts,
+        survival_pts: survival_pts,
+        total_pts: total,
+        total_u32: (total + 0.5f32).floor().to_u32(),
+        grade: grade,
+        s_star: s_star,
+    }
+}
+
+// ============================================================================
+// 4. BowSaveState IEEE 802.3 CRC32 (`@overflow(wrap)`) & Validation
+// ============================================================================
+
+pub const SAVE_OK: u32               = 0u32
+pub const SAVE_ERR_MAGIC: u32        = 1u32
+pub const SAVE_ERR_VERSION: u32      = 2u32
+pub const SAVE_ERR_CRC: u32          = 3u32
+pub const SAVE_ERR_INVALID_DATA: u32 = 4u32
+
+pub const SAVE_TRACK_FRESH: u32      = 0u32
+pub const SAVE_TRACK_ATTUNED: u32    = 1u32
+pub const SAVE_TRACK_SANDBOX: u32    = 2u32
+
+pub const CRC32_IEEE_POLY: u32       = 0xEDB8_8320u32
+
+@overflow(wrap)
+pub fn crc32_byte(crc_in: u32, byte_in: u32) -> u32 {
+    let c: u32 = crc_in ^ (byte_in & 0xFFu32)
+    let b: u32 = 0u32
+    while b < 8u32 {
+        if (c & 1u32) != 0u32 {
+            c = (c >> 1u32) ^ CRC32_IEEE_POLY
+        } else {
+            c = c >> 1u32
+        }
+        b += 1u32
+    }
+    c
+}
+
+@overflow(wrap)
+pub fn crc32_u32_le(crc_in: u32, v: u32) -> u32 {
+    let c: u32 = crc32_byte(crc_in, v & 0xFFu32)
+    c = crc32_byte(c, (v >> 8u32) & 0xFFu32)
+    c = crc32_byte(c, (v >> 16u32) & 0xFFu32)
+    crc32_byte(c, (v >> 24u32) & 0xFFu32)
+}
+
+@overflow(wrap)
+pub fn crc32_f32_le(crc_in: u32, v: f32) -> u32 {
+    crc32_u32_le(crc_in, v.to_bits())
+}
+
+/// Computes IEEE 802.3 CRC-32 over bytes 0..123 of `BowSaveState` (little-endian),
+/// matching C `crc32(0, (const uint8_t*)&save, 124)` with zero `std.Unsafe`.
+@overflow(wrap)
+pub fn save_compute_crc32(s: BowSaveState) -> u32 {
+    let c: u32 = 0xFFFF_FFFFu32
+    c = crc32_u32_le(c, s.magic)
+    c = crc32_u32_le(c, s.version)
+    c = crc32_u32_le(c, s.seed)
+    c = crc32_u32_le(c, s.mode)
+    c = crc32_u32_le(c, s.shrines_lit)
+    c = crc32_u32_le(c, s.shrines_puz)
+    c = crc32_u32_le(c, s.arrow_mask)
+    c = crc32_u32_le(c, s.relics_mask)
+    c = crc32_u32_le(c, s.secrets_mask)
+    c = crc32_u32_le(c, s.codex_mask)
+    c = crc32_u32_le(c, s.ever_relics)
+    c = crc32_u32_le(c, s.onboarding_done)
+    c = crc32_f32_le(c, s.cp_x)
+    c = crc32_f32_le(c, s.cp_y)
+    c = crc32_f32_le(c, s.cp_z)
+    c = crc32_f32_le(c, s.cp_yaw)
+    c = crc32_f32_le(c, s.hp)
+    c = crc32_f32_le(c, s.run_time_s)
+    c = crc32_u32_le(c, s.score)
+    c = crc32_u32_le(c, s.freed)
+    c = crc32_u32_le(c, s.best_score_0)
+    c = crc32_u32_le(c, s.best_score_1)
+    c = crc32_u32_le(c, s.best_score_2)
+    c = crc32_u32_le(c, s.best_grade_medals)
+    c = crc32_u32_le(c, s.best_time_ms_0)
+    c = crc32_u32_le(c, s.best_time_ms_1)
+    c = crc32_u32_le(c, s.best_time_ms_2)
+    c = crc32_u32_le(c, s.settings_bits)
+    c = crc32_f32_le(c, s.master_vol)
+    c = crc32_f32_le(c, s.music_vol)
+    c = crc32_f32_le(c, s.mouse_sens)
+    c ^ 0xFFFF_FFFFu32
+}
+
+priv fn f32_is_finite_bits(v: f32) -> bool {
+    (v.to_bits() & 0x7F80_0000u32) != 0x7F80_0000u32
+}
+
+pub fn save_seal(mut s: BowSaveState) {
+    s.magic = BOW_SAVE_MAGIC
+    s.version = BOW_SAVE_VERSION
+    s.crc32 = save_compute_crc32(s)
+}
+
+pub fn save_default(seed: u32) -> BowSaveState {
+    let s: BowSaveState = BowSaveState {
+        magic: BOW_SAVE_MAGIC,
+        version: BOW_SAVE_VERSION,
+        seed: seed,
+        mode: BOW_MODE_STORY,
+        shrines_lit: 0u32,
+        shrines_puz: 0u32,
+        arrow_mask: 1u32 << ARROW_STARLIGHT,
+        relics_mask: 0u32,
+        secrets_mask: 0u32,
+        codex_mask: 0u32,
+        ever_relics: 0u32,
+        onboarding_done: 0u32,
+        cp_x: SPAWN_X,
+        cp_y: terrain_height(SPAWN_X, SPAWN_Z),
+        cp_z: SPAWN_Z,
+        cp_yaw: 0.0f32,
+        hp: BASE_MAX_HP,
+        run_time_s: 0.0f32,
+        score: 0u32,
+        freed: 0u32,
+        best_score_0: 0u32,
+        best_score_1: 0u32,
+        best_score_2: 0u32,
+        best_grade_medals: 0u32,
+        best_time_ms_0: 0u32,
+        best_time_ms_1: 0u32,
+        best_time_ms_2: 0u32,
+        settings_bits: SAVE_SET_MAGNET,
+        master_vol: 0.80f32,
+        music_vol: 0.65f32,
+        mouse_sens: 1.0f32,
+        crc32: 0u32,
+    }
+    save_seal(mut s)
+    s
+}
+
+pub fn save_validate(s: BowSaveState) -> u32 {
+    if s.magic != BOW_SAVE_MAGIC { return SAVE_ERR_MAGIC }
+    if s.version != BOW_SAVE_VERSION { return SAVE_ERR_VERSION }
+    if save_compute_crc32(s) != s.crc32 { return SAVE_ERR_CRC }
+    if s.mode >= BOW_MODE_COUNT { return SAVE_ERR_INVALID_DATA }
+    if s.shrines_lit > SHRINE_ALL_MASK || s.shrines_puz > SHRINE_ALL_MASK { return SAVE_ERR_INVALID_DATA }
+    if s.arrow_mask > BOW_ARROW_MASK_ALL { return SAVE_ERR_INVALID_DATA }
+    if s.relics_mask > RELIC_ALL_MASK || s.ever_relics > RELIC_ALL_MASK { return SAVE_ERR_INVALID_DATA }
+    if !f32_is_finite_bits(s.cp_x) || !f32_is_finite_bits(s.cp_y) || !f32_is_finite_bits(s.cp_z) {
+        return SAVE_ERR_INVALID_DATA
+    }
+    if !f32_is_finite_bits(s.cp_yaw) || !f32_is_finite_bits(s.hp) || !f32_is_finite_bits(s.run_time_s) {
+        return SAVE_ERR_INVALID_DATA
+    }
+    if !f32_is_finite_bits(s.master_vol) || !f32_is_finite_bits(s.music_vol) || !f32_is_finite_bits(s.mouse_sens) {
+        return SAVE_ERR_INVALID_DATA
+    }
+    if s.hp < 0.0f32 || s.hp > 500.0f32 || s.run_time_s < 0.0f32 { return SAVE_ERR_INVALID_DATA }
+    if s.master_vol < 0.0f32 || s.master_vol > 2.0f32 { return SAVE_ERR_INVALID_DATA }
+    if s.music_vol < 0.0f32 || s.music_vol > 2.0f32 { return SAVE_ERR_INVALID_DATA }
+    if s.mouse_sens <= 0.0f32 || s.mouse_sens > 20.0f32 { return SAVE_ERR_INVALID_DATA }
+    SAVE_OK
+}
+
+/// Validates `raw`; returns `(raw, true)` if intact, else `(save_default(fallback_seed), false)`.
+pub fn save_load_or_default(raw: BowSaveState, fallback_seed: u32) -> (BowSaveState, bool) {
+    if save_validate(raw) == SAVE_OK {
+        (raw, true)
+    } else {
+        (save_default(fallback_seed), false)
+    }
+}
+
+/// Unpacks `(grade, s_star)` for `track` (0=Fresh, 1=Attuned, 2=Sandbox; 8 bits/track).
+pub fn save_get_track_grade(medals: u32, track: u32) -> (u32, u32) {
+    if track > SAVE_TRACK_SANDBOX { return (BOW_GRADE_NONE, 0u32) }
+    let byte: u32 = (medals >> (track * 8u32)) & 0xFFu32
+    (byte & 0xFu32, (byte >> 4u32) & 0x1u32)
+}
+
+/// Records a completed run's personal-best score, fastest time, and highest grade/S*, then re-seals CRC32.
+pub fn save_record_run(
+    mut s: BowSaveState,
+    track: u32,
+    score: u32,
+    time_ms: u32,
+    grade: u32,
+    s_star: u32,
+) {
+    if track == SAVE_TRACK_FRESH {
+        if score > s.best_score_0 { s.best_score_0 = score }
+        if time_ms > 0u32 && (s.best_time_ms_0 == 0u32 || time_ms < s.best_time_ms_0) {
+            s.best_time_ms_0 = time_ms
+        }
+    } else if track == SAVE_TRACK_ATTUNED {
+        if score > s.best_score_1 { s.best_score_1 = score }
+        if time_ms > 0u32 && (s.best_time_ms_1 == 0u32 || time_ms < s.best_time_ms_1) {
+            s.best_time_ms_1 = time_ms
+        }
+    } else if track == SAVE_TRACK_SANDBOX {
+        if score > s.best_score_2 { s.best_score_2 = score }
+        if time_ms > 0u32 && (s.best_time_ms_2 == 0u32 || time_ms < s.best_time_ms_2) {
+            s.best_time_ms_2 = time_ms
+        }
+    } else {
+        return
+    }
+    let (old_g, old_star) = save_get_track_grade(s.best_grade_medals, track)
+    let g_clamped: u32 = if grade > BOW_GRADE_S { BOW_GRADE_S } else { grade }
+    let new_g: u32 = if g_clamped > old_g { g_clamped } else { old_g }
+    let new_star: u32 = if old_star != 0u32 || s_star != 0u32 { 1u32 } else { 0u32 }
+    let shift: u32 = track * 8u32
+    let clear: u32 = (0xFFu32 << shift) ^ 0xFFFF_FFFFu32
+    s.best_grade_medals = (s.best_grade_medals & clear) | (((new_g & 0xFu32) | (new_star << 4u32)) << shift)
+    s.ever_relics = (s.ever_relics | s.relics_mask) & RELIC_ALL_MASK
+    save_seal(mut s)
+}
+
+pub fn save_pack_settings(mute: bool, magnet: bool, hud: u32, popup: u32, quality: u32) -> u32 {
+    (if mute { SAVE_SET_MUTE } else { 0u32 })
+        | (if magnet { SAVE_SET_MAGNET } else { 0u32 })
+        | ((hud & SAVE_SET_HUD_MASK) << SAVE_SET_HUD_SHIFT)
+        | ((popup & SAVE_SET_POPUP_MASK) << SAVE_SET_POPUP_SHIFT)
+        | ((quality & SAVE_SET_QUALITY_MASK) << SAVE_SET_QUALITY_SHIFT)
+}
+
+// ============================================================================
+// 5. Focused Unit Tests
+// ============================================================================
+
+test "progression: PlayerMods rebuilds all 10 relic blessings, shrine HP, and Siphon cap" {
+    assert std.mem.size_of<PlayerMods>() == 128u64 && std.mem.align_of<PlayerMods>() == 4u64
+    let b: PlayerMods = PlayerMods.rebuild(0u32, 0u32, 0u32, 0u32)
+    assert b.max_hp == 100.0f32 && b.volley_count == 7u32 && b.twin_arrows == 0u32
+
+    let full: PlayerMods = PlayerMods.rebuild(RELIC_ALL_MASK, SHRINE_ALL_MASK, SECRET_ECLIPSE_SYZYGY, BRAZIERS_ALL_MASK)
+    assert full.max_hp == 185.0f32 // 100 + 4*15 + 25
+    assert full.twin_arrows == 1u32 && full.twin_dmg_mult == 0.75f32
+    assert full.extra_air_jumps == 1u32 && full.dash_cd_mult == 0.70f32 && full.sprint_speed == 12.6f32
+    assert full.draw_time_mult == 0.78f32 && full.focus_drain_mult == 0.70f32
+    assert full.blast_radius_mult == 1.25f32 && full.extra_solar_charges == 2u32 // R5 + 7 braziers
+    assert full.tempest_targets == 3u32 && full.tempest_dmg == 65u32
+    assert full.vortex_pull_r == 25.0f32 && full.vortex_dur_bonus_s == 0.5f32
+    assert full.perfect_window_s == 0.280f32 && full.extra_pierce == 4u32
+    assert full.volley_count == 9u32 && full.combo_decay_s == 4.6f32
+    assert (full.flags & PMOD_FLAG_ORRERY_REFUND) != 0u32
+    assert (full.flags & PMOD_FLAG_CORONA_BLESSING) != 0u32
+
+    // Starlight Siphon leaky-bucket cap (18 HP/s).
+    let used: f32 = 0.0f32
+    let h1: f32 = PlayerMods.eval_siphon_heal(full, ecs_core.HORDE_ARCH_SKITTERER, 50u32, mut used)
+    assert h1 == 18.0f32
+    let h2: f32 = PlayerMods.eval_siphon_heal(full, ecs_core.HORDE_ARCH_SKITTERER, 10u32, mut used)
+    assert h2 == 0.0f32
+    siphon_tick(mut used, 0.5f32, full.siphon_cap_hps)
+    let h3: f32 = PlayerMods.eval_siphon_heal(full, ecs_core.HORDE_ARCH_SKITTERER, 10u32, mut used)
+    assert (h3 - 9.0f32).abs() < 0.001f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_orb_ring_check() -> bool {
+    let r: OrbRing = OrbRing.init(42u32)
+    // Coalescing two nearby Vitality orbs.
+    let i0: u32 = OrbRing.spawn(mut r, ORB_KIND_VITALITY, 0.0f32, 6.0f32, 20.0f32, 0.0f32, 0.0f32, 0.0f32, 10u32, 7.5f32)
+    let i1: u32 = OrbRing.spawn(mut r, ORB_KIND_VITALITY, 1.0f32, 6.0f32, 20.0f32, 0.0f32, 0.0f32, 0.0f32, 15u32, 7.5f32)
+    if i0 != i1 || r.active_count != 1u32 || orb_val(r.orbs[i0.to_u64()].meta) != 25u32 { return false }
+    if (orb_ttl_seconds(r.orbs[i0.to_u64()].meta) - 7.5f32).abs() > 0.001f32 { return false }
+
+    // Magnet radii: 9 ground, 14 sprint, 16 low-HP, 22 airborne.
+    if orb_magnet_radius(true, false, 80.0f32, true) != 9.0f32 { return false }
+    if orb_magnet_radius(true, true, 80.0f32, true) != 14.0f32 { return false }
+    if orb_magnet_radius(true, true, 20.0f32, true) != 16.0f32 { return false }
+    if orb_magnet_radius(false, false, 80.0f32, true) != 22.0f32 { return false }
+
+    // Airborne player 18 m away pulls in and collects the coalesced 25 HP orb.
+    let healed: f32 = 0.0f32
+    let t: u32 = 0u32
+    while t < 40u32 {
+        let st: OrbStepResult = OrbRing.step(mut r, 0.05f32, 0.0f32, 5.0f32, 38.0f32, false, false, 80.0f32, true)
+        healed = healed + st.heal_hp
+        t += 1u32
+    }
+    if (healed - 25.0f32).abs() > 0.001f32 || r.active_count != 0u32 { return false }
+
+    // Overflowing 256 slots across a wide grid coalesces cleanly without trapping.
+    let k: u32 = 0u32
+    while k < 300u32 {
+        let gx: f32 = (k % 20u32).to_f32() * 5.0f32 - 50.0f32
+        let gz: f32 = (k / 20u32).to_f32() * 5.0f32 - 50.0f32
+        let _s: u32 = OrbRing.spawn(mut r, ORB_KIND_AETHER, gx, 10.0f32, gz, 0.0f32, 0.0f32, 0.0f32, 5u32, 1.0f32)
+        k += 1u32
+    }
+    if r.active_count != BOW_MAX_ORBS || r.total_coalesced < 45u32 { return false }
+
+    // TTL expiry clears all 256 orbs after > 1.0 s.
+    t = 0u32
+    while t < 15u32 {
+        let _st: OrbStepResult = OrbRing.step(mut r, 0.1f32, 0.0f32, 200.0f32, 0.0f32, true, false, 100.0f32, false)
+        t += 1u32
+    }
+    r.active_count == 0u32
+}
+
+test "progression: BowOrb[256] coalescing, magnet homing, overflow, TTL expiry, zero alloc" {
+    assert std.mem.size_of<BowOrb>() == 32u64
+    assert run_orb_ring_check()
+}
+
+test "progression: S/A/B/C 100-point grade rubric and S* criteria" {
+    let g_star: GradeBreakdown = eval_run_grade(GradeInput {
+        score: 120000u32, run_time_s: 420.0f32,
+        perfect_shots: 60u32, total_shots: 100u32,
+        crit_hits: 40u32, total_hits: 100u32,
+        combos_triggered: 12u32, max_combo: 12u32,
+        deaths: 0u32, hits_taken: 0u32, relics_count: 10u32, pad0: 0u32,
+    })
+    assert g_star.total_u32 == 100u32 && g_star.grade == BOW_GRADE_S && g_star.s_star == 1u32
+
+    let g_a: GradeBreakdown = eval_run_grade(GradeInput {
+        score: 90000u32, run_time_s: 720.0f32, // 30 + 16.67
+        perfect_shots: 25u32, total_shots: 100u32, // 4
+        crit_hits: 20u32, total_hits: 100u32, // 3.43
+        combos_triggered: 6u32, max_combo: 5u32, // 3
+        deaths: 0u32, hits_taken: 3u32, relics_count: 4u32, pad0: 0u32, // 12 => ~69.1
+    })
+    assert g_a.grade == BOW_GRADE_A && g_a.s_star == 0u32
+
+    let g_b: GradeBreakdown = eval_run_grade(GradeInput {
+        score: 60000u32, run_time_s: 840.0f32, // 20 + 12.5
+        perfect_shots: 25u32, total_shots: 100u32, // 4
+        crit_hits: 10u32, total_hits: 100u32, // 1.71
+        combos_triggered: 6u32, max_combo: 5u32, // 3
+        deaths: 1u32, hits_taken: 5u32, relics_count: 4u32, pad0: 0u32, // 8 => ~49.2
+    })
+    assert g_b.grade == BOW_GRADE_B
+
+    let g_c: GradeBreakdown = eval_run_grade(GradeInput {
+        score: 10000u32, run_time_s: 1500.0f32,
+        perfect_shots: 0u32, total_shots: 20u32,
+        crit_hits: 0u32, total_hits: 20u32,
+        combos_triggered: 0u32, max_combo: 1u32,
+        deaths: 4u32, hits_taken: 10u32, relics_count: 0u32, pad0: 0u32,
+    })
+    assert g_c.grade == BOW_GRADE_C && g_c.speed_pts == 0.0f32
+}
+
+test "progression: BowSaveState IEEE CRC32, standard check vector, corruption fallback, and PB tracking" {
+    assert std.mem.size_of<BowSaveState>() == 128u64 && std.mem.align_of<BowSaveState>() == 4u64
+
+    // Standard IEEE 802.3 CRC-32 of ASCII "123456789" == 0xCBF43926.
+    let c: u32 = 0xFFFF_FFFFu32
+    let d: u32 = 0x31u32
+    while d <= 0x39u32 {
+        c = crc32_byte(c, d)
+        d += 1u32
+    }
+    assert (c ^ 0xFFFF_FFFFu32) == 0xCBF4_3926u32
+
+    let sv: BowSaveState = save_default(1337u32)
+    assert save_validate(sv) == SAVE_OK
+
+    // Record PBs and verify re-seal & persistence.
+    sv.relics_mask = 0x15u32
+    save_record_run(mut sv, SAVE_TRACK_FRESH, 95000u32, 510000u32, BOW_GRADE_S, 1u32)
+    save_record_run(mut sv, SAVE_TRACK_FRESH, 80000u32, 600000u32, BOW_GRADE_A, 0u32)
+    assert save_validate(sv) == SAVE_OK
+    assert sv.best_score_0 == 95000u32 && sv.best_time_ms_0 == 510000u32
+    let (bg, bs) = save_get_track_grade(sv.best_grade_medals, SAVE_TRACK_FRESH)
+    assert bg == BOW_GRADE_S && bs == 1u32 && sv.ever_relics == 0x15u32
+
+    // Single-bit flip in score or float field must fail CRC and fall back cleanly.
+    let bad: BowSaveState = sv
+    bad.score = bad.score ^ 1u32
+    assert save_validate(bad) == SAVE_ERR_CRC
+    let (rec, ok) = save_load_or_default(bad, 77u32)
+    assert !ok && rec.seed == 77u32 && save_validate(rec) == SAVE_OK
+
+    let bad_f: BowSaveState = sv
+    bad_f.mouse_sens = 1.001f32
+    assert save_validate(bad_f) == SAVE_ERR_CRC
+
+    let bad_m: BowSaveState = sv
+    bad_m.magic = 0u32
+    assert save_validate(bad_m) == SAVE_ERR_MAGIC
+
+    // Round-trip into ShrineSystem.restore_from_save.
+    sv.shrines_lit = 0x5u32
+    sv.shrines_puz = 0x7u32
+    save_seal(mut sv)
+    let sh: ShrineSystem = ShrineSystem.init()
+    ShrineSystem.restore_from_save(mut sh, sv)
+    assert sh.shrines[0u64].phase == SHRINE_PHASE_LIT
+    assert sh.shrines[1u64].phase == SHRINE_PHASE_RITUAL
+    assert sh.shrines[2u64].phase == SHRINE_PHASE_LIT
+    assert sh.shrines[3u64].phase == SHRINE_PHASE_DORMANT
+    assert sh.relics_mask == 0x15u32
+}

@@ -664,16 +664,16 @@ inline float3 water_v5_caustics(
 
 /* Beer-Lambert transmittance: golden-teal shallows -> deep emerald-indigo center. */
 inline float3 water_v5_absorption(float optical_depth) {
-    const float3 sigma = float3(1.85f, 0.56f, 0.40f);
+    const float3 sigma = float3(1.25f, 0.42f, 0.32f);
     return exp(-sigma * max(optical_depth, 0.0f));
 }
 
 /* Volumetric-feeling water body in-scattering. */
 inline float3 water_v5_inscatter(float depth, float3 V, float3 sun_dir, float3 sun_col) {
     float  d       = max(depth, 0.0f);
-    float3 shallow = float3(0.14f, 0.34f, 0.27f); /* crystal-clear golden-teal */
-    float3 mid     = float3(0.032f, 0.15f, 0.16f); /* rich emerald-teal */
-    float3 deep    = float3(0.014f, 0.052f, 0.098f); /* deep emerald-indigo */
+    float3 shallow = float3(0.065f, 0.19f, 0.15f); /* crisp clear alpine-teal */
+    float3 mid     = float3(0.020f, 0.095f, 0.11f); /* rich dark emerald-teal */
+    float3 deep    = float3(0.010f, 0.036f, 0.068f); /* deep emerald-indigo */
 
     float3 body = mix(shallow, mid, smoothstep(0.08f, 0.72f, d));
     body        = mix(body, deep, smoothstep(0.65f, 1.95f, d));
@@ -820,7 +820,7 @@ inline WaterV5Result water_v5_shade(
 
     /* Optical path length through the water column (longer at grazing angles). */
     float  NdotV     = clamp(dot(N, V), 0.0f, 1.0f);
-    float  opt_depth = d / mix(0.45f, 1.0f, NdotV);
+    float  opt_depth = d / mix(0.66f, 1.0f, NdotV);
     float3 trans     = water_v5_absorption(opt_depth);
 
     /* Submerged pebbled bed lit by sun + sky ambient + chromatic Voronoi caustics. */
@@ -828,11 +828,11 @@ inline WaterV5Result water_v5_shade(
     float3 caustics = (d < 2.6f && cam_dist < 130.0f)
         ? water_v5_caustics(bed_xz, d, L, time, N)
         : float3(0.0f);
-    float3 wet_bed  = pow(max(bed_albedo, float3(1e-4f)), float3(1.28f));
-    float3 bed_amb  = sky_ibl.sample(ibl_samp, float3(0.0f, 1.0f, 0.0f), level(5.0f)).rgb * 0.55f;
+    float3 wet_bed  = pow(max(bed_albedo, float3(1e-4f)), float3(1.16f)) * 1.15f;
+    float3 bed_amb  = sky_ibl.sample(ibl_samp, float3(0.0f, 1.0f, 0.0f), level(5.0f)).rgb * 0.62f;
     float3 bed_lit  = wet_bed * (bed_amb * saturate(bed_ao)
-                               + sun_color * (max(L.y, 0.12f) * 0.42f * sh)
-                               + sun_color * caustics * (0.95f * mix(0.20f, 1.0f, sh)));
+                               + sun_color * (max(L.y, 0.16f) * 0.58f * sh)
+                               + sun_color * caustics * (2.35f * mix(0.28f, 1.0f, sh)));
 
     float3 body     = water_v5_inscatter(d, V, L, sun_color);
     float3 under    = mix(body, bed_lit, trans);
@@ -842,12 +842,26 @@ inline WaterV5Result water_v5_shade(
     R.y = max(R.y, 0.015f);
     R   = wsv5_safe_norm(R, float3(0.0f, 1.0f, 0.0f));
 
-    float  refl_mip  = mix(0.25f, 1.15f, smoothstep(10.0f, 95.0f, cam_dist));
+    float  refl_mip  = mix(0.20f, 0.95f, smoothstep(10.0f, 95.0f, cam_dist));
     float3 ibl_refl  = sky_ibl.sample(ibl_samp, R, level(refl_mip)).rgb;
     float3 live_refl = sky_v5_eval_fast(R, L, time, cloud_coverage);
     float3 sky_refl  = mix(ibl_refl, live_refl, 0.72f);
 
-    float  fresnel = water_v5_fresnel(NdotV, 0.032f);
+    /* Analytic alpine valley-rim & shoreline silhouette reflection so grazing water
+     * reflects dark surrounding ridges/pines instead of flat milky horizon haze,
+     * while staying open through the sunlit northern V-notch. */
+    float2 r_xz      = R.xz * rsqrt(max(dot(R.xz, R.xz), 1e-6f));
+    float  notch_dot = r_xz.x * 0.24f + r_xz.y * (-0.97077f);
+    float  notch_k   = 1.0f - smoothstep(0.82f, 0.985f, notch_dot) * 0.68f;
+    float  ridge_n   = wsv5_vnoise(r_xz * 3.8f + float2(1.7f, -2.3f));
+    float  rim_h     = (0.20f + 0.14f * ridge_n) * notch_k;
+    float  rim_mask  = 1.0f - smoothstep(rim_h * 0.65f, rim_h, R.y);
+    float3 rim_col   = mix(float3(0.045f, 0.052f, 0.072f), float3(0.14f, 0.11f, 0.12f),
+                           smoothstep(0.0f, rim_h, R.y));
+    sky_refl = mix(sky_refl, rim_col, rim_mask * 0.72f);
+
+    float  fresnel = water_v5_fresnel(NdotV, 0.026f)
+                   * mix(0.42f, 0.86f, smoothstep(0.04f, 0.95f, d));
     float3 glitter = water_v5_sun_glitter(N, V, L, wp.xz, time, cam_dist, sun_color) * sh;
 
     float3 col = mix(under, sky_refl, fresnel) + glitter;

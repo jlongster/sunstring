@@ -1,0 +1,1870 @@
+/// SUNSTRING — Complete 6-mode `StoryState` FSM, 48 s closed C² title orbit +
+/// 2.4 s seamless quintic-Hermite eye-swoop into `(0, 6.11, 34)`, 60 s zero-modal
+/// onboarding beats, order-independent 4-shrine 3-Act / 5-Chapter progression,
+/// Twist I & Twist II beats, awakening golden Dawn Ally army (40 / 120 / 350 / 1,600),
+/// Finale 5-second Starlit Night -> Radiant Dawn, death/respawn in every state,
+/// and 1-click Editor actions (`jump_to_chapter`, `unlock_all`, `trigger_finale`).
+///
+/// Zero `std.Unsafe`, zero heap allocations, ID-only lore references (see `lore.json`).
+namespace bow_core;
+
+// ============================================================================
+// 1. Canonical Lore / Prompt IDs (exact match to `assets/levels/lore.json`)
+// ============================================================================
+
+pub const STORY_LORE_NONE: u32             = 0u32
+
+pub const STORY_LORE_CH_1: u32             = 1u32
+pub const STORY_LORE_CH_2: u32             = 2u32
+pub const STORY_LORE_CH_3: u32             = 3u32
+pub const STORY_LORE_CH_4: u32             = 4u32
+pub const STORY_LORE_CH_5: u32             = 5u32
+
+pub const STORY_LORE_SHRINE_HEARTH: u32    = 10u32 // S1 -> Solar Flare
+pub const STORY_LORE_SHRINE_RIDGE: u32     = 11u32 // S2 -> Gale Volley
+pub const STORY_LORE_SHRINE_TARN: u32      = 12u32 // S3 -> Storm Arc
+pub const STORY_LORE_SHRINE_SPIRE: u32     = 13u32 // S4 -> Rift Vortex
+pub const STORY_LORE_FOURTH_RING: u32      = 14u32 // 4/4 (or 6/10 relics) -> Astral-Rime
+
+pub const STORY_LORE_STELE_OVERLOOK: u32   = 20u32
+pub const STORY_LORE_RELIC_BASE: u32       = 21u32 // 21..30 = R1..R10
+
+pub const STORY_LORE_SECRET_FOUR_RING: u32 = 40u32
+pub const STORY_LORE_SECRET_MIRROR: u32    = 41u32
+pub const STORY_LORE_SECRET_SYZYGY: u32    = 42u32
+pub const STORY_LORE_SECRET_TENTH: u32     = 43u32
+
+pub const STORY_LORE_BOSS_VAELOR: u32      = 50u32
+pub const STORY_LORE_BOSS_VAEL: u32        = 51u32
+pub const STORY_LORE_BOSS_SEALS: u32       = 52u32
+pub const STORY_LORE_BOSS_HEART: u32       = 53u32
+
+pub const STORY_PROMPT_DRAW: u32           = 60u32 // "HOLD LMB TO DRAW · RELEASE"
+pub const STORY_PROMPT_GLINT: u32          = 61u32 // "RELEASE ON THE GLINT"
+pub const STORY_PROMPT_MOVE: u32           = 62u32 // "WASD MOVE · SHIFT DASH / SPRINT"
+pub const STORY_PROMPT_WIND: u32           = 63u32 // "PRESS Q TO CALL THE WIND"
+pub const STORY_PROMPT_PAD: u32            = 64u32 // "STEP ON THE RUNE RING"
+pub const STORY_PROMPT_HEART: u32          = 65u32 // "LOOSE AT THE HEART"
+pub const STORY_PROMPT_LOOSE: u32          = 66u32 // "Loose."
+pub const STORY_PROMPT_IMMUNE: u32         = 67u32 // "IMMUNE — BREAK THE SEALS"
+pub const STORY_PROMPT_SANDBOX_ONLY: u32   = 68u32 // "SANDBOX ONLY — TOGGLE IN PAUSE"
+
+// Awakened Dawn Watchers (allied FACTION_DAWN army: Sentinels & Stags).
+pub const STORY_LORE_DAWN_1: u32           = 70u32 // 1st shrine: 40
+pub const STORY_LORE_DAWN_2: u32           = 71u32 // 2nd shrine: 120
+pub const STORY_LORE_DAWN_3: u32           = 72u32 // 3rd shrine: 350
+pub const STORY_LORE_DAWN_4: u32           = 73u32 // 4th shrine / Finale: 1,600
+
+// `onboarding_done` bitmask (persisted in BowSaveState.onboarding_done).
+pub const ONB_HINT_DRAW: u32         = 1u32 << 0u32 // 60
+pub const ONB_HINT_GLINT: u32        = 1u32 << 1u32 // 61
+pub const ONB_HINT_MOVE: u32         = 1u32 << 2u32 // 62
+pub const ONB_HINT_WIND: u32         = 1u32 << 3u32 // 63
+pub const ONB_HINT_PAD: u32          = 1u32 << 4u32 // 64
+pub const ONB_HINT_HEART: u32        = 1u32 << 5u32 // 65
+pub const ONB_HINT_ALL: u32          = 0x3Fu32
+
+// ============================================================================
+// 2. Title Orbit, Eye-Swoop, Onboarding & Progression Constants
+// ============================================================================
+
+pub const STORY_TITLE_PERIOD_S: f32      = 48.0f32
+pub const STORY_TITLE_PREWARM_FRAMES: u32 = 12u32
+pub const STORY_TITLE_FADE_S: f32        = 0.65f32
+pub const STORY_TITLE_FOV_RAD: f32       = 54.0f32 * PI / 180.0f32
+pub const STORY_PLAY_FOV_RAD: f32        = 68.0f32 * PI / 180.0f32
+pub const STORY_TITLE_WYVERN_COUNT: u32  = 5u32
+
+pub const STORY_SWOOP_STORY_S: f32       = 2.40f32
+pub const STORY_SWOOP_SANDBOX_S: f32     = 1.40f32
+pub const STORY_SWOOP_SKIP_GATE_S: f32   = 0.35f32
+pub const STORY_SWOOP_SKIP_REM_S: f32    = 0.35f32
+pub const STORY_BOW_HIDE_Y: f32          = -0.38f32
+pub const STORY_BOW_RISE_START_U: f32    = 1.55f32 / 2.40f32
+
+// Exact spawn eye pose (SYNTHESIS.md §2.2: fixes +14° tilt to +2°).
+pub const STORY_SPAWN_X: f32             = 0.0f32
+pub const STORY_SPAWN_Y: f32             = 4.39f32
+pub const STORY_SPAWN_EYE_Y: f32         = 6.11f32
+pub const STORY_SPAWN_Z: f32             = 34.0f32
+pub const STORY_SPAWN_YAW: f32           = 0.0f32
+pub const STORY_SPAWN_PITCH: f32         = 2.0f32 * PI / 180.0f32
+
+// Onboarding anchors (§2.3).
+pub const STORY_L1_X: f32                = 3.2f32
+pub const STORY_L1_Y: f32                = 4.95f32
+pub const STORY_L1_Z: f32                = 16.0f32
+pub const STORY_L2_X: f32                = -1.5f32
+pub const STORY_L2_Y: f32                = 1.65f32
+pub const STORY_L2_Z: f32                = -2.0f32
+pub const STORY_SKIRMISH_Z: f32          = 12.0f32
+pub const STORY_SKIRMISH_WOLVES: u32     = 8u32
+pub const STORY_SKIRMISH_BEETLES: u32    = 1u32
+pub const STORY_SKIRMISH_CAP: u32        = 9u32
+pub const STORY_ORRERY_MAG_INTRO: f32    = 6.5f32
+pub const STORY_ORRERY_MAG_NORMAL: f32   = 4.5f32
+pub const STORY_PROMPT_GRACE_S: f32      = 3.0f32
+pub const STORY_PROMPT_SHOW_S: f32       = 4.5f32
+
+// 60 s zero-modal onboarding beats.
+pub const ONB_BEAT_BREATH: u32           = 0u32 // 2.4-10 s: 0 enemies, Lantern #1
+pub const ONB_BEAT_WIND: u32             = 1u32 // 10-15 s: Guiding Wind down path
+pub const ONB_BEAT_SKIRMISH: u32         = 2u32 // 15-30 s: 8 Wolves + 1 Beetle (never idle timer!)
+pub const ONB_BEAT_MIRROR: u32           = 3u32 // 30-45 s: stillness, Lantern #2 at Tarn
+pub const ONB_BEAT_ASCENT: u32           = 4u32 // 45-60 s: T5 pad lit, widened Orrery mag
+pub const ONB_BEAT_DONE: u32             = 5u32 // Act I open
+
+// Shrines & Relics masks.
+pub const STORY_SHRINE_ALL_MASK: u32     = 0x0Fu32
+pub const STORY_RELIC_ALL_MASK: u32      = 0x3FFu32
+pub const STORY_RIME_EARLY_RELICS: u32   = 6u32
+pub const STORY_BASE_MAX_HP: f32         = 100.0f32
+pub const STORY_HP_PER_SHRINE: f32       = 15.0f32 // 100 -> 160 across 4 shrines
+pub const STORY_HP_RELIC_R5: f32         = 25.0f32 // R5 Sunfire Heart (bit 4) -> 185
+pub const STORY_OVERDRIVE_S: f32         = 10.0f32
+pub const STORY_RELAX_TROUGH_S: f32      = 18.0f32
+pub const STORY_TWIST1_PAUSE_S: f32      = 2.0f32  // Unspent pause 2 s facing Arch
+pub const STORY_PRISM_Y_LOW: f32         = -1.6f32
+pub const STORY_PRISM_Y_HIGH: f32        = 2.8f32
+pub const STORY_CHAPTER_CARD_S: f32      = 4.8f32
+pub const STORY_LORE_CARD_S: f32         = 5.2f32
+pub const STORY_TOAST_S: f32             = 3.4f32
+pub const STORY_DEFEAT_DT_SCALE: f32     = 0.20f32
+pub const STORY_FINAL_SHOT_HINT_S: f32   = 6.0f32
+pub const STORY_DAWN_INHALE_S: f32       = 1.2f32
+pub const STORY_DAWN_NIGHT_S: f32        = 5.0f32  // 5 Seconds of Starlit Night
+pub const STORY_WIND_AUTO_S: f32         = 12.0f32
+pub const STORY_WIND_CD_S: f32           = 1.2f32
+
+// Twist flags.
+pub const STORY_TWIST_1_CHAINS: u32      = 1u32 << 0u32 // 3rd shrine: shrines are Tension-Cleats
+pub const STORY_TWIST_2_SEVENTH: u32     = 1u32 << 1u32 // 4th shrine: you are the Seventh Watcher
+
+// Awakening Dawn Ally army totals (1st=40, 2nd=120, 3rd=350, 4th/Finale=1,600 [>= 1,500]).
+pub const DAWN_TIER_0_TOTAL: u32         = 0u32
+pub const DAWN_TIER_1_SENTINELS: u32     = 32u32
+pub const DAWN_TIER_1_STAGS: u32         = 8u32    // 40
+pub const DAWN_TIER_2_SENTINELS: u32     = 92u32
+pub const DAWN_TIER_2_STAGS: u32         = 28u32   // 120
+pub const DAWN_TIER_3_SENTINELS: u32     = 260u32
+pub const DAWN_TIER_3_STAGS: u32         = 90u32   // 350
+pub const DAWN_TIER_4_SENTINELS: u32     = 1200u32
+pub const DAWN_TIER_4_STAGS: u32         = 400u32  // 1,600 (1,500+ golden Dawn host!)
+
+// One-shot event bits returned/accumulated in `StoryState.events` (drain via `take_events`).
+pub const STORY_EVT_MODE_CHANGED: u32    = 1u32 << 0u32
+pub const STORY_EVT_SWOOP_DONE: u32      = 1u32 << 1u32
+pub const STORY_EVT_L1_LIT: u32          = 1u32 << 2u32
+pub const STORY_EVT_L2_LIT: u32          = 1u32 << 3u32
+pub const STORY_EVT_SPAWN_SKIRMISH: u32  = 1u32 << 4u32
+pub const STORY_EVT_ACT1_OPEN: u32       = 1u32 << 5u32
+pub const STORY_EVT_SHRINE_LIT: u32      = 1u32 << 6u32
+pub const STORY_EVT_CHAPTER_CHANGE: u32  = 1u32 << 7u32
+pub const STORY_EVT_TWIST_1: u32         = 1u32 << 8u32
+pub const STORY_EVT_TWIST_2: u32         = 1u32 << 9u32
+pub const STORY_EVT_PRISM_RISE: u32      = 1u32 << 10u32
+pub const STORY_EVT_RIME_UNLOCKED: u32   = 1u32 << 11u32
+pub const STORY_EVT_DAWN_AWAKEN: u32     = 1u32 << 12u32
+pub const STORY_EVT_FINALE_READY: u32    = 1u32 << 13u32
+pub const STORY_EVT_FINALE_START: u32    = 1u32 << 14u32
+pub const STORY_EVT_SUNSTRING_SNAP: u32  = 1u32 << 15u32
+pub const STORY_EVT_DAWN_ERUPT: u32      = 1u32 << 16u32
+pub const STORY_EVT_VICTORY: u32         = 1u32 << 17u32
+pub const STORY_EVT_DEFEAT: u32          = 1u32 << 18u32
+pub const STORY_EVT_RESPAWN: u32         = 1u32 << 19u32
+pub const STORY_EVT_WIND_PULSE: u32      = 1u32 << 20u32
+pub const STORY_EVT_SECRET_TENTH: u32    = 1u32 << 21u32
+pub const STORY_EVT_EDITOR_JUMP: u32     = 1u32 << 22u32
+
+// ============================================================================
+// 3. Pure Helper Tables (Shrines, Dawn Army, Camera Orbit)
+// ============================================================================
+
+@overflow(wrap)
+pub fn story_popcount(x_in: u32) -> u32 {
+    let x: u32 = x_in
+    let n: u32 = 0u32
+    while x != 0u32 {
+        x = x & (x - 1u32)
+        n += 1u32
+    }
+    n
+}
+
+priv fn story_fast_atan2(y: f32, x: f32) -> f32 {
+    let ay: f32 = y.abs() + 0.00000001f32
+    let ang: f32 = if x >= 0.0f32 {
+        let r: f32 = (x - ay) / (x + ay)
+        0.1963f32 * r * r * r - 0.9817f32 * r + PI * 0.25f32
+    } else {
+        let r: f32 = (x + ay) / (ay - x)
+        0.1963f32 * r * r * r - 0.9817f32 * r + PI * 0.75f32
+    }
+    if y < 0.0f32 { -ang } else { ang }
+}
+
+/// Yaw (rad, 0 = -Z, + = +X) facing from `(x, z)` toward `(tx, tz)`.
+priv fn story_yaw_toward(x: f32, z: f32, tx: f32, tz: f32) -> f32 {
+    story_fast_atan2(tx - x, -(tz - z))
+}
+
+/// Canonical altar coordinates `(x, y, z)` for shrine `0..3` (§3.2).
+pub fn story_shrine_pos(idx: u32) -> (f32, f32, f32) {
+    if idx == 0u32 { (38.0f32, 3.57f32, 14.0f32) }        // S1 Hearth-Cleat
+    else if idx == 1u32 { (42.0f32, 5.34f32, -24.0f32) }  // S2 Ridge-Cleat
+    else if idx == 2u32 { (-11.0f32, 0.21f32, -20.0f32) } // S3 Tarn-Cleat
+    else { (-42.0f32, 5.50f32, -34.0f32) }                // S4 Spire-Cleat
+}
+
+/// Arrow affinity unlocked by purifying shrine `0..3` (§3.2).
+pub fn story_shrine_arrow(idx: u32) -> u32 {
+    if idx == 0u32 { ARROW_SOLAR }
+    else if idx == 1u32 { ARROW_GALE }
+    else if idx == 2u32 { ARROW_STORM }
+    else { ARROW_VORTEX }
+}
+
+/// Lore ID for shrine `0..3` (`lore.json`).
+pub fn story_shrine_lore(idx: u32) -> u32 {
+    if idx == 0u32 { STORY_LORE_SHRINE_HEARTH }
+    else if idx == 1u32 { STORY_LORE_SHRINE_RIDGE }
+    else if idx == 2u32 { STORY_LORE_SHRINE_TARN }
+    else { STORY_LORE_SHRINE_SPIRE }
+}
+
+/// Returns `(sentinels, stags, total)` golden Dawn Ally army target for `lit_count` (0..4).
+pub fn story_dawn_army_for_count(lit_count: u32) -> (u32, u32, u32) {
+    if lit_count == 0u32 { (0u32, 0u32, 0u32) }
+    else if lit_count == 1u32 { (DAWN_TIER_1_SENTINELS, DAWN_TIER_1_STAGS, 40u32) }
+    else if lit_count == 2u32 { (DAWN_TIER_2_SENTINELS, DAWN_TIER_2_STAGS, 120u32) }
+    else if lit_count == 3u32 { (DAWN_TIER_3_SENTINELS, DAWN_TIER_3_STAGS, 350u32) }
+    else { (DAWN_TIER_4_SENTINELS, DAWN_TIER_4_STAGS, 1600u32) }
+}
+
+/// Lore ID for the Dawn Watchers awakening toast at `lit_count` (1..4).
+pub fn story_dawn_lore_for_count(lit_count: u32) -> u32 {
+    if lit_count == 1u32 { STORY_LORE_DAWN_1 }
+    else if lit_count == 2u32 { STORY_LORE_DAWN_2 }
+    else if lit_count == 3u32 { STORY_LORE_DAWN_3 }
+    else if lit_count >= 4u32 { STORY_LORE_DAWN_4 }
+    else { STORY_LORE_NONE }
+}
+
+/// Returns `(act, chapter, mood_id, drone_step)` for `lit_count` (0..4).
+/// Drone steps descend `0=D, 1=C, 2=Bb, 3=A, 4=G`.
+pub fn story_arc_for_count(lit_count: u32) -> (u32, u32, u32, u32) {
+    if lit_count == 0u32 { (1u32, 1u32, BOW_MOOD_GOLDEN_HOUR, 0u32) }
+    else if lit_count == 1u32 { (1u32, 2u32, BOW_MOOD_AMBER_DUSK, 1u32) }
+    else if lit_count == 2u32 { (2u32, 3u32, BOW_MOOD_STORM_TWILIGHT, 2u32) }
+    else if lit_count == 3u32 { (2u32, 4u32, BOW_MOOD_BLOOD_ECLIPSE, 3u32) }
+    else { (3u32, 5u32, BOW_MOOD_BLOOD_ECLIPSE, 4u32) }
+}
+
+/// Story-mode ambient Rift horde cap (§5.1). Always 0 in Title/Prologue/Victory.
+pub fn story_horde_cap_for_count(lit_count: u32, finale_active: u32) -> u32 {
+    if finale_active != 0u32 { 20u32 }
+    else if lit_count == 0u32 { 140u32 }
+    else if lit_count == 1u32 { 250u32 }
+    else if lit_count == 2u32 { 600u32 }
+    else { 1000u32 }
+}
+
+/// Evaluates the 48 s closed C² title orbit camera:
+/// returns `(px, py, pz, lx, ly, lz)` with `y >= terrain_height(x, z) + 6.0`.
+pub fn story_title_orbit(t: f32) -> (f32, f32, f32, f32, f32, f32) {
+    let u: f32 = TAU * t / STORY_TITLE_PERIOD_S
+    let px: f32 = -10.0f32 + 30.0f32 * u.sin()
+    let pz: f32 = 22.0f32 + 20.0f32 * u.cos()
+    let y_raw: f32 = 17.5f32 + 3.8f32 * (u - 0.6f32).sin()
+    let y_min: f32 = terrain_height(px, pz) + 6.0f32
+    let py: f32 = if y_raw > y_min { y_raw } else { y_min }
+    let w: f32 = 0.5f32 - 0.5f32 * u.cos()
+    let lx: f32 = lerp(-3.5f32, 2.5f32, w)
+    let ly: f32 = lerp(11.5f32, 15.0f32, w)
+    let lz: f32 = lerp(-24.0f32, -34.0f32, w)
+    (px, py, pz, lx, ly, lz)
+}
+
+/// Analytic velocity `(vx, vy, vz)` of the 48 s title orbit for seamless C¹ Hermite swoop.
+pub fn story_title_orbit_vel(t: f32) -> (f32, f32, f32) {
+    let du: f32 = TAU / STORY_TITLE_PERIOD_S
+    let u: f32 = du * t
+    let vx: f32 = 30.0f32 * u.cos() * du
+    let vz: f32 = -20.0f32 * u.sin() * du
+    let vy: f32 = 3.8f32 * (u - 0.6f32).cos() * du
+    (vx, vy, vz)
+}
+
+/// Pose `(x, y, z, yaw)` of distant non-aggro title Gale Wyvern `idx` (0..4),
+/// flying a `r = 52 m, y = 32..44 m` figure-eight around `(0, -48)`.
+pub fn story_title_wyvern_pose(idx: u32, t: f32) -> (f32, f32, f32, f32) {
+    let phase: f32 = idx.to_f32() * (TAU / 5.0f32)
+    let a: f32 = t * 0.14f32 + phase
+    let x: f32 = 52.0f32 * a.sin()
+    let z: f32 = ARCH_Z + 26.0f32 * (2.0f32 * a).sin()
+    let y: f32 = 38.0f32 + 6.0f32 * (a * 1.5f32 + phase).sin()
+    let dx: f32 = 52.0f32 * a.cos()
+    let dz: f32 = 52.0f32 * (2.0f32 * a).cos()
+    let yaw: f32 = story_fast_atan2(dx, -dz)
+    (x, y, z, yaw)
+}
+
+priv fn story_quintic(t_in: f32) -> f32 {
+    let t: f32 = t_in.clamp(0.0f32, 1.0f32)
+    t * t * t * (t * (t * 6.0f32 - 15.0f32) + 10.0f32)
+}
+
+// ============================================================================
+// 4. Camera, Respawn & Step-Input Value Structs (all @repr(C, nopad), % 16 == 0)
+// ============================================================================
+
+/// 48 B (12 x 4 B): camera override produced during TITLE and eye-swoop.
+@repr(C, nopad) @derive(Copy)
+pub struct StoryCamera {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub fov_rad: f32,
+    pub lx: f32,
+    pub ly: f32,
+    pub lz: f32,
+    pub bow_offset_y: f32, // -0.38 -> 0.0 during swoop 1.55..2.40 s
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fade_alpha: f32,   // 1.0 = solid #0D0A08, 0.0 = clear
+    pub active: u32,       // 1 = use this camera, 0 = player FPS camera
+}
+
+/// 32 B (8 x 4 B): respawn pose returned by `StoryState.respawn_at_shrine`.
+@repr(C, nopad) @derive(Copy)
+pub struct StoryRespawn {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub max_hp: f32,
+    pub shrine_idx: u32,   // 0..3 or BOW_INDEX_NONE for spawn (0, 34)
+    pub valid: u32,        // 1 = respawned, 0 = ignored in this mode
+}
+
+/// 32 B (8 x 4 B): per-tick snapshot fed into `StoryState.step`.
+@repr(C, nopad) @derive(Copy)
+pub struct StoryTickIn {
+    pub dt_real: f32,
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub buttons: u32,
+    pub buttons_pressed: u32,
+    pub skirmish_alive: u32,
+    pub orrery_hits: u32,
+}
+
+/// 288 B (72 x 4 B): complete deterministic SUNSTRING story & mode FSM.
+@repr(C, nopad) @derive(Copy)
+pub struct StoryState {
+    // Mode & arc (0..31)
+    pub mode: u32,
+    pub prev_mode: u32,
+    pub act: u32,                // 1..3
+    pub chapter: u32,            // 1..5
+    pub target_mood: u32,        // BOW_MOOD_* (0..4)
+    pub drone_step: u32,         // 0=D, 1=C, 2=Bb, 3=A, 4=G
+    pub run_flags: u32,          // RUN_FLAG_*
+    pub events: u32,             // STORY_EVT_* one-shot bits
+
+    // Progression masks & flags (32..63)
+    pub shrines_lit_mask: u32,   // bits 0..3
+    pub shrines_lit_count: u32,  // 0..4
+    pub unlocked_mask: u32,      // bits 0..5 (0x3F = all 6 arrows)
+    pub relics_mask: u32,        // bits 0..9 (0x3FF = all 10 relics)
+    pub secrets_mask: u32,       // bits 0..3
+    pub twist_flags: u32,        // STORY_TWIST_1_CHAINS | STORY_TWIST_2_SEVENTH
+    pub death_count: u32,
+    pub secret_ending_ready: u32,
+
+    // Dawn Ally army (64..95)
+    pub dawn_target_total: u32,
+    pub dawn_target_sentinels: u32,
+    pub dawn_target_stags: u32,
+    pub pending_dawn_sentinels: u32,
+    pub pending_dawn_stags: u32,
+    pub last_shrine_idx: u32,    // 0..3 or BOW_INDEX_NONE
+    pub prism_risen: u32,
+    pub prism_y: f32,            // -1.6 -> +2.8 m
+
+    // Title & eye-swoop (96..159)
+    pub title_frames: u32,
+    pub swoop_active: u32,
+    pub swoop_skipped: u32,
+    pub walk_dawn: u32,          // 1 after clicking WALK THE DAWN on Victory
+    pub title_t: f32,
+    pub title_fade_t: f32,
+    pub swoop_t: f32,            // normalized [0, 1]
+    pub swoop_elapsed: f32,
+    pub swoop_dur: f32,
+    pub swoop_p0x: f32,
+    pub swoop_p0y: f32,
+    pub swoop_p0z: f32,
+    pub swoop_v0x: f32,
+    pub swoop_v0y: f32,
+    pub swoop_v0z: f32,
+    pub swoop_l0x: f32,
+
+    // Swoop look-at tail + onboarding (160..207)
+    pub swoop_l0y: f32,
+    pub swoop_l0z: f32,
+    pub onb_beat: u32,           // ONB_BEAT_*
+    pub onboarding_done: u32,    // ONB_HINT_* (never shown again)
+    pub l1_lit: u32,
+    pub l2_lit: u32,
+    pub skirmish_spawned: u32,
+    pub skirmish_cleared: u32,
+    pub onb_beat_t: f32,
+    pub l1_pulse_t: f32,         // countdown from L1 hit to skirmish trigger
+    pub sandbox_time_scale: f32, // 0.1 / 0.25 / 1.0
+    pub elapsed_s: f32,          // Story/Sandbox active run clock
+
+    // Finale, pacing & timers (208..255)
+    pub finale_ready: u32,
+    pub finale_active: u32,
+    pub boss_phase: u32,         // BOSS_PHASE_*
+    pub dawn_erupted: u32,
+    pub dawn_seq_t: f32,         // 0..1.2 inhale, 1.2..6.2 night, >6.2 dawn
+    pub night_veil: f32,         // [0, 1] fed into MoodController
+    pub final_shot_idle_s: f32,
+    pub unspent_pause_s: f32,    // 2.0 s Twist I pause facing Arch
+    pub overdrive_s: f32,        // 10.0 s post-shrine overdrive
+    pub relax_s: f32,            // 18.0 s post-shrine quiet trough
+    pub defeat_t: f32,
+    pub wind_cd_s: f32,
+
+    // UI cards, prompts & checkpoint (256..287)
+    pub wind_idle_s: f32,
+    pub chapter_timer: f32,
+    pub lore_id: u32,
+    pub lore_timer: f32,
+    pub toast_id: u32,
+    pub toast_timer: f32,
+    pub prompt_id: u32,
+    pub prompt_timer: f32,
+}
+
+// ============================================================================
+// 5. Construction & Queries
+// ============================================================================
+
+pub fn StoryState.init() -> StoryState {
+    let orb: (f32, f32, f32, f32, f32, f32) = story_title_orbit(0.0f32)
+    let vel: (f32, f32, f32) = story_title_orbit_vel(0.0f32)
+    StoryState {
+        mode: BOW_MODE_TITLE,
+        prev_mode: BOW_MODE_STORY,
+        act: 1u32,
+        chapter: 1u32,
+        target_mood: BOW_MOOD_GOLDEN_HOUR,
+        drone_step: 0u32,
+        run_flags: RUN_FLAG_NO_DEATH,
+        events: 0u32,
+
+        shrines_lit_mask: 0u32,
+        shrines_lit_count: 0u32,
+        unlocked_mask: 1u32 << ARROW_STARLIGHT,
+        relics_mask: 0u32,
+        secrets_mask: 0u32,
+        twist_flags: 0u32,
+        death_count: 0u32,
+        secret_ending_ready: 0u32,
+
+        dawn_target_total: 0u32,
+        dawn_target_sentinels: 0u32,
+        dawn_target_stags: 0u32,
+        pending_dawn_sentinels: 0u32,
+        pending_dawn_stags: 0u32,
+        last_shrine_idx: BOW_INDEX_NONE,
+        prism_risen: 0u32,
+        prism_y: STORY_PRISM_Y_LOW,
+
+        title_frames: 0u32,
+        swoop_active: 0u32,
+        swoop_skipped: 0u32,
+        walk_dawn: 0u32,
+        title_t: 0.0f32,
+        title_fade_t: 0.0f32,
+        swoop_t: 0.0f32,
+        swoop_elapsed: 0.0f32,
+        swoop_dur: STORY_SWOOP_STORY_S,
+        swoop_p0x: orb.0,
+        swoop_p0y: orb.1,
+        swoop_p0z: orb.2,
+        swoop_v0x: vel.0,
+        swoop_v0y: vel.1,
+        swoop_v0z: vel.2,
+        swoop_l0x: orb.3,
+        swoop_l0y: orb.4,
+        swoop_l0z: orb.5,
+
+        onb_beat: ONB_BEAT_BREATH,
+        onboarding_done: 0u32,
+        l1_lit: 0u32,
+        l2_lit: 0u32,
+        skirmish_spawned: 0u32,
+        skirmish_cleared: 0u32,
+        onb_beat_t: 0.0f32,
+        l1_pulse_t: -1.0f32,
+        sandbox_time_scale: 1.0f32,
+        elapsed_s: 0.0f32,
+
+        finale_ready: 0u32,
+        finale_active: 0u32,
+        boss_phase: BOSS_PHASE_IDLE,
+        dawn_erupted: 0u32,
+        dawn_seq_t: 0.0f32,
+        night_veil: 0.0f32,
+        final_shot_idle_s: 0.0f32,
+        unspent_pause_s: 0.0f32,
+        overdrive_s: 0.0f32,
+        relax_s: 0.0f32,
+        defeat_t: 0.0f32,
+        wind_cd_s: 0.0f32,
+
+        wind_idle_s: 0.0f32,
+        chapter_timer: 0.0f32,
+        lore_id: STORY_LORE_NONE,
+        lore_timer: 0.0f32,
+        toast_id: STORY_LORE_NONE,
+        toast_timer: 0.0f32,
+        prompt_id: STORY_LORE_NONE,
+        prompt_timer: 0.0f32,
+    }
+}
+
+/// Drains and returns accumulated `STORY_EVT_*` bits.
+pub fn StoryState.take_events(mut s: StoryState) -> u32 {
+    let e: u32 = s.events
+    s.events = 0u32
+    e
+}
+
+/// Drains and returns `(sentinels_to_spawn, stags_to_spawn)` newly awakened Dawn allies.
+pub fn StoryState.take_pending_dawn(mut s: StoryState) -> (u32, u32) {
+    let out: (u32, u32) = (s.pending_dawn_sentinels, s.pending_dawn_stags)
+    s.pending_dawn_sentinels = 0u32
+    s.pending_dawn_stags = 0u32
+    out
+}
+
+/// Base simulation `dt` multiplier for the current mode (§2.1).
+pub fn StoryState.dt_scale(s: StoryState) -> f32 {
+    if s.mode == BOW_MODE_PAUSED { 0.0f32 }
+    else if s.mode == BOW_MODE_DEFEAT { STORY_DEFEAT_DT_SCALE }
+    else if s.mode == BOW_MODE_SANDBOX { s.sandbox_time_scale }
+    else { 1.0f32 }
+}
+
+/// True only when the player can take lethal damage (STORY after swoop, not in Final Shot/Dawn).
+pub fn StoryState.is_mortal(s: StoryState) -> bool {
+    s.mode == BOW_MODE_STORY
+        && s.swoop_active == 0u32
+        && s.boss_phase < BOSS_PHASE_FINAL_SHOT
+}
+
+/// True when the player can lose HP right now (also false during 0-enemy opening breath).
+pub fn StoryState.damage_allowed(s: StoryState) -> bool {
+    StoryState.is_mortal(s) && (s.onb_beat >= ONB_BEAT_SKIRMISH || s.shrines_lit_count > 0u32)
+}
+
+/// True when the 6 luminous Watcher silhouettes should appear atop T1-T4, T6, T7 (§1.4).
+pub fn StoryState.secret_watchers_visible(s: StoryState) -> bool {
+    s.secret_ending_ready != 0u32 && s.night_veil > 0.25f32
+}
+
+/// Active Orrery gravity-capture radius (`6.5 m` before first hit, `4.5 m` after).
+pub fn StoryState.orrery_mag_radius(s: StoryState, orrery_hits: u32) -> f32 {
+    if s.mode == BOW_MODE_STORY && orrery_hits == 0u32 && s.onb_beat < ONB_BEAT_DONE {
+        STORY_ORRERY_MAG_INTRO
+    } else {
+        STORY_ORRERY_MAG_NORMAL
+    }
+}
+
+/// Player max HP from shrines (`100 -> 160`) plus R5 Sunfire Heart (`+25 -> 185`).
+pub fn StoryState.max_hp(s: StoryState) -> f32 {
+    let hp: f32 = STORY_BASE_MAX_HP + s.shrines_lit_count.to_f32() * STORY_HP_PER_SHRINE
+    if (s.relics_mask & (1u32 << 4u32)) != 0u32 {
+        hp + STORY_HP_RELIC_R5
+    } else {
+        hp
+    }
+}
+
+/// Recommended hostile Rift horde cap for the current mode & beat (0 during AFK intro!).
+pub fn StoryState.horde_target_cap(s: StoryState) -> u32 {
+    if s.mode != BOW_MODE_STORY { return 0u32 }
+    if s.swoop_active != 0u32 { return 0u32 }
+    if s.boss_phase >= BOSS_PHASE_FINAL_SHOT { return 0u32 }
+    if s.onb_beat < ONB_BEAT_SKIRMISH && s.shrines_lit_count == 0u32 { return 0u32 }
+    if s.onb_beat == ONB_BEAT_SKIRMISH { return STORY_SKIRMISH_CAP }
+    if s.onb_beat < ONB_BEAT_DONE && s.shrines_lit_count == 0u32 { return 0u32 }
+    if s.relax_s > 0.0f32 && s.finale_active == 0u32 { return 0u32 }
+    story_horde_cap_for_count(s.shrines_lit_count, s.finale_active)
+}
+
+/// Returns `(wx, wy, wz, shrine_idx)` for Guiding Wind and HUD compass waypoint.
+pub fn StoryState.next_waypoint(s: StoryState, px: f32, pz: f32) -> (f32, f32, f32, u32) {
+    if s.mode == BOW_MODE_STORY && s.shrines_lit_count == 0u32 && s.onb_beat < ONB_BEAT_DONE {
+        if s.l1_lit == 0u32 {
+            return (STORY_L1_X, STORY_L1_Y, STORY_L1_Z, BOW_INDEX_NONE)
+        }
+        if s.onb_beat == ONB_BEAT_MIRROR && s.l2_lit == 0u32 {
+            return (STORY_L2_X, STORY_L2_Y, STORY_L2_Z, BOW_INDEX_NONE)
+        }
+        if s.onb_beat == ONB_BEAT_ASCENT {
+            return (ORRERY_CX, ORRERY_CY, ORRERY_CZ, BOW_INDEX_NONE)
+        }
+    }
+    if s.shrines_lit_count >= BOW_MAX_SHRINES {
+        return (ORRERY_CX, ORRERY_CY, ORRERY_CZ, BOW_INDEX_NONE)
+    }
+    let best_i: u32 = 0u32
+    let best_d2: f32 = 1000000000.0f32
+    let i: u32 = 0u32
+    while i < BOW_MAX_SHRINES {
+        if (s.shrines_lit_mask & (1u32 << i)) == 0u32 {
+            let p: (f32, f32, f32) = story_shrine_pos(i)
+            let dx: f32 = p.0 - px
+            let dz: f32 = p.2 - pz
+            let d2: f32 = dx * dx + dz * dz
+            if d2 < best_d2 {
+                best_d2 = d2
+                best_i = i
+            }
+        }
+        i += 1u32
+    }
+    let bp: (f32, f32, f32) = story_shrine_pos(best_i)
+    (bp.0, bp.1, bp.2, best_i)
+}
+
+/// Evaluates the live title orbit or seamless eye-swoop camera.
+pub fn StoryState.camera(s: StoryState) -> StoryCamera {
+    if s.mode == BOW_MODE_TITLE {
+        let orb: (f32, f32, f32, f32, f32, f32) = story_title_orbit(s.title_t)
+        let dx: f32 = orb.3 - orb.0
+        let dy: f32 = orb.4 - orb.1
+        let dz: f32 = orb.5 - orb.2
+        let hd: f32 = (dx * dx + dz * dz).sqrt()
+        let fade: f32 = if s.title_frames < STORY_TITLE_PREWARM_FRAMES {
+            1.0f32
+        } else {
+            1.0f32 - (s.title_fade_t / STORY_TITLE_FADE_S).clamp(0.0f32, 1.0f32)
+        }
+        return StoryCamera {
+            px: orb.0, py: orb.1, pz: orb.2, fov_rad: STORY_TITLE_FOV_RAD,
+            lx: orb.3, ly: orb.4, lz: orb.5, bow_offset_y: STORY_BOW_HIDE_Y,
+            yaw: story_fast_atan2(dx, -dz),
+            pitch: story_fast_atan2(dy, hd),
+            fade_alpha: fade,
+            active: 1u32,
+        }
+    }
+    if s.swoop_active != 0u32 {
+        let u: f32 = s.swoop_t.clamp(0.0f32, 1.0f32)
+        let q: f32 = story_quintic(u)
+        let q2: f32 = q * q
+        let q3: f32 = q2 * q
+        // Cubic Hermite from (P0, V0 * dur) to (P1, 0) evaluated at quintic-eased q.
+        let h00: f32 = 2.0f32 * q3 - 3.0f32 * q2 + 1.0f32
+        let h10: f32 = q3 - 2.0f32 * q2 + q
+        let h01: f32 = -2.0f32 * q3 + 3.0f32 * q2
+        let m_scale: f32 = s.swoop_dur * 0.5f32
+        let px: f32 = h00 * s.swoop_p0x + h10 * (s.swoop_v0x * m_scale) + h01 * STORY_SPAWN_X
+        let py_raw: f32 = h00 * s.swoop_p0y + h10 * (s.swoop_v0y * m_scale) + h01 * STORY_SPAWN_EYE_Y
+        let pz: f32 = h00 * s.swoop_p0z + h10 * (s.swoop_v0z * m_scale) + h01 * STORY_SPAWN_Z
+        let py_floor: f32 = terrain_height(px, pz) + 1.4f32
+        let py: f32 = if py_raw < py_floor && u < 0.98f32 { py_floor } else { py_raw }
+
+        // Target look-at 60 m down the exact (yaw=0, pitch=+2°) spawn ray.
+        let l1x: f32 = STORY_SPAWN_X
+        let l1y: f32 = STORY_SPAWN_EYE_Y + 60.0f32 * STORY_SPAWN_PITCH.sin()
+        let l1z: f32 = STORY_SPAWN_Z - 60.0f32 * STORY_SPAWN_PITCH.cos()
+        let lx: f32 = lerp(s.swoop_l0x, l1x, q)
+        let ly: f32 = lerp(s.swoop_l0y, l1y, q)
+        let lz: f32 = lerp(s.swoop_l0z, l1z, q)
+
+        let dx: f32 = lx - px
+        let dy: f32 = ly - py
+        let dz: f32 = lz - pz
+        let hd: f32 = (dx * dx + dz * dz).sqrt()
+
+        let bow_u: f32 = smoothstep(STORY_BOW_RISE_START_U, 1.0f32, u)
+        return StoryCamera {
+            px: px, py: py, pz: pz,
+            fov_rad: lerp(STORY_TITLE_FOV_RAD, STORY_PLAY_FOV_RAD, q),
+            lx: lx, ly: ly, lz: lz,
+            bow_offset_y: lerp(STORY_BOW_HIDE_Y, 0.0f32, bow_u),
+            yaw: if u >= 1.0f32 { STORY_SPAWN_YAW } else { story_fast_atan2(dx, -dz) },
+            pitch: if u >= 1.0f32 { STORY_SPAWN_PITCH } else { story_fast_atan2(dy, hd) },
+            fade_alpha: 0.0f32,
+            active: 1u32,
+        }
+    }
+    StoryCamera {
+        px: STORY_SPAWN_X, py: STORY_SPAWN_EYE_Y, pz: STORY_SPAWN_Z,
+        fov_rad: STORY_PLAY_FOV_RAD,
+        lx: STORY_SPAWN_X,
+        ly: STORY_SPAWN_EYE_Y + 60.0f32 * STORY_SPAWN_PITCH.sin(),
+        lz: STORY_SPAWN_Z - 60.0f32 * STORY_SPAWN_PITCH.cos(),
+        bow_offset_y: 0.0f32,
+        yaw: STORY_SPAWN_YAW,
+        pitch: STORY_SPAWN_PITCH,
+        fade_alpha: 0.0f32,
+        active: 0u32,
+    }
+}
+
+// ============================================================================
+// 6. Mode Transitions & Pause / Victory / Defeat / Respawn
+// ============================================================================
+
+priv fn story_begin_swoop(mut s: StoryState, dur_s: f32) {
+    let orb: (f32, f32, f32, f32, f32, f32) = story_title_orbit(s.title_t)
+    let vel: (f32, f32, f32) = story_title_orbit_vel(s.title_t)
+    s.swoop_p0x = orb.0
+    s.swoop_p0y = orb.1
+    s.swoop_p0z = orb.2
+    s.swoop_v0x = vel.0
+    s.swoop_v0y = vel.1
+    s.swoop_v0z = vel.2
+    s.swoop_l0x = orb.3
+    s.swoop_l0y = orb.4
+    s.swoop_l0z = orb.5
+    s.swoop_active = 1u32
+    s.swoop_skipped = 0u32
+    s.swoop_t = 0.0f32
+    s.swoop_elapsed = 0.0f32
+    s.swoop_dur = dur_s
+}
+
+priv fn story_reset_run_fields(mut s: StoryState) {
+    let saved_hints: u32 = s.onboarding_done
+    let saved_title_t: f32 = s.title_t
+    let fresh: StoryState = StoryState.init()
+    s = fresh
+    s.onboarding_done = saved_hints
+    s.title_t = saved_title_t
+    s.title_frames = STORY_TITLE_PREWARM_FRAMES
+    s.title_fade_t = STORY_TITLE_FADE_S
+}
+
+/// Starts a fresh `STORY` run from `TITLE` (or restarts) with the 2.4 s seamless eye-swoop.
+pub fn StoryState.start_story(mut s: StoryState, with_swoop: bool) {
+    story_reset_run_fields(mut s)
+    s.mode = BOW_MODE_STORY
+    s.prev_mode = BOW_MODE_STORY
+    if with_swoop {
+        story_begin_swoop(mut s, STORY_SWOOP_STORY_S)
+    } else {
+        s.swoop_active = 0u32
+        s.swoop_t = 1.0f32
+    }
+    s.events = s.events | STORY_EVT_MODE_CHANGED
+}
+
+/// Enters `SANDBOX` (all 6 arrows unlocked, `RUN_FLAG_SANDBOX`, no defeat, 1.4 s swoop optional).
+pub fn StoryState.start_sandbox(mut s: StoryState, with_swoop: bool) {
+    let from_title: bool = s.mode == BOW_MODE_TITLE
+    s.prev_mode = BOW_MODE_SANDBOX
+    s.mode = BOW_MODE_SANDBOX
+    s.unlocked_mask = BOW_ARROW_MASK_ALL
+    s.run_flags = s.run_flags | RUN_FLAG_SANDBOX
+    s.walk_dawn = 0u32
+    s.defeat_t = 0.0f32
+    if with_swoop && from_title {
+        story_begin_swoop(mut s, STORY_SWOOP_SANDBOX_S)
+    } else {
+        s.swoop_active = 0u32
+        s.swoop_t = 1.0f32
+    }
+    s.events = s.events | STORY_EVT_MODE_CHANGED
+}
+
+/// CLI bypass (`--shot`, `--bench`, `--no-title`, `--sandbox`, etc.).
+pub fn StoryState.skip_title(mut s: StoryState, sandbox: bool) {
+    if sandbox {
+        StoryState.start_sandbox(mut s, false)
+    } else {
+        StoryState.start_story(mut s, false)
+    }
+}
+
+/// Returns to the live `TITLE` screen.
+pub fn StoryState.return_to_title(mut s: StoryState) {
+    story_reset_run_fields(mut s)
+    s.mode = BOW_MODE_TITLE
+    s.events = s.events | STORY_EVT_MODE_CHANGED
+}
+
+/// Sets Sandbox time scale (snaps cleanly to `0.1`, `0.25`, or `1.0`).
+pub fn StoryState.set_sandbox_time_scale(mut s: StoryState, scale: f32) {
+    if scale <= 0.15f32 { s.sandbox_time_scale = 0.10f32 }
+    else if scale <= 0.50f32 { s.sandbox_time_scale = 0.25f32 }
+    else { s.sandbox_time_scale = 1.0f32 }
+}
+
+/// Toggles `PAUSED` <-> `prev_mode` (`STORY` or `SANDBOX`). Never quits on 2nd press!
+pub fn StoryState.toggle_pause(mut s: StoryState) -> bool {
+    if s.mode == BOW_MODE_STORY || s.mode == BOW_MODE_SANDBOX {
+        s.prev_mode = s.mode
+        s.mode = BOW_MODE_PAUSED
+        s.events = s.events | STORY_EVT_MODE_CHANGED
+        return true
+    }
+    if s.mode == BOW_MODE_PAUSED {
+        let dst: u32 = if s.prev_mode == BOW_MODE_SANDBOX { BOW_MODE_SANDBOX } else { BOW_MODE_STORY }
+        s.mode = dst
+        s.events = s.events | STORY_EVT_MODE_CHANGED
+        return true
+    }
+    false
+}
+
+/// Marks `RUN_FLAG_SANDBOX` (e.g. when God Mode `G` is toggled in Story).
+pub fn StoryState.mark_sandbox_taint(mut s: StoryState) {
+    s.run_flags = s.run_flags | RUN_FLAG_SANDBOX
+}
+
+/// Resets persisted onboarding hint flags (`--reset-hints`).
+pub fn StoryState.reset_hints(mut s: StoryState) {
+    s.onboarding_done = 0u32
+    s.prompt_id = STORY_LORE_NONE
+    s.prompt_timer = 0.0f32
+}
+
+/// Dismisses the Victory ledger to stroll peacefully in Radiant Dawn.
+pub fn StoryState.walk_the_dawn(mut s: StoryState) -> bool {
+    if s.mode != BOW_MODE_VICTORY { return false }
+    s.walk_dawn = 1u32
+    s.target_mood = BOW_MOOD_RADIANT_DAWN
+    true
+}
+
+/// Transitions to `VICTORY` (persistent Radiant Dawn, 0 hostile).
+pub fn StoryState.complete_victory(mut s: StoryState) -> bool {
+    if s.mode == BOW_MODE_VICTORY || s.mode == BOW_MODE_TITLE { return false }
+    s.prev_mode = s.mode
+    s.mode = BOW_MODE_VICTORY
+    s.boss_phase = BOSS_PHASE_PEACE
+    s.finale_active = 0u32
+    s.target_mood = BOW_MOOD_RADIANT_DAWN
+    s.night_veil = 0.0f32
+    s.walk_dawn = 0u32
+    s.prompt_id = STORY_LORE_NONE
+    s.prompt_timer = 0.0f32
+    s.run_flags = s.run_flags | RUN_FLAG_SAVE_DIRTY
+    s.events = s.events | STORY_EVT_VICTORY | STORY_EVT_MODE_CHANGED
+    true
+}
+
+/// Handles player death at `(px, pz)`. Only `STORY` (when mortal) can enter `DEFEAT`;
+/// `TITLE`, `SANDBOX`, `PAUSED`, `VICTORY`, and `DEFEAT` safely ignore it.
+pub fn StoryState.on_player_death(mut s: StoryState) -> bool {
+    if !StoryState.is_mortal(s) { return false }
+    s.prev_mode = BOW_MODE_STORY
+    s.mode = BOW_MODE_DEFEAT
+    s.death_count += 1u32
+    s.defeat_t = 0.0f32
+    s.run_flags = s.run_flags & (0xFFFF_FFFFu32 ^ RUN_FLAG_NO_DEATH)
+    s.prompt_id = STORY_LORE_NONE
+    s.prompt_timer = 0.0f32
+    s.events = s.events | STORY_EVT_DEFEAT | STORY_EVT_MODE_CHANGED
+    true
+}
+
+/// Finds the nearest lit shrine (or spawn `(0, 34)` if none lit) and returns a respawn pose.
+pub fn StoryState.nearest_checkpoint(s: StoryState, px: f32, pz: f32) -> StoryRespawn {
+    let mhp: f32 = StoryState.max_hp(s)
+    if s.shrines_lit_mask == 0u32 {
+        return StoryRespawn {
+            x: STORY_SPAWN_X,
+            y: terrain_height(STORY_SPAWN_X, STORY_SPAWN_Z),
+            z: STORY_SPAWN_Z,
+            yaw: STORY_SPAWN_YAW,
+            pitch: STORY_SPAWN_PITCH,
+            max_hp: mhp,
+            shrine_idx: BOW_INDEX_NONE,
+            valid: 1u32,
+        }
+    }
+    let best_i: u32 = BOW_INDEX_NONE
+    let best_d2: f32 = 1000000000.0f32
+    let i: u32 = 0u32
+    while i < BOW_MAX_SHRINES {
+        if (s.shrines_lit_mask & (1u32 << i)) != 0u32 {
+            let p: (f32, f32, f32) = story_shrine_pos(i)
+            let dx: f32 = p.0 - px
+            let dz: f32 = p.2 - pz
+            let d2: f32 = dx * dx + dz * dz
+            if d2 < best_d2 {
+                best_d2 = d2
+                best_i = i
+            }
+        }
+        i += 1u32
+    }
+    let sp: (f32, f32, f32) = story_shrine_pos(best_i)
+    // Place player 4.5 m south of the altar center inside the R = 10 m sanctuary, facing the Arch.
+    let rx: f32 = sp.0
+    let rz: f32 = sp.2 + 4.5f32
+    let ry: f32 = terrain_height(rx, rz)
+    StoryRespawn {
+        x: rx,
+        y: if ry > sp.1 { ry } else { sp.1 },
+        z: rz,
+        yaw: story_yaw_toward(rx, rz, ARCH_X, ARCH_Z),
+        pitch: STORY_SPAWN_PITCH,
+        max_hp: mhp,
+        shrine_idx: best_i,
+        valid: 1u32,
+    }
+}
+
+/// Respawns at the nearest lit shrine (keeping ALL unlocks, shrines, relics, twists, & Dawn army!).
+/// Valid in `DEFEAT`, `PAUSED`, `STORY`, and `SANDBOX`; safe no-op (`valid == 0`) in `TITLE`/`VICTORY`.
+pub fn StoryState.respawn_at_shrine(mut s: StoryState, px: f32, pz: f32) -> StoryRespawn {
+    let invalid: StoryRespawn = StoryRespawn {
+        x: 0.0f32, y: 0.0f32, z: 0.0f32, yaw: 0.0f32,
+        pitch: 0.0f32, max_hp: 0.0f32, shrine_idx: BOW_INDEX_NONE, valid: 0u32,
+    }
+    if s.mode == BOW_MODE_TITLE || s.mode == BOW_MODE_VICTORY {
+        return invalid
+    }
+    let dst: u32 = if s.mode == BOW_MODE_SANDBOX {
+        BOW_MODE_SANDBOX
+    } else if s.mode == BOW_MODE_PAUSED && s.prev_mode == BOW_MODE_SANDBOX {
+        BOW_MODE_SANDBOX
+    } else {
+        BOW_MODE_STORY
+    }
+    let changed: bool = dst != s.mode
+    s.mode = dst
+    s.prev_mode = dst
+    s.defeat_t = 0.0f32
+    s.swoop_active = 0u32
+    s.swoop_t = 1.0f32
+    s.events = s.events | STORY_EVT_RESPAWN
+    if changed {
+        s.events = s.events | STORY_EVT_MODE_CHANGED
+    }
+    StoryState.nearest_checkpoint(s, px, pz)
+}
+
+// ============================================================================
+// 7. Onboarding Beats, Shrines, Relics, Twists, Dawn Army & Finale
+// ============================================================================
+
+priv fn story_try_show_hint(mut s: StoryState, bit: u32, prompt_id: u32) {
+    if (s.onboarding_done & bit) != 0u32 { return }
+    if s.prompt_timer > 0.0f32 { return }
+    s.onboarding_done = s.onboarding_done | bit
+    s.prompt_id = prompt_id
+    s.prompt_timer = STORY_PROMPT_SHOW_S
+}
+
+pub fn StoryState.mark_hint_done(mut s: StoryState, bit: u32, prompt_id: u32) {
+    s.onboarding_done = s.onboarding_done | bit
+    if s.prompt_id == prompt_id {
+        s.prompt_id = STORY_LORE_NONE
+        s.prompt_timer = 0.0f32
+    }
+}
+
+/// Shows a non-persisted contextual prompt (e.g. `STORY_PROMPT_IMMUNE`, `STORY_PROMPT_SANDBOX_ONLY`).
+pub fn StoryState.show_prompt(mut s: StoryState, prompt_id: u32, dur_s: f32) {
+    s.prompt_id = prompt_id
+    s.prompt_timer = dur_s
+}
+
+/// Called when Lantern #1 `(3.2, 4.95, 16.0)` is shot.
+pub fn StoryState.on_lantern1_lit(mut s: StoryState) -> bool {
+    if s.l1_lit != 0u32 { return false }
+    s.l1_lit = 1u32
+    s.events = s.events | STORY_EVT_L1_LIT | STORY_EVT_WIND_PULSE
+    StoryState.mark_hint_done(mut s, ONB_HINT_DRAW, STORY_PROMPT_DRAW)
+    if s.onb_beat < ONB_BEAT_WIND {
+        s.onb_beat = ONB_BEAT_WIND
+        s.onb_beat_t = 0.0f32
+    }
+    if s.skirmish_spawned == 0u32 {
+        // Golden ley-pulse races to (6.1, 2.0) and wakes the 8 Wolves + 1 Beetle.
+        s.l1_pulse_t = 1.6f32
+    }
+    true
+}
+
+/// Called when Lantern #2 `(-1.5, 1.65, -2.0)` at the Mirror Tarn is shot.
+pub fn StoryState.on_lantern2_lit(mut s: StoryState) -> bool {
+    if s.l2_lit != 0u32 { return false }
+    s.l2_lit = 1u32
+    s.events = s.events | STORY_EVT_L2_LIT | STORY_EVT_WIND_PULSE
+    if s.onb_beat < ONB_BEAT_ASCENT {
+        s.onb_beat = ONB_BEAT_ASCENT
+        s.onb_beat_t = 0.0f32
+    }
+    true
+}
+
+/// Called on any Orrery core hit. Enforces the §2.3 speedrunner rule:
+/// shooting the Orrery straight from spawn at T = 3 s auto-lights L1/L2,
+/// clears hints 60/65, and immediately opens Act I (`I · THE STILLED MEADOW`).
+pub fn StoryState.on_orrery_hit(mut s: StoryState) -> bool {
+    if s.onb_beat >= ONB_BEAT_DONE { return false }
+    if s.l1_lit == 0u32 {
+        s.l1_lit = 1u32
+        s.events = s.events | STORY_EVT_L1_LIT
+    }
+    if s.l2_lit == 0u32 {
+        s.l2_lit = 1u32
+        s.events = s.events | STORY_EVT_L2_LIT
+    }
+    s.l1_pulse_t = -1.0f32
+    s.onb_beat = ONB_BEAT_DONE
+    s.onb_beat_t = 0.0f32
+    StoryState.mark_hint_done(mut s, ONB_HINT_DRAW, STORY_PROMPT_DRAW)
+    StoryState.mark_hint_done(mut s, ONB_HINT_HEART, STORY_PROMPT_HEART)
+    s.chapter_timer = STORY_CHAPTER_CARD_S
+    s.wind_idle_s = 0.0f32
+    s.events = s.events | STORY_EVT_ACT1_OPEN | STORY_EVT_WIND_PULSE
+    true
+}
+
+priv fn story_sync_dawn_army(mut s: StoryState, lit_count: u32, emit_delta: bool) {
+    let prev_sent: u32 = s.dawn_target_sentinels
+    let prev_stag: u32 = s.dawn_target_stags
+    let army: (u32, u32, u32) = story_dawn_army_for_count(lit_count)
+    s.dawn_target_sentinels = army.0
+    s.dawn_target_stags = army.1
+    s.dawn_target_total = army.2
+    if emit_delta && (army.0 > prev_sent || army.1 > prev_stag) {
+        if army.0 > prev_sent { s.pending_dawn_sentinels += army.0 - prev_sent }
+        if army.1 > prev_stag { s.pending_dawn_stags += army.1 - prev_stag }
+        s.events = s.events | STORY_EVT_DAWN_AWAKEN
+    }
+}
+
+/// Order-independent purification of shrine `shrine_idx` (`0..3`).
+/// Idempotent: purifying an already-lit shrine returns `false` with zero side effects.
+pub fn StoryState.on_shrine_purified(mut s: StoryState, shrine_idx: u32) -> bool {
+    if shrine_idx >= BOW_MAX_SHRINES { return false }
+    let bit: u32 = 1u32 << shrine_idx
+    if (s.shrines_lit_mask & bit) != 0u32 { return false }
+
+    // If a player bypassed onboarding straight to a shrine, close onboarding cleanly.
+    if s.onb_beat < ONB_BEAT_DONE {
+        s.onb_beat = ONB_BEAT_DONE
+        s.l1_pulse_t = -1.0f32
+    }
+
+    s.shrines_lit_mask = s.shrines_lit_mask | bit
+    let k: u32 = story_popcount(s.shrines_lit_mask & STORY_SHRINE_ALL_MASK)
+    s.shrines_lit_count = k
+    s.last_shrine_idx = shrine_idx
+
+    // Unlock this shrine's arrow affinity.
+    let arrow: u32 = story_shrine_arrow(shrine_idx)
+    s.unlocked_mask = s.unlocked_mask | (1u32 << arrow)
+
+    // Advance 3-Act / 5-Chapter arc, mood, and descending Orrery drone (D -> C -> Bb -> A -> G).
+    let arc: (u32, u32, u32, u32) = story_arc_for_count(k)
+    s.act = arc.0
+    s.chapter = arc.1
+    if s.mode != BOW_MODE_VICTORY {
+        s.target_mood = arc.2
+    }
+    s.drone_step = arc.3
+
+    // 10 s Overdrive + 18 s post-shrine quiet relax trough.
+    s.overdrive_s = STORY_OVERDRIVE_S
+    s.relax_s = STORY_RELAX_TROUGH_S
+    s.wind_idle_s = 0.0f32
+
+    // Lore & chapter cards + Dawn Watchers awakening toast.
+    s.lore_id = story_shrine_lore(shrine_idx)
+    s.lore_timer = STORY_LORE_CARD_S
+    s.toast_id = story_dawn_lore_for_count(k)
+    s.toast_timer = STORY_TOAST_S
+    s.chapter_timer = STORY_CHAPTER_CARD_S
+    s.run_flags = s.run_flags | RUN_FLAG_SAVE_DIRTY
+    s.events = s.events | STORY_EVT_SHRINE_LIT | STORY_EVT_CHAPTER_CHANGE
+
+    // Awaken the golden Dawn Ally army (1st=40, 2nd=120, 3rd=350, 4th=1,600).
+    story_sync_dawn_army(mut s, k, true)
+
+    // Twist I — The Chains (3rd shrine, regardless of order!).
+    if k == 3u32 && (s.twist_flags & STORY_TWIST_1_CHAINS) == 0u32 {
+        s.twist_flags = s.twist_flags | STORY_TWIST_1_CHAINS
+        s.unspent_pause_s = STORY_TWIST1_PAUSE_S
+        s.events = s.events | STORY_EVT_TWIST_1
+    }
+
+    // Twist II — The Seventh Name (4th shrine, regardless of order!) + Fourth Ring prism & Rime.
+    if k == 4u32 {
+        if (s.twist_flags & STORY_TWIST_2_SEVENTH) == 0u32 {
+            s.twist_flags = s.twist_flags | STORY_TWIST_2_SEVENTH
+            s.events = s.events | STORY_EVT_TWIST_2
+        }
+        if s.prism_risen == 0u32 {
+            s.prism_risen = 1u32
+            s.events = s.events | STORY_EVT_PRISM_RISE
+        }
+        let rime_bit: u32 = 1u32 << ARROW_RIME
+        if (s.unlocked_mask & rime_bit) == 0u32 {
+            s.unlocked_mask = s.unlocked_mask | rime_bit
+            s.events = s.events | STORY_EVT_RIME_UNLOCKED
+        }
+        s.finale_ready = 1u32
+        s.events = s.events | STORY_EVT_FINALE_READY
+    }
+
+    true
+}
+
+/// Records collection of relic `relic_idx` (`0..9`).
+/// Early-unlocks `ARROW_RIME` at `6/10` and arms the secret ending at `10/10`.
+pub fn StoryState.on_relic_collected(mut s: StoryState, relic_idx: u32) -> bool {
+    if relic_idx >= BOW_MAX_RELICS { return false }
+    let bit: u32 = 1u32 << relic_idx
+    if (s.relics_mask & bit) != 0u32 { return false }
+    s.relics_mask = s.relics_mask | bit
+    let rc: u32 = story_popcount(s.relics_mask & STORY_RELIC_ALL_MASK)
+    s.lore_id = STORY_LORE_RELIC_BASE + relic_idx
+    s.lore_timer = STORY_LORE_CARD_S
+    s.toast_id = STORY_LORE_RELIC_BASE + relic_idx
+    s.toast_timer = 2.8f32
+    s.run_flags = s.run_flags | RUN_FLAG_SAVE_DIRTY
+
+    if rc >= STORY_RIME_EARLY_RELICS {
+        let rime_bit: u32 = 1u32 << ARROW_RIME
+        if (s.unlocked_mask & rime_bit) == 0u32 {
+            s.unlocked_mask = s.unlocked_mask | rime_bit
+            s.toast_id = STORY_LORE_FOURTH_RING
+            s.toast_timer = STORY_TOAST_S
+            s.events = s.events | STORY_EVT_RIME_UNLOCKED
+        }
+    }
+    if rc >= BOW_MAX_RELICS && s.secret_ending_ready == 0u32 {
+        s.secret_ending_ready = 1u32
+        s.secrets_mask = s.secrets_mask | (1u32 << 3u32)
+        s.toast_id = STORY_LORE_SECRET_TENTH
+        s.toast_timer = STORY_TOAST_S
+        s.events = s.events | STORY_EVT_SECRET_TENTH
+    }
+    true
+}
+
+/// Synchronizes with the 3-phase Helion Orrery Finale (`BOSS_PHASE_*`).
+pub fn StoryState.on_boss_phase(mut s: StoryState, phase: u32) {
+    if phase == s.boss_phase { return }
+    s.boss_phase = phase
+    if phase >= BOSS_PHASE_ECLIPSE && phase <= BOSS_PHASE_FINAL_SHOT {
+        s.finale_ready = 1u32
+        s.finale_active = 1u32
+        s.act = 3u32
+        s.chapter = 5u32
+        s.target_mood = BOW_MOOD_BLOOD_ECLIPSE
+        if phase == BOSS_PHASE_ECLIPSE {
+            s.events = s.events | STORY_EVT_FINALE_START
+        }
+        if phase == BOSS_PHASE_FINAL_SHOT {
+            s.final_shot_idle_s = 0.0f32
+        }
+        // Ensure full 1,600 Dawn Legion is active for the Finale.
+        story_sync_dawn_army(mut s, 4u32, true)
+    } else if phase == BOSS_PHASE_DAWN {
+        s.dawn_seq_t = 0.0f32
+        s.dawn_erupted = 0u32
+        s.night_veil = 0.0f32
+        s.prompt_id = STORY_LORE_NONE
+        s.prompt_timer = 0.0f32
+        s.events = s.events | STORY_EVT_SUNSTRING_SNAP
+    } else if phase == BOSS_PHASE_PEACE {
+        let _ok: bool = StoryState.complete_victory(mut s)
+    }
+}
+
+/// Requests a Guiding Wind burst (`Q`/`Z`, 1.2 s cooldown).
+pub fn StoryState.call_wind(mut s: StoryState) -> bool {
+    if s.mode != BOW_MODE_STORY && s.mode != BOW_MODE_SANDBOX { return false }
+    if s.wind_cd_s > 0.0f32 { return false }
+    s.wind_cd_s = STORY_WIND_CD_S
+    s.wind_idle_s = 0.0f32
+    StoryState.mark_hint_done(mut s, ONB_HINT_WIND, STORY_PROMPT_WIND)
+    s.events = s.events | STORY_EVT_WIND_PULSE
+    true
+}
+
+// ============================================================================
+// 8. 1-Click Editor Actions (quarantines PBs via `RUN_FLAG_SANDBOX`)
+// ============================================================================
+
+/// 1-click Editor jump to chapter `1..5` (clamped).
+pub fn StoryState.jump_to_chapter(mut s: StoryState, chapter_in: u32) {
+    let ch: u32 = if chapter_in < 1u32 { 1u32 } else if chapter_in > 5u32 { 5u32 } else { chapter_in }
+    let keep_sandbox: bool = s.mode == BOW_MODE_SANDBOX
+    s.mode = if keep_sandbox { BOW_MODE_SANDBOX } else { BOW_MODE_STORY }
+    s.prev_mode = s.mode
+    s.swoop_active = 0u32
+    s.swoop_t = 1.0f32
+    s.walk_dawn = 0u32
+    s.defeat_t = 0.0f32
+    s.night_veil = 0.0f32
+    s.dawn_erupted = 0u32
+    s.dawn_seq_t = 0.0f32
+    s.boss_phase = BOSS_PHASE_IDLE
+    s.finale_active = 0u32
+    s.run_flags = s.run_flags | RUN_FLAG_SANDBOX
+
+    // Close onboarding cleanly.
+    s.onb_beat = ONB_BEAT_DONE
+    s.l1_lit = 1u32
+    s.l2_lit = 1u32
+    s.l1_pulse_t = -1.0f32
+    s.skirmish_spawned = 1u32
+    s.skirmish_cleared = 1u32
+
+    let k: u32 = ch - 1u32
+    let mask: u32 = if k == 0u32 { 0x0u32 }
+        else if k == 1u32 { 0x1u32 }
+        else if k == 2u32 { 0x3u32 }
+        else if k == 3u32 { 0x7u32 }
+        else { 0xFu32 }
+    s.shrines_lit_mask = mask
+    s.shrines_lit_count = k
+    s.last_shrine_idx = if k == 0u32 { BOW_INDEX_NONE } else { k - 1u32 }
+
+    let arrows: u32 = 1u32 << ARROW_STARLIGHT
+    let i: u32 = 0u32
+    while i < k {
+        arrows = arrows | (1u32 << story_shrine_arrow(i))
+        i += 1u32
+    }
+    if k >= 4u32 || keep_sandbox || story_popcount(s.relics_mask) >= STORY_RIME_EARLY_RELICS {
+        arrows = arrows | (1u32 << ARROW_RIME)
+    }
+    if keep_sandbox { arrows = BOW_ARROW_MASK_ALL }
+    s.unlocked_mask = arrows
+
+    s.twist_flags = 0u32
+    if k >= 3u32 { s.twist_flags = s.twist_flags | STORY_TWIST_1_CHAINS }
+    if k >= 4u32 { s.twist_flags = s.twist_flags | STORY_TWIST_2_SEVENTH }
+    s.prism_risen = if k >= 4u32 { 1u32 } else { 0u32 }
+    s.prism_y = if k >= 4u32 { STORY_PRISM_Y_HIGH } else { STORY_PRISM_Y_LOW }
+    s.finale_ready = if k >= 4u32 { 1u32 } else { 0u32 }
+
+    let arc: (u32, u32, u32, u32) = story_arc_for_count(k)
+    s.act = arc.0
+    s.chapter = arc.1
+    s.target_mood = arc.2
+    s.drone_step = arc.3
+
+    // Set exact Dawn army target and queue full target as pending spawn for editor sync.
+    let army: (u32, u32, u32) = story_dawn_army_for_count(k)
+    s.dawn_target_sentinels = army.0
+    s.dawn_target_stags = army.1
+    s.dawn_target_total = army.2
+    s.pending_dawn_sentinels = army.0
+    s.pending_dawn_stags = army.1
+
+    s.chapter_timer = STORY_CHAPTER_CARD_S
+    s.relax_s = 0.0f32
+    s.overdrive_s = 0.0f32
+    s.unspent_pause_s = 0.0f32
+    s.events = s.events | STORY_EVT_EDITOR_JUMP | STORY_EVT_CHAPTER_CHANGE | STORY_EVT_MODE_CHANGED
+    if army.2 > 0u32 {
+        s.events = s.events | STORY_EVT_DAWN_AWAKEN
+    }
+}
+
+/// 1-click Editor unlock: all 6 arrows, all 4 shrines, all 10 relics, secret ending, 1,600 Dawn host.
+pub fn StoryState.unlock_all(mut s: StoryState) {
+    StoryState.jump_to_chapter(mut s, 5u32)
+    s.unlocked_mask = BOW_ARROW_MASK_ALL
+    s.relics_mask = STORY_RELIC_ALL_MASK
+    s.secrets_mask = 0x0Fu32
+    s.secret_ending_ready = 1u32
+    s.onboarding_done = ONB_HINT_ALL
+    s.run_flags = s.run_flags | RUN_FLAG_SANDBOX
+}
+
+/// 1-click Editor trigger: jumps straight into the 3-phase Helion Orrery Finale (Blood Eclipse).
+pub fn StoryState.trigger_finale(mut s: StoryState) {
+    StoryState.jump_to_chapter(mut s, 5u32)
+    s.mode = BOW_MODE_STORY
+    s.prev_mode = BOW_MODE_STORY
+    s.finale_ready = 1u32
+    s.finale_active = 1u32
+    s.boss_phase = BOSS_PHASE_ECLIPSE
+    s.target_mood = BOW_MOOD_BLOOD_ECLIPSE
+    s.events = s.events | STORY_EVT_FINALE_START | STORY_EVT_DAWN_AWAKEN | STORY_EVT_EDITOR_JUMP
+}
+
+// ============================================================================
+// 9. Per-Frame Step
+// ============================================================================
+
+priv fn story_decay(v: f32, dt: f32) -> f32 {
+    if v <= dt { 0.0f32 } else { v - dt }
+}
+
+/// Advances the `StoryState` FSM by `inp.dt_real` seconds. Returns effective `dt_sim`.
+pub fn StoryState.step(mut s: StoryState, inp: StoryTickIn) -> f32 {
+    let dt: f32 = inp.dt_real.clamp(0.0f32, 0.25f32)
+
+    // Pause toggle on Esc press (never quits on 2nd press).
+    if (inp.buttons_pressed & BTN_PAUSE) != 0u32 {
+        let _toggled: bool = StoryState.toggle_pause(mut s)
+    }
+
+    if s.mode == BOW_MODE_TITLE {
+        s.title_t = s.title_t + dt
+        while s.title_t >= STORY_TITLE_PERIOD_S {
+            s.title_t = s.title_t - STORY_TITLE_PERIOD_S
+        }
+        if s.title_frames < STORY_TITLE_PREWARM_FRAMES {
+            s.title_frames += 1u32
+        } else if s.title_fade_t < STORY_TITLE_FADE_S {
+            s.title_fade_t = (s.title_fade_t + dt).clamp(0.0f32, STORY_TITLE_FADE_S)
+        }
+        return dt
+    }
+
+    if s.mode == BOW_MODE_PAUSED {
+        return 0.0f32
+    }
+
+    if s.mode == BOW_MODE_DEFEAT {
+        s.defeat_t = s.defeat_t + dt
+        return dt * STORY_DEFEAT_DT_SCALE
+    }
+
+    // Decay UI card timers in STORY / SANDBOX / VICTORY.
+    s.chapter_timer = story_decay(s.chapter_timer, dt)
+    s.lore_timer = story_decay(s.lore_timer, dt)
+    if s.lore_timer == 0.0f32 { s.lore_id = STORY_LORE_NONE }
+    s.toast_timer = story_decay(s.toast_timer, dt)
+    if s.toast_timer == 0.0f32 { s.toast_id = STORY_LORE_NONE }
+    s.prompt_timer = story_decay(s.prompt_timer, dt)
+    if s.prompt_timer == 0.0f32 { s.prompt_id = STORY_LORE_NONE }
+
+    if s.mode == BOW_MODE_VICTORY {
+        s.target_mood = BOW_MOOD_RADIANT_DAWN
+        s.night_veil = 0.0f32
+        return dt
+    }
+
+    // Eye-swoop (STORY 2.4 s / SANDBOX 1.4 s).
+    if s.swoop_active != 0u32 {
+        s.swoop_elapsed = s.swoop_elapsed + dt
+        let skip_mask: u32 = BTN_DRAW | BTN_JUMP | BTN_FWD | BTN_BACK | BTN_LEFT | BTN_RIGHT
+        if s.swoop_skipped == 0u32
+            && s.swoop_elapsed >= STORY_SWOOP_SKIP_GATE_S
+            && (inp.buttons_pressed & skip_mask) != 0u32
+        {
+            let rem_frac: f32 = 1.0f32 - s.swoop_t
+            let rem_s: f32 = rem_frac * s.swoop_dur
+            if rem_s > STORY_SWOOP_SKIP_REM_S {
+                // Compress remaining swoop to 0.35 s without popping `swoop_t`.
+                s.swoop_dur = STORY_SWOOP_SKIP_REM_S / (if rem_frac > 0.001f32 { rem_frac } else { 0.001f32 })
+            }
+            s.swoop_skipped = 1u32
+        }
+        s.swoop_t = (s.swoop_t + dt / s.swoop_dur).clamp(0.0f32, 1.0f32)
+        if s.swoop_t >= 1.0f32 {
+            s.swoop_active = 0u32
+            s.events = s.events | STORY_EVT_SWOOP_DONE
+        }
+        return dt * StoryState.dt_scale(s)
+    }
+
+    let dt_sim: f32 = dt * StoryState.dt_scale(s)
+    s.elapsed_s = s.elapsed_s + dt_sim
+    s.unspent_pause_s = story_decay(s.unspent_pause_s, dt_sim)
+    s.overdrive_s = story_decay(s.overdrive_s, dt_sim)
+    s.relax_s = story_decay(s.relax_s, dt_sim)
+    s.wind_cd_s = story_decay(s.wind_cd_s, dt)
+
+    // Smoothly rise the Mirror Tarn's sunken Fourth Ring prism (-1.6 -> +2.8 m).
+    if s.prism_risen != 0u32 && s.prism_y < STORY_PRISM_Y_HIGH {
+        s.prism_y = (s.prism_y + dt_sim * 1.4f32).clamp(STORY_PRISM_Y_LOW, STORY_PRISM_Y_HIGH)
+    }
+
+    // Guiding Wind on Q/Z.
+    if (inp.buttons_pressed & BTN_WIND) != 0u32 {
+        let _w: bool = StoryState.call_wind(mut s)
+    }
+
+    // 60 s zero-modal onboarding (STORY only).
+    if s.mode == BOW_MODE_STORY && s.onb_beat < ONB_BEAT_DONE {
+        if inp.orrery_hits > 0u32 {
+            let _oh: bool = StoryState.on_orrery_hit(mut s)
+        } else {
+            s.onb_beat_t = s.onb_beat_t + dt_sim
+
+            // Clear movement/draw hints immediately if the player already uses them.
+            if (inp.buttons & BTN_DRAW) != 0u32 {
+                StoryState.mark_hint_done(mut s, ONB_HINT_DRAW, STORY_PROMPT_DRAW)
+            }
+            if (inp.buttons & (BTN_FWD | BTN_BACK | BTN_LEFT | BTN_RIGHT)) != 0u32 {
+                StoryState.mark_hint_done(mut s, ONB_HINT_MOVE, STORY_PROMPT_MOVE)
+            }
+
+            // Lantern #1 pulse countdown -> triggers First Skirmish (never an idle timer!).
+            let pulse_fire: bool = false
+            if s.l1_pulse_t >= 0.0f32 {
+                s.l1_pulse_t = s.l1_pulse_t - dt_sim
+                if s.l1_pulse_t <= 0.0f32 {
+                    s.l1_pulse_t = -1.0f32
+                    pulse_fire = true
+                }
+            }
+
+            if s.onb_beat == ONB_BEAT_BREATH {
+                if s.onb_beat_t >= STORY_PROMPT_GRACE_S {
+                    story_try_show_hint(mut s, ONB_HINT_DRAW, STORY_PROMPT_DRAW)
+                }
+                if inp.pz <= 22.0f32 {
+                    s.onb_beat = ONB_BEAT_WIND
+                    s.onb_beat_t = 0.0f32
+                    s.events = s.events | STORY_EVT_WIND_PULSE
+                }
+            } else if s.onb_beat == ONB_BEAT_WIND {
+                if s.onb_beat_t >= STORY_PROMPT_GRACE_S {
+                    story_try_show_hint(mut s, ONB_HINT_MOVE, STORY_PROMPT_MOVE)
+                }
+            }
+
+            // First Skirmish: triggered ONLY by L1 pulse OR crossing z <= 12.0.
+            if s.skirmish_spawned == 0u32 && s.onb_beat < ONB_BEAT_SKIRMISH
+                && (pulse_fire || inp.pz <= STORY_SKIRMISH_Z)
+            {
+                s.skirmish_spawned = 1u32
+                s.onb_beat = ONB_BEAT_SKIRMISH
+                s.onb_beat_t = 0.0f32
+                s.events = s.events | STORY_EVT_SPAWN_SKIRMISH
+            } else if s.onb_beat == ONB_BEAT_SKIRMISH {
+                if s.onb_beat_t >= 3.2f32 {
+                    story_try_show_hint(mut s, ONB_HINT_GLINT, STORY_PROMPT_GLINT)
+                }
+                if s.onb_beat_t >= 0.5f32 && inp.skirmish_alive == 0u32 {
+                    s.skirmish_cleared = 1u32
+                    s.onb_beat = if s.l2_lit != 0u32 { ONB_BEAT_ASCENT } else { ONB_BEAT_MIRROR }
+                    s.onb_beat_t = 0.0f32
+                    s.events = s.events | STORY_EVT_WIND_PULSE
+                }
+            } else if s.onb_beat == ONB_BEAT_MIRROR {
+                if s.l2_lit != 0u32 {
+                    s.onb_beat = ONB_BEAT_ASCENT
+                    s.onb_beat_t = 0.0f32
+                } else if s.onb_beat_t >= 3.5f32 {
+                    story_try_show_hint(mut s, ONB_HINT_WIND, STORY_PROMPT_WIND)
+                }
+            } else if s.onb_beat == ONB_BEAT_ASCENT {
+                if inp.py >= 6.8f32 {
+                    StoryState.mark_hint_done(mut s, ONB_HINT_PAD, STORY_PROMPT_PAD)
+                    if s.onb_beat_t >= 2.5f32 {
+                        story_try_show_hint(mut s, ONB_HINT_HEART, STORY_PROMPT_HEART)
+                    }
+                } else if s.onb_beat_t >= STORY_PROMPT_GRACE_S {
+                    story_try_show_hint(mut s, ONB_HINT_PAD, STORY_PROMPT_PAD)
+                }
+            }
+        }
+    } else if s.mode == BOW_MODE_STORY && s.finale_active == 0u32 {
+        // Gentle auto-breeze every 12 s of no progress (§3.4).
+        s.wind_idle_s = s.wind_idle_s + dt_sim
+        if s.wind_idle_s >= STORY_WIND_AUTO_S {
+            s.wind_idle_s = 0.0f32
+            s.events = s.events | STORY_EVT_WIND_PULSE
+        }
+    }
+
+    // Finale Final-Shot idle prompt ("Loose." after 6 s) & 5 Seconds of Night -> Radiant Dawn.
+    if s.boss_phase == BOSS_PHASE_FINAL_SHOT {
+        s.final_shot_idle_s = s.final_shot_idle_s + dt
+        if s.final_shot_idle_s >= STORY_FINAL_SHOT_HINT_S && s.prompt_id != STORY_PROMPT_LOOSE {
+            s.prompt_id = STORY_PROMPT_LOOSE
+            s.prompt_timer = 999.0f32
+        }
+    } else if s.boss_phase == BOSS_PHASE_DAWN {
+        s.dawn_seq_t = s.dawn_seq_t + dt
+        let night_end: f32 = STORY_DAWN_INHALE_S + STORY_DAWN_NIGHT_S
+        if s.dawn_seq_t < STORY_DAWN_INHALE_S {
+            s.night_veil = smoothstep(0.0f32, STORY_DAWN_INHALE_S, s.dawn_seq_t) * 0.65f32
+        } else if s.dawn_seq_t < night_end {
+            let nt: f32 = s.dawn_seq_t - STORY_DAWN_INHALE_S
+            let fade_in: f32 = smoothstep(0.0f32, 0.6f32, nt)
+            let fade_out: f32 = 1.0f32 - smoothstep(STORY_DAWN_NIGHT_S - 0.8f32, STORY_DAWN_NIGHT_S, nt)
+            s.night_veil = lerp(0.65f32, 1.0f32, fade_in) * fade_out
+        } else {
+            s.night_veil = 0.0f32
+            if s.dawn_erupted == 0u32 {
+                s.dawn_erupted = 1u32
+                s.target_mood = BOW_MOOD_RADIANT_DAWN
+                s.events = s.events | STORY_EVT_DAWN_ERUPT
+            }
+        }
+    }
+
+    dt_sim
+}
+
+// ============================================================================
+// 10. HUD & Save Snapshot Helpers
+// ============================================================================
+
+/// Writes Story-owned fields into `BowHudState`.
+pub fn StoryState.write_hud(s: StoryState, mut hud: BowHudState, px: f32, pz: f32) {
+    let wp: (f32, f32, f32, u32) = StoryState.next_waypoint(s, px, pz)
+    let dx: f32 = wp.0 - px
+    let dz: f32 = wp.2 - pz
+    hud.mode = s.mode
+    hud.prev_mode = s.prev_mode
+    hud.chapter = s.chapter
+    hud.unlocked_mask = s.unlocked_mask
+    hud.shrines_lit_mask = s.shrines_lit_mask
+    hud.relics_mask = s.relics_mask
+    hud.run_flags = s.run_flags
+    hud.ally_count = s.dawn_target_total
+    hud.wp_x = wp.0
+    hud.wp_y = wp.1
+    hud.wp_z = wp.2
+    hud.wp_dist = (dx * dx + dz * dz).sqrt()
+    hud.toast_id = s.toast_id
+    hud.toast_timer = s.toast_timer
+    hud.lore_id = s.lore_id
+    hud.lore_timer = s.lore_timer
+    hud.prompt_id = s.prompt_id
+    hud.prompt_timer = s.prompt_timer
+    hud.chapter_timer = s.chapter_timer
+    hud.title_swoop = if s.swoop_active != 0u32 { s.swoop_t } else { 1.0f32 }
+    hud.boss_active = s.finale_active
+    hud.boss_phase = s.boss_phase
+    hud.elapsed_s = s.elapsed_s
+}
+
+/// Restores progression from a validated `BowSaveState`.
+pub fn StoryState.load_save(mut s: StoryState, sv: BowSaveState) {
+    story_reset_run_fields(mut s)
+    s.onboarding_done = sv.onboarding_done & ONB_HINT_ALL
+    s.shrines_lit_mask = sv.shrines_lit & STORY_SHRINE_ALL_MASK
+    let k: u32 = story_popcount(s.shrines_lit_mask)
+    s.shrines_lit_count = k
+    s.relics_mask = sv.relics_mask & STORY_RELIC_ALL_MASK
+    s.secrets_mask = sv.secrets_mask & 0x0Fu32
+    s.unlocked_mask = (sv.arrow_mask & BOW_ARROW_MASK_ALL) | (1u32 << ARROW_STARLIGHT)
+    if k >= 4u32 || story_popcount(s.relics_mask) >= STORY_RIME_EARLY_RELICS {
+        s.unlocked_mask = s.unlocked_mask | (1u32 << ARROW_RIME)
+    }
+    if k > 0u32 {
+        s.onb_beat = ONB_BEAT_DONE
+        s.l1_lit = 1u32
+        s.l2_lit = 1u32
+        s.skirmish_spawned = 1u32
+        s.skirmish_cleared = 1u32
+    }
+    if k >= 3u32 { s.twist_flags = s.twist_flags | STORY_TWIST_1_CHAINS }
+    if k >= 4u32 {
+        s.twist_flags = s.twist_flags | STORY_TWIST_2_SEVENTH
+        s.prism_risen = 1u32
+        s.prism_y = STORY_PRISM_Y_HIGH
+        s.finale_ready = 1u32
+    }
+    if story_popcount(s.relics_mask) >= BOW_MAX_RELICS {
+        s.secret_ending_ready = 1u32
+    }
+    let arc: (u32, u32, u32, u32) = story_arc_for_count(k)
+    s.act = arc.0
+    s.chapter = arc.1
+    s.target_mood = arc.2
+    s.drone_step = arc.3
+    story_sync_dawn_army(mut s, k, false)
+    s.elapsed_s = if sv.run_time_s > 0.0f32 { sv.run_time_s } else { 0.0f32 }
+    s.mode = if sv.mode == BOW_MODE_SANDBOX { BOW_MODE_SANDBOX } else { BOW_MODE_STORY }
+    s.prev_mode = s.mode
+    if s.mode == BOW_MODE_SANDBOX {
+        s.unlocked_mask = BOW_ARROW_MASK_ALL
+        s.run_flags = s.run_flags | RUN_FLAG_SANDBOX
+    }
+    s.swoop_active = 0u32
+    s.swoop_t = 1.0f32
+}
+
+// ============================================================================
+// 11. Unit Tests (all 4! = 24 shrine permutations, death/respawn in every state,
+//     title orbit + swoop, 60 s AFK onboarding, editor actions, zero-alloc)
+// ============================================================================
+
+priv fn story_mk_tick(dt: f32, px: f32, py: f32, pz: f32, btns: u32, pressed: u32) -> StoryTickIn {
+    StoryTickIn {
+        dt_real: dt, px: px, py: py, pz: pz,
+        buttons: btns, buttons_pressed: pressed,
+        skirmish_alive: 0u32, orrery_hits: 0u32,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn story_test_all_24_permutations() -> u32 {
+    let perms_checked: u32 = 0u32
+    let a: u32 = 0u32
+    while a < 4u32 {
+        let b: u32 = 0u32
+        while b < 4u32 {
+            if b != a {
+                let c: u32 = 0u32
+                while c < 4u32 {
+                    if c != a && c != b {
+                        let d: u32 = 6u32 - a - b - c
+                        let order: [u32; 4] = [a, b, c, d]
+                        let s: StoryState = StoryState.init()
+                        StoryState.start_story(mut s, false)
+                        let _e0: u32 = StoryState.take_events(mut s)
+
+                        let total_spawned: u32 = 0u32
+                        let step: u32 = 0u32
+                        while step < 4u32 {
+                            let idx: u32 = order[step.to_u64()]
+                            let ok: bool = StoryState.on_shrine_purified(mut s, idx)
+                            assert ok
+                            // Duplicate purification must be a strict no-op.
+                            assert !StoryState.on_shrine_purified(mut s, idx)
+
+                            let ev: u32 = StoryState.take_events(mut s)
+                            let dn: (u32, u32) = StoryState.take_pending_dawn(mut s)
+                            total_spawned += dn.0 + dn.1
+
+                            let k: u32 = step + 1u32
+                            assert s.shrines_lit_count == k
+                            assert (s.unlocked_mask & (1u32 << story_shrine_arrow(idx))) != 0u32
+                            assert (ev & STORY_EVT_SHRINE_LIT) != 0u32
+                            assert (ev & STORY_EVT_DAWN_AWAKEN) != 0u32
+                            assert s.drone_step == k
+
+                            if k == 1u32 {
+                                assert s.act == 1u32 && s.chapter == 2u32
+                                assert s.target_mood == BOW_MOOD_AMBER_DUSK
+                                assert s.dawn_target_total == 40u32 && total_spawned == 40u32
+                                assert s.twist_flags == 0u32
+                                assert (StoryState.max_hp(s) - 115.0f32).abs() < 0.01f32
+                            } else if k == 2u32 {
+                                assert s.act == 2u32 && s.chapter == 3u32
+                                assert s.target_mood == BOW_MOOD_STORM_TWILIGHT
+                                assert s.dawn_target_total == 120u32 && total_spawned == 120u32
+                                assert s.twist_flags == 0u32
+                                assert (StoryState.max_hp(s) - 130.0f32).abs() < 0.01f32
+                            } else if k == 3u32 {
+                                assert s.act == 2u32 && s.chapter == 4u32
+                                assert s.target_mood == BOW_MOOD_BLOOD_ECLIPSE
+                                assert s.dawn_target_total == 350u32 && total_spawned == 350u32
+                                assert (s.twist_flags & STORY_TWIST_1_CHAINS) != 0u32
+                                assert (s.twist_flags & STORY_TWIST_2_SEVENTH) == 0u32
+                                assert (ev & STORY_EVT_TWIST_1) != 0u32
+                                assert (s.unspent_pause_s - STORY_TWIST1_PAUSE_S).abs() < 0.001f32
+                                assert (StoryState.max_hp(s) - 145.0f32).abs() < 0.01f32
+                            } else {
+                                assert s.act == 3u32 && s.chapter == 5u32
+                                assert s.target_mood == BOW_MOOD_BLOOD_ECLIPSE
+                                assert s.dawn_target_total >= 1500u32 && total_spawned == s.dawn_target_total
+                                assert s.dawn_target_sentinels + s.dawn_target_stags == s.dawn_target_total
+                                assert s.twist_flags == (STORY_TWIST_1_CHAINS | STORY_TWIST_2_SEVENTH)
+                                assert (ev & STORY_EVT_TWIST_2) != 0u32
+                                assert (ev & STORY_EVT_PRISM_RISE) != 0u32
+                                assert (ev & STORY_EVT_RIME_UNLOCKED) != 0u32
+                                assert (ev & STORY_EVT_FINALE_READY) != 0u32
+                                assert s.shrines_lit_mask == STORY_SHRINE_ALL_MASK
+                                assert s.unlocked_mask == BOW_ARROW_MASK_ALL
+                                assert s.prism_risen == 1u32 && s.finale_ready == 1u32
+                                assert (StoryState.max_hp(s) - 160.0f32).abs() < 0.01f32
+                            }
+                            step += 1u32
+                        }
+                        perms_checked += 1u32
+                    }
+                    c += 1u32
+                }
+            }
+            b += 1u32
+        }
+        a += 1u32
+    }
+    perms_checked
+}
+
+@budget(max_heap_allocs: 0)
+priv fn story_test_warm_loop() -> bool {
+    let s: StoryState = StoryState.init()
+    let i: u32 = 0u32
+    while i < 120u32 {
+        let _dt: f32 = StoryState.step(mut s, story_mk_tick(0.05f32, 0.0f32, 4.39f32, 34.0f32, 0u32, 0u32))
+        let _cam: StoryCamera = StoryState.camera(s)
+        i += 1u32
+    }
+    StoryState.start_story(mut s, true)
+    let j: u32 = 0u32
+    while j < 120u32 {
+        let _dt: f32 = StoryState.step(mut s, story_mk_tick(0.025f32, 0.0f32, 4.39f32, 34.0f32, 0u32, 0u32))
+        let _cam: StoryCamera = StoryState.camera(s)
+        j += 1u32
+    }
+    s.mode == BOW_MODE_STORY && s.swoop_active == 0u32
+}
+
+test "story all 4! = 24 shrine permutations, twists I & II, Dawn army, and zero-alloc" {
+    assert story_test_all_24_permutations() == 24u32
+    assert story_test_warm_loop()
+}
+
+test "story death and respawn invariants in all 6 modes" {
+    // 0: TITLE — immortal, respawn is no-op.
+    let s: StoryState = StoryState.init()
+    assert !StoryState.on_player_death(mut s)
+    assert s.mode == BOW_MODE_TITLE && s.death_count == 0u32
+    assert StoryState.respawn_at_shrine(mut s, 0.0f32, 34.0f32).valid == 0u32
+    assert s.mode == BOW_MODE_TITLE
+
+    // 1: STORY (0 shrines lit) — dies -> DEFEAT -> respawns at spawn (0, 34).
+    StoryState.start_story(mut s, false)
+    assert (s.run_flags & RUN_FLAG_NO_DEATH) != 0u32
+    assert StoryState.on_player_death(mut s)
+    assert s.mode == BOW_MODE_DEFEAT && s.death_count == 1u32
+    assert (s.run_flags & RUN_FLAG_NO_DEATH) == 0u32
+    assert (StoryState.dt_scale(s) - 0.20f32).abs() < 0.001f32
+
+    // 5: DEFEAT — second death ignored (no double-count), respawn returns to STORY at spawn.
+    assert !StoryState.on_player_death(mut s)
+    assert s.death_count == 1u32
+    let r0: StoryRespawn = StoryState.respawn_at_shrine(mut s, 10.0f32, 0.0f32)
+    assert r0.valid == 1u32 && r0.shrine_idx == BOW_INDEX_NONE
+    assert r0.x == STORY_SPAWN_X && r0.z == STORY_SPAWN_Z
+    assert s.mode == BOW_MODE_STORY
+
+    // STORY (2 shrines lit + relic) — death & respawn picks NEAREST lit shrine and keeps ALL unlocks!
+    assert StoryState.on_shrine_purified(mut s, 0u32) // S1 (38, 14)
+    assert StoryState.on_shrine_purified(mut s, 3u32) // S4 (-42, -34)
+    assert StoryState.on_relic_collected(mut s, 4u32) // R5 (+25 HP)
+    let saved_arrows: u32 = s.unlocked_mask
+    let saved_shrines: u32 = s.shrines_lit_mask
+    let saved_relics: u32 = s.relics_mask
+    assert StoryState.on_player_death(mut s)
+    let r1: StoryRespawn = StoryState.respawn_at_shrine(mut s, -35.0f32, -28.0f32)
+    assert r1.valid == 1u32 && r1.shrine_idx == 3u32
+    assert (r1.max_hp - 155.0f32).abs() < 0.01f32
+    assert s.unlocked_mask == saved_arrows && s.shrines_lit_mask == saved_shrines
+    assert s.relics_mask == saved_relics && s.dawn_target_total == 120u32
+
+    // 3: PAUSED — death ignored, respawn resumes to prev_mode (STORY).
+    assert StoryState.toggle_pause(mut s)
+    assert s.mode == BOW_MODE_PAUSED && StoryState.dt_scale(s) == 0.0f32
+    assert !StoryState.on_player_death(mut s)
+    let rp: StoryRespawn = StoryState.respawn_at_shrine(mut s, 36.0f32, 12.0f32)
+    assert rp.valid == 1u32 && rp.shrine_idx == 0u32 && s.mode == BOW_MODE_STORY
+
+    // 2nd Esc press resumes, never quits.
+    let _p1: f32 = StoryState.step(mut s, story_mk_tick(0.016f32, 0.0f32, 4.39f32, 34.0f32, 0u32, BTN_PAUSE))
+    assert s.mode == BOW_MODE_PAUSED
+    let _p2: f32 = StoryState.step(mut s, story_mk_tick(0.016f32, 0.0f32, 4.39f32, 34.0f32, 0u32, BTN_PAUSE))
+    assert s.mode == BOW_MODE_STORY
+
+    // 2: SANDBOX — no defeat, respawn stays in SANDBOX (also from PAUSED-in-SANDBOX).
+    StoryState.start_sandbox(mut s, false)
+    assert s.unlocked_mask == BOW_ARROW_MASK_ALL && (s.run_flags & RUN_FLAG_SANDBOX) != 0u32
+    assert !StoryState.on_player_death(mut s)
+    assert s.mode == BOW_MODE_SANDBOX
+    assert StoryState.toggle_pause(mut s)
+    let rs: StoryRespawn = StoryState.respawn_at_shrine(mut s, 0.0f32, 0.0f32)
+    assert rs.valid == 1u32 && s.mode == BOW_MODE_SANDBOX
+
+    // 4: VICTORY — immortal, respawn is no-op, walk_the_dawn stays in Radiant Dawn.
+    assert StoryState.complete_victory(mut s)
+    assert s.mode == BOW_MODE_VICTORY && s.target_mood == BOW_MOOD_RADIANT_DAWN
+    assert !StoryState.on_player_death(mut s)
+    assert StoryState.respawn_at_shrine(mut s, 0.0f32, 0.0f32).valid == 0u32
+    assert StoryState.walk_the_dawn(mut s) && s.walk_dawn == 1u32
+}
+
+test "story 48s orbit, 2.4s eye-swoop + skip, 60s AFK safety, speedrunner rule, finale & editor" {
+    // 48 s closed orbit periodicity.
+    let o0: (f32, f32, f32, f32, f32, f32) = story_title_orbit(0.0f32)
+    let o48: (f32, f32, f32, f32, f32, f32) = story_title_orbit(48.0f32)
+    assert (o0.0 - o48.0).abs() < 0.001f32 && (o0.1 - o48.1).abs() < 0.001f32 && (o0.2 - o48.2).abs() < 0.001f32
+
+    // Seamless 2.4 s swoop from live title orbit to exact (0, 6.11, 34), yaw=0, pitch=+2°.
+    let s: StoryState = StoryState.init()
+    let c_start: StoryCamera = StoryState.camera(s)
+    assert c_start.active == 1u32 && c_start.fade_alpha == 1.0f32
+    StoryState.start_story(mut s, true)
+    let c0: StoryCamera = StoryState.camera(s)
+    assert (c0.px - c_start.px).abs() < 0.001f32 && (c0.pz - c_start.pz).abs() < 0.001f32
+    assert (c0.bow_offset_y - STORY_BOW_HIDE_Y).abs() < 0.001f32
+
+    // Skip compression after 0.35 s finishes within ~0.35 s.
+    let i: u32 = 0u32
+    while i < 8u32 {
+        let _d: f32 = StoryState.step(mut s, story_mk_tick(0.05f32, 0.0f32, 4.39f32, 34.0f32, 0u32, 0u32))
+        i += 1u32
+    }
+    assert s.swoop_active == 1u32
+    let _ds: f32 = StoryState.step(mut s, story_mk_tick(0.01f32, 0.0f32, 4.39f32, 34.0f32, BTN_JUMP, BTN_JUMP))
+    assert s.swoop_skipped == 1u32
+    let j: u32 = 0u32
+    while j < 8u32 {
+        let _d: f32 = StoryState.step(mut s, story_mk_tick(0.05f32, 0.0f32, 4.39f32, 34.0f32, 0u32, 0u32))
+        j += 1u32
+    }
+    assert s.swoop_active == 0u32
+    let c_end: StoryCamera = StoryState.camera(s)
+    assert c_end.active == 0u32 && c_end.py == STORY_SPAWN_EYE_Y && c_end.pitch == STORY_SPAWN_PITCH
+
+    // 60 s AFK at spawn (0, 34): 0 enemies, skirmish never triggered by idle timer!
+    let k: u32 = 0u32
+    while k < 240u32 {
+        let _d: f32 = StoryState.step(mut s, story_mk_tick(0.25f32, 0.0f32, 4.39f32, 34.0f32, 0u32, 0u32))
+        assert StoryState.horde_target_cap(s) == 0u32
+        assert !StoryState.damage_allowed(s)
+        k += 1u32
+    }
+    assert s.skirmish_spawned == 0u32
+    assert (s.onboarding_done & ONB_HINT_DRAW) != 0u32
+
+    // Speedrunner rule: Orrery hit at spawn auto-lights L1/L2, clears hints 60 & 65, opens Act I.
+    let sr: StoryState = StoryState.init()
+    StoryState.start_story(mut sr, false)
+    assert StoryState.orrery_mag_radius(sr, 0u32) == STORY_ORRERY_MAG_INTRO
+    assert StoryState.on_orrery_hit(mut sr)
+    assert sr.l1_lit == 1u32 && sr.l2_lit == 1u32 && sr.onb_beat == ONB_BEAT_DONE
+    assert (sr.onboarding_done & (ONB_HINT_DRAW | ONB_HINT_HEART)) == (ONB_HINT_DRAW | ONB_HINT_HEART)
+    assert StoryState.orrery_mag_radius(sr, 1u32) == STORY_ORRERY_MAG_NORMAL
+
+    // 1-click Editor actions: jump_to_chapter, unlock_all, trigger_finale + 5 s Night -> Dawn.
+    StoryState.jump_to_chapter(mut sr, 3u32)
+    assert sr.chapter == 3u32 && sr.shrines_lit_count == 2u32 && sr.dawn_target_total == 120u32
+    assert sr.target_mood == BOW_MOOD_STORM_TWILIGHT && (sr.run_flags & RUN_FLAG_SANDBOX) != 0u32
+
+    StoryState.unlock_all(mut sr)
+    assert sr.unlocked_mask == BOW_ARROW_MASK_ALL && sr.relics_mask == STORY_RELIC_ALL_MASK
+    assert sr.secret_ending_ready == 1u32 && sr.dawn_target_total >= 1500u32
+
+    StoryState.trigger_finale(mut sr)
+    assert sr.finale_active == 1u32 && sr.boss_phase == BOSS_PHASE_ECLIPSE
+    assert sr.target_mood == BOW_MOOD_BLOOD_ECLIPSE
+
+    StoryState.on_boss_phase(mut sr, BOSS_PHASE_DAWN)
+    let saw_watchers: bool = false
+    let n: u32 = 0u32
+    while n < 30u32 {
+        let _d: f32 = StoryState.step(mut sr, story_mk_tick(0.25f32, 0.0f32, 5.2f32, -28.0f32, 0u32, 0u32))
+        if StoryState.secret_watchers_visible(sr) { saw_watchers = true }
+        n += 1u32
+    }
+    assert saw_watchers && sr.dawn_erupted == 1u32 && sr.target_mood == BOW_MOOD_RADIANT_DAWN
+}

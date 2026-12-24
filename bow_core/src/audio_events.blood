@@ -1,0 +1,658 @@
+/// SUNSTRING (bow v6 / Wave 7) — Zero-Alloc Per-Frame Audio Event Queue.
+/// Matches bow_mac/mac/audio_abi.h and bow_core/src/hud_abi.blood.
+///
+/// Layout of `AudioQueue.events` (`[BowAudioEvent; 64]`):
+///   [0..48)  : LOW / NORMAL / HIGH cues (`normal_count` in 0..48)
+///   [48..64) : strictly reserved for `AUDIO_PRIO_HERO` cues (`hero_count` in 0..16)
+///
+/// Features:
+///   - Zero heap allocations, zero `std.Unsafe`, `caps: []`.
+///   - Per-cue cooldown gating (bypassed by HERO cues).
+///   - Same-frame dedup by `(cue_id, voice_key)` or spatial proximity (keeps louder).
+///   - Automatic per-frame coalescing of `SFX_HORDE_SHATTER` into one event
+///     (sums kill count `param`, count-weighted centroid, max gain).
+///   - Priority/gain eviction inside `[0..48)` without ever encroaching on `[48..64)`.
+namespace bow_core;
+
+pub const AUDIO_HERO_CAP: u32 = 16u32
+pub const AUDIO_DEDUP_DIST_SQ: f32 = 2.25f32 // 1.5 m same-frame spatial dedup
+pub const AUDIO_COMBO_RESET_S: f32 = 2.60f32
+pub const AUDIO_COMBO_MAX_STEP: u32 = 10u32  // D5..D7 pentatonic (11 notes)
+
+// ============================================================================
+// 1. Bitfield Pack / Unpack & Zero Constructors
+// ============================================================================
+
+@overflow(wrap)
+pub fn audio_pack_meta(bus: u32, prio: u32, flags: u32, voice_key: u32) -> u32 {
+    ((bus & BOW_AE_BUS_MASK) << BOW_AE_BUS_SHIFT)
+        | ((prio & BOW_AE_PRIO_MASK) << BOW_AE_PRIO_SHIFT)
+        | ((flags & BOW_AE_FLAGS_MASK) << BOW_AE_FLAGS_SHIFT)
+        | ((voice_key & BOW_AE_KEY_MASK) << BOW_AE_KEY_SHIFT)
+}
+
+@overflow(wrap)
+pub fn audio_pack_state(
+    mood_idx: u32,
+    orrery_tier: u32,
+    shrines_lit: u32,
+    in_water: u32,
+    arrow_kind: u32,
+    mode: u32,
+    boss_phase: u32,
+    flags_hi: u32,
+) -> u32 {
+    ((mood_idx & BOW_AF_MOOD_MASK) << BOW_AF_MOOD_SHIFT)
+        | ((orrery_tier & BOW_AF_ORRERY_MASK) << BOW_AF_ORRERY_SHIFT)
+        | ((shrines_lit & BOW_AF_SHRINES_MASK) << BOW_AF_SHRINES_SHIFT)
+        | ((in_water & BOW_AF_IN_WATER_MASK) << BOW_AF_IN_WATER_SHIFT)
+        | ((arrow_kind & BOW_AF_ARROW_MASK) << BOW_AF_ARROW_SHIFT)
+        | ((mode & BOW_AF_MODE_MASK) << BOW_AF_MODE_SHIFT)
+        | ((boss_phase & BOW_AF_BOSS_MASK) << BOW_AF_BOSS_SHIFT)
+        | (flags_hi & 0xFF00_0000u32)
+}
+
+pub fn audio_meta_bus(meta: u32) -> u32 {
+    (meta >> BOW_AE_BUS_SHIFT) & BOW_AE_BUS_MASK
+}
+
+pub fn audio_meta_prio(meta: u32) -> u32 {
+    (meta >> BOW_AE_PRIO_SHIFT) & BOW_AE_PRIO_MASK
+}
+
+pub fn audio_meta_flags(meta: u32) -> u32 {
+    (meta >> BOW_AE_FLAGS_SHIFT) & BOW_AE_FLAGS_MASK
+}
+
+pub fn audio_meta_key(meta: u32) -> u32 {
+    (meta >> BOW_AE_KEY_SHIFT) & BOW_AE_KEY_MASK
+}
+
+pub fn zero_audio_event() -> BowAudioEvent {
+    BowAudioEvent {
+        px: 0.0f32,
+        py: 0.0f32,
+        pz: 0.0f32,
+        gain: 0.0f32,
+        pitch: 1.0f32,
+        param: 0.0f32,
+        cue_id: SFX_NONE,
+        meta: 0u32,
+    }
+}
+
+pub fn zero_audio_frame() -> BowAudioFrame {
+    BowAudioFrame {
+        listener_x: 0.0f32,
+        listener_y: 0.0f32,
+        listener_z: 0.0f32,
+        listener_yaw: 0.0f32,
+        draw: 0.0f32,
+        speed: 0.0f32,
+        altitude: 0.0f32,
+        combat_intensity: 0.0f32,
+        mood_blend: 0.0f32,
+        orrery_dist: 80.0f32,
+        focus_time: 0.0f32,
+        wind_gust: 0.35f32,
+        trailer_intensity: 0.0f32,
+        horde_alive: 0u32,
+        ally_alive: 0u32,
+        state_bits: 0u32,
+    }
+}
+
+// ============================================================================
+// 2. Per-Cue Default Bus, Priority & Cooldown Tables
+// ============================================================================
+
+pub fn audio_default_bus(cue_id: u32) -> u32 {
+    if cue_id >= SFX_BOW_LOOSE && cue_id <= SFX_FOOTSTEP {
+        AUDIO_BUS_FOLEY
+    } else if cue_id >= SFX_ARROW_STARLIGHT && cue_id <= SFX_HIT_WATER {
+        AUDIO_BUS_SFX
+    } else if cue_id >= SFX_KILL_CHIME && cue_id <= SFX_IMMUNE {
+        if cue_id == SFX_HORDE_SHATTER { AUDIO_BUS_SFX } else { AUDIO_BUS_FEEDBACK }
+    } else if cue_id >= SFX_WOLF && cue_id <= SFX_DAWN_HORN {
+        AUDIO_BUS_CREATURES
+    } else if cue_id == SFX_UI_HOVER || cue_id == SFX_UI_CLICK {
+        AUDIO_BUS_FEEDBACK
+    } else if cue_id == SFX_WIND_CALL {
+        AUDIO_BUS_AMBIENCE
+    } else {
+        AUDIO_BUS_SFX
+    }
+}
+
+pub fn audio_default_prio(cue_id: u32) -> u32 {
+    if cue_id == SFX_SUPERNOVA
+        || cue_id == SFX_SOLAR_COLLAPSE
+        || cue_id == SFX_SHRINE_PURIFY
+        || cue_id == SFX_ORRERY_HIT
+        || cue_id == SFX_SUNSTRING_SNAP
+        || cue_id == SFX_BOSS_PHASE
+        || cue_id == SFX_DAWN_HORN
+        || cue_id == SFX_BEHEMOTH_ROAR
+        || cue_id == SFX_RELIC
+    {
+        AUDIO_PRIO_HERO
+    } else if cue_id == SFX_BOW_LOOSE
+        || cue_id == SFX_PERFECT_GLINT
+        || cue_id == SFX_ARROW_SOLAR
+        || cue_id == SFX_ARROW_VORTEX
+        || cue_id == SFX_ARROW_STORM
+        || cue_id == SFX_ARROW_RIME
+        || cue_id == SFX_COMBO_GEN
+        || cue_id == SFX_CRIT_PING
+        || cue_id == SFX_HORDE_SHATTER
+        || cue_id == SFX_PLAYER_HIT
+        || cue_id == SFX_TELEGRAPH
+        || cue_id == SFX_SHRINE_NODE
+        || cue_id == SFX_BEHEMOTH_STEP
+    {
+        AUDIO_PRIO_HIGH
+    } else if cue_id == SFX_FOOTSTEP
+        || cue_id == SFX_UI_HOVER
+        || cue_id == SFX_HIT_DIRT
+        || cue_id == SFX_HIT_WOOD
+        || cue_id == SFX_HIT_STONE
+        || cue_id == SFX_HIT_WATER
+        || cue_id == SFX_ORB_PICKUP
+    {
+        AUDIO_PRIO_LOW
+    } else {
+        AUDIO_PRIO_NORMAL
+    }
+}
+
+/// Minimum seconds between non-HERO triggers of the same `cue_id`.
+pub fn audio_default_cooldown(cue_id: u32) -> f32 {
+    if cue_id == SFX_KILL_CHIME { 0.045f32 }
+    else if cue_id == SFX_CRIT_PING { 0.040f32 }
+    else if cue_id == SFX_FOOTSTEP { 0.140f32 }
+    else if cue_id == SFX_HIT_WOOD || cue_id == SFX_HIT_STONE
+         || cue_id == SFX_HIT_DIRT || cue_id == SFX_HIT_WATER { 0.025f32 }
+    else if cue_id == SFX_ORB_PICKUP { 0.035f32 }
+    else if cue_id == SFX_IMMUNE { 0.090f32 }
+    else if cue_id == SFX_PLAYER_HIT { 0.120f32 }
+    else if cue_id == SFX_WATER_SHOCK { 0.080f32 }
+    else if cue_id == SFX_WOLF { 0.180f32 }
+    else if cue_id == SFX_WENDIGO { 0.350f32 }
+    else if cue_id == SFX_WYVERN { 0.300f32 }
+    else if cue_id == SFX_BEETLE_POP { 0.030f32 }
+    else if cue_id == SFX_BEHEMOTH_STEP { 0.250f32 }
+    else if cue_id == SFX_BEHEMOTH_ROAR { 0.550f32 }
+    else if cue_id == SFX_TELEGRAPH { 0.120f32 }
+    else if cue_id == SFX_UI_HOVER { 0.040f32 }
+    else if cue_id == SFX_UI_CLICK { 0.030f32 }
+    else if cue_id == SFX_BOW_LOOSE { 0.015f32 }
+    else if cue_id == SFX_ARROW_SWAP { 0.040f32 }
+    else if cue_id == SFX_ARROW_STARLIGHT { 0.020f32 }
+    else if cue_id == SFX_ARROW_GALE { 0.040f32 }
+    else if cue_id == SFX_HORDE_SHATTER { 0.0f32 } // coalesced per frame
+    else { 0.010f32 }
+}
+
+pub fn audio_default_flags(cue_id: u32) -> u32 {
+    if cue_id == SFX_BOW_LOOSE
+        || cue_id == SFX_PERFECT_GLINT
+        || cue_id == SFX_BOW_CANCEL
+        || cue_id == SFX_ARROW_SWAP
+    {
+        BOW_AE_FLAG_2D | BOW_AE_FLAG_BYPASS_FOCUS
+    } else if cue_id == SFX_UI_HOVER || cue_id == SFX_UI_CLICK {
+        BOW_AE_FLAG_2D | BOW_AE_FLAG_DRY | BOW_AE_FLAG_BYPASS_FOCUS
+    } else if cue_id == SFX_KILL_CHIME
+        || cue_id == SFX_CRIT_PING
+        || cue_id == SFX_ORB_PICKUP
+        || cue_id == SFX_PLAYER_HIT
+        || cue_id == SFX_IMMUNE
+    {
+        BOW_AE_FLAG_2D | BOW_AE_FLAG_BYPASS_FOCUS
+    } else if cue_id == SFX_SOLAR_COLLAPSE
+        || cue_id == SFX_SUPERNOVA
+        || cue_id == SFX_ORRERY_HIT
+        || cue_id == SFX_SUNSTRING_SNAP
+        || cue_id == SFX_BOSS_PHASE
+    {
+        BOW_AE_FLAG_VACUUM_DIP
+    } else {
+        0u32
+    }
+}
+
+// ============================================================================
+// 3. AudioQueue (`BowAudioEvent[64]`, `[48..64)` reserved for HERO)
+// ============================================================================
+
+@derive(Copy)
+pub struct AudioQueue {
+    pub events: [BowAudioEvent; 64],
+    pub cooldowns: [f32; 48],
+    pub normal_count: u32, // used slots in [0..48)
+    pub hero_count: u32,   // used slots in [48..64)
+    pub shatter_slot: u32, // index of this frame's coalesced SFX_HORDE_SHATTER, or BOW_INDEX_NONE
+    pub dropped: u32,      // cumulative dropped events
+    pub combo_step: u32,   // ascending pentatonic step 0..10
+    pub combo_timer: f32,  // seconds remaining before combo_step resets
+    pub seq: u32,          // monotonic push counter
+    pub pad0: u32,
+}
+
+pub fn AudioQueue.init() -> AudioQueue {
+    AudioQueue {
+        events: [zero_audio_event(); 64],
+        cooldowns: [0.0f32; 48],
+        normal_count: 0u32,
+        hero_count: 0u32,
+        shatter_slot: BOW_INDEX_NONE,
+        dropped: 0u32,
+        combo_step: 0u32,
+        combo_timer: 0.0f32,
+        seq: 0u32,
+        pad0: 0u32,
+    }
+}
+
+/// Resets per-frame event partitions and advances per-cue cooldowns by `dt` seconds.
+pub fn AudioQueue.begin_frame(mut q: AudioQueue, dt: f32) {
+    let step_dt: f32 = if dt > 0.0f32 { dt.clamp(0.0f32, 0.5f32) } else { 0.0f32 }
+    let z: BowAudioEvent = zero_audio_event()
+
+    let i: u32 = 0u32
+    while i < q.normal_count && i < BOW_AUDIO_HERO_BASE {
+        q.events[i.to_u64()] = z
+        i += 1u32
+    }
+    let h: u32 = 0u32
+    while h < q.hero_count && h < AUDIO_HERO_CAP {
+        q.events[(BOW_AUDIO_HERO_BASE + h).to_u64()] = z
+        h += 1u32
+    }
+    q.normal_count = 0u32
+    q.hero_count = 0u32
+    q.shatter_slot = BOW_INDEX_NONE
+
+    let c: u32 = 0u32
+    while c < SFX_COUNT {
+        let rem: f32 = q.cooldowns[c.to_u64()]
+        if rem > 0.0f32 {
+            let nxt: f32 = rem - step_dt
+            q.cooldowns[c.to_u64()] = if nxt > 0.0f32 { nxt } else { 0.0f32 }
+        }
+        c += 1u32
+    }
+
+    if q.combo_timer > 0.0f32 {
+        q.combo_timer -= step_dt
+        if q.combo_timer <= 0.0f32 {
+            q.combo_timer = 0.0f32
+            q.combo_step = 0u32
+        }
+    }
+}
+
+pub fn AudioQueue.total_count(q: AudioQueue) -> u32 {
+    q.normal_count + q.hero_count
+}
+
+fn audio_is_same_frame_dup(a: BowAudioEvent, b: BowAudioEvent, is_hero: bool) -> bool {
+    if a.cue_id != b.cue_id { return false }
+    let ka: u32 = audio_meta_key(a.meta)
+    let kb: u32 = audio_meta_key(b.meta)
+    if ka != 0u32 || kb != 0u32 {
+        return ka == kb
+    }
+    if is_hero {
+        return false
+    }
+    let fa: u32 = audio_meta_flags(a.meta)
+    let fb: u32 = audio_meta_flags(b.meta)
+    if ((fa & BOW_AE_FLAG_2D) != 0u32) && ((fb & BOW_AE_FLAG_2D) != 0u32) {
+        return true
+    }
+    let dx: f32 = a.px - b.px
+    let dy: f32 = a.py - b.py
+    let dz: f32 = a.pz - b.pz
+    (dx * dx + dy * dy + dz * dz) <= AUDIO_DEDUP_DIST_SQ
+}
+
+/// Pushes a `BowAudioEvent` with coalescing, cooldown, dedup, and `[48..64)` HERO reservation.
+@overflow(wrap)
+pub fn AudioQueue.push(mut q: AudioQueue, ev_in: BowAudioEvent) -> bool {
+    if ev_in.cue_id == SFX_NONE || ev_in.cue_id >= SFX_COUNT {
+        return false
+    }
+    if !(ev_in.gain > 0.0f32) {
+        return false
+    }
+
+    let ev: BowAudioEvent = ev_in
+    if !(ev.pitch > 0.05f32) {
+        ev.pitch = 1.0f32
+    } else if ev.pitch > 4.0f32 {
+        ev.pitch = 4.0f32
+    }
+    if ev.gain > 4.0f32 {
+        ev.gain = 4.0f32
+    }
+
+    // Coalesce all horde kills in the same frame into one SFX_HORDE_SHATTER event.
+    if ev.cue_id == SFX_HORDE_SHATTER {
+        let add_n: f32 = if ev.param >= 1.0f32 { ev.param } else { 1.0f32 }
+        ev.param = add_n
+        if q.shatter_slot < BOW_MAX_AUDIO_EVENTS {
+            let cur: BowAudioEvent = q.events[q.shatter_slot.to_u64()]
+            if cur.cue_id == SFX_HORDE_SHATTER {
+                let old_n: f32 = if cur.param >= 1.0f32 { cur.param } else { 1.0f32 }
+                let tot_n: f32 = old_n + add_n
+                let inv_n: f32 = 1.0f32 / tot_n
+                cur.px = (cur.px * old_n + ev.px * add_n) * inv_n
+                cur.py = (cur.py * old_n + ev.py * add_n) * inv_n
+                cur.pz = (cur.pz * old_n + ev.pz * add_n) * inv_n
+                cur.param = tot_n
+                if ev.gain > cur.gain { cur.gain = ev.gain }
+                q.events[q.shatter_slot.to_u64()] = cur
+                return true
+            }
+        }
+    }
+
+    let prio: u32 = audio_meta_prio(ev.meta)
+    let is_hero: bool = prio >= AUDIO_PRIO_HERO
+
+    // Same-frame dedup inside the target partition.
+    if is_hero {
+        let h: u32 = 0u32
+        while h < q.hero_count {
+            let idx: u32 = BOW_AUDIO_HERO_BASE + h
+            let cur: BowAudioEvent = q.events[idx.to_u64()]
+            if audio_is_same_frame_dup(cur, ev, true) {
+                if ev.gain > cur.gain {
+                    q.events[idx.to_u64()] = ev
+                }
+                return true
+            }
+            h += 1u32
+        }
+    } else {
+        let i: u32 = 0u32
+        while i < q.normal_count {
+            let cur: BowAudioEvent = q.events[i.to_u64()]
+            if audio_is_same_frame_dup(cur, ev, false) {
+                if ev.gain > cur.gain {
+                    q.events[i.to_u64()] = ev
+                }
+                return true
+            }
+            i += 1u32
+        }
+        // Per-cue cooldown check (HERO cues always bypass cooldown).
+        if q.cooldowns[ev.cue_id.to_u64()] > 0.0f32 {
+            q.dropped += 1u32
+            return false
+        }
+    }
+
+    if is_hero {
+        if q.hero_count < AUDIO_HERO_CAP {
+            let slot: u32 = BOW_AUDIO_HERO_BASE + q.hero_count
+            q.events[slot.to_u64()] = ev
+            q.hero_count += 1u32
+            q.seq += 1u32
+            if ev.cue_id == SFX_HORDE_SHATTER { q.shatter_slot = slot }
+            return true
+        }
+        // Hero partition full (16+ hero cues in one frame): spill to normal or evict quietest hero.
+        if q.normal_count < BOW_AUDIO_HERO_BASE {
+            let slot: u32 = q.normal_count
+            q.events[slot.to_u64()] = ev
+            q.normal_count += 1u32
+            q.seq += 1u32
+            if ev.cue_id == SFX_HORDE_SHATTER { q.shatter_slot = slot }
+            return true
+        }
+        let best_i: u32 = 0u32
+        let best_p: u32 = audio_meta_prio(q.events[0u64].meta)
+        let best_g: f32 = q.events[0u64].gain
+        let k: u32 = 1u32
+        while k < BOW_MAX_AUDIO_EVENTS {
+            let cand: BowAudioEvent = q.events[k.to_u64()]
+            let cp: u32 = audio_meta_prio(cand.meta)
+            if cp < best_p || (cp == best_p && cand.gain < best_g) {
+                best_i = k
+                best_p = cp
+                best_g = cand.gain
+            }
+            k += 1u32
+        }
+        if best_p < prio || ev.gain > best_g {
+            if q.shatter_slot == best_i { q.shatter_slot = BOW_INDEX_NONE }
+            q.events[best_i.to_u64()] = ev
+            if ev.cue_id == SFX_HORDE_SHATTER { q.shatter_slot = best_i }
+            q.dropped += 1u32
+            q.seq += 1u32
+            return true
+        }
+        q.dropped += 1u32
+        return false
+    }
+
+    // Non-HERO: strictly confined to [0..BOW_AUDIO_HERO_BASE).
+    if q.normal_count < BOW_AUDIO_HERO_BASE {
+        let slot: u32 = q.normal_count
+        q.events[slot.to_u64()] = ev
+        q.normal_count += 1u32
+        q.cooldowns[ev.cue_id.to_u64()] = audio_default_cooldown(ev.cue_id)
+        q.seq += 1u32
+        if ev.cue_id == SFX_HORDE_SHATTER { q.shatter_slot = slot }
+        return true
+    }
+
+    // Evict lowest-priority (tie-break: lowest-gain) slot in [0..48).
+    let vic: u32 = 0u32
+    let vic_p: u32 = audio_meta_prio(q.events[0u64].meta)
+    let vic_g: f32 = q.events[0u64].gain
+    let j: u32 = 1u32
+    while j < BOW_AUDIO_HERO_BASE {
+        let cand: BowAudioEvent = q.events[j.to_u64()]
+        let cp: u32 = audio_meta_prio(cand.meta)
+        if cp < vic_p || (cp == vic_p && cand.gain < vic_g) {
+            vic = j
+            vic_p = cp
+            vic_g = cand.gain
+        }
+        j += 1u32
+    }
+    if prio > vic_p || (prio == vic_p && ev.gain > vic_g) {
+        if q.shatter_slot == vic { q.shatter_slot = BOW_INDEX_NONE }
+        q.events[vic.to_u64()] = ev
+        q.cooldowns[ev.cue_id.to_u64()] = audio_default_cooldown(ev.cue_id)
+        if ev.cue_id == SFX_HORDE_SHATTER { q.shatter_slot = vic }
+        q.dropped += 1u32
+        q.seq += 1u32
+        return true
+    }
+    q.dropped += 1u32
+    false
+}
+
+// ============================================================================
+// 4. Convenience Emitters
+// ============================================================================
+
+pub fn AudioQueue.emit_3d(
+    mut q: AudioQueue,
+    cue_id: u32,
+    px: f32,
+    py: f32,
+    pz: f32,
+    gain: f32,
+    pitch: f32,
+    param: f32,
+) -> bool {
+    let meta: u32 = audio_pack_meta(
+        audio_default_bus(cue_id),
+        audio_default_prio(cue_id),
+        audio_default_flags(cue_id),
+        0u32,
+    )
+    AudioQueue.push(mut q, BowAudioEvent {
+        px: px, py: py, pz: pz, gain: gain,
+        pitch: pitch, param: param, cue_id: cue_id, meta: meta,
+    })
+}
+
+pub fn AudioQueue.emit_2d(
+    mut q: AudioQueue,
+    cue_id: u32,
+    gain: f32,
+    pitch: f32,
+    param: f32,
+) -> bool {
+    let meta: u32 = audio_pack_meta(
+        audio_default_bus(cue_id),
+        audio_default_prio(cue_id),
+        audio_default_flags(cue_id) | BOW_AE_FLAG_2D,
+        0u32,
+    )
+    AudioQueue.push(mut q, BowAudioEvent {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, gain: gain,
+        pitch: pitch, param: param, cue_id: cue_id, meta: meta,
+    })
+}
+
+pub fn AudioQueue.emit_keyed(
+    mut q: AudioQueue,
+    cue_id: u32,
+    px: f32,
+    py: f32,
+    pz: f32,
+    gain: f32,
+    pitch: f32,
+    param: f32,
+    voice_key: u32,
+) -> bool {
+    let meta: u32 = audio_pack_meta(
+        audio_default_bus(cue_id),
+        audio_default_prio(cue_id),
+        audio_default_flags(cue_id),
+        voice_key,
+    )
+    AudioQueue.push(mut q, BowAudioEvent {
+        px: px, py: py, pz: pz, gain: gain,
+        pitch: pitch, param: param, cue_id: cue_id, meta: meta,
+    })
+}
+
+pub fn AudioQueue.emit_hero(
+    mut q: AudioQueue,
+    cue_id: u32,
+    px: f32,
+    py: f32,
+    pz: f32,
+    gain: f32,
+    pitch: f32,
+    param: f32,
+    is_2d: bool,
+    vacuum_dip: bool,
+) -> bool {
+    let flags: u32 = audio_default_flags(cue_id)
+        | (if is_2d { BOW_AE_FLAG_2D } else { 0u32 })
+        | (if vacuum_dip { BOW_AE_FLAG_VACUUM_DIP } else { 0u32 })
+    let meta: u32 = audio_pack_meta(
+        audio_default_bus(cue_id),
+        AUDIO_PRIO_HERO,
+        flags,
+        0u32,
+    )
+    AudioQueue.push(mut q, BowAudioEvent {
+        px: px, py: py, pz: pz, gain: gain,
+        pitch: pitch, param: param, cue_id: cue_id, meta: meta,
+    })
+}
+
+/// Coalesces `count` kills at `(px, py, pz)` into this frame's `SFX_HORDE_SHATTER`.
+pub fn AudioQueue.emit_horde_kill(
+    mut q: AudioQueue,
+    px: f32,
+    py: f32,
+    pz: f32,
+    count: u32,
+    gain: f32,
+) -> bool {
+    if count == 0u32 { return false }
+    AudioQueue.emit_3d(mut q, SFX_HORDE_SHATTER, px, py, pz, gain, 1.0f32, count.to_f32())
+}
+
+/// Emits a pentatonic-ascending kill chime or crit ping (`param` = 1-based step 1..11).
+pub fn AudioQueue.emit_kill_chime(mut q: AudioQueue, is_crit: bool, gain: f32) -> bool {
+    let cue: u32 = if is_crit { SFX_CRIT_PING } else { SFX_KILL_CHIME }
+    let step: u32 = q.combo_step
+    let ok: bool = AudioQueue.emit_2d(mut q, cue, gain, 1.0f32, (step + 1u32).to_f32())
+    if ok {
+        if q.combo_step < AUDIO_COMBO_MAX_STEP {
+            q.combo_step += 1u32
+        }
+        q.combo_timer = AUDIO_COMBO_RESET_S
+    }
+    ok
+}
+
+pub fn AudioQueue.emit_footstep(
+    mut q: AudioQueue,
+    px: f32,
+    py: f32,
+    pz: f32,
+    surf: u32,
+    gain: f32,
+) -> bool {
+    let s: u32 = if surf < AUDIO_SURF_COUNT { surf } else { AUDIO_SURF_DIRT }
+    AudioQueue.emit_3d(mut q, SFX_FOOTSTEP, px, py, pz, gain, 1.0f32, s.to_f32())
+}
+
+/// Packs `[0..normal_count)` and `[48..48+hero_count)` contiguously into `out[0..n)`.
+pub fn AudioQueue.compact(q: AudioQueue, mut out: [BowAudioEvent; 64]) -> u32 {
+    let n: u32 = 0u32
+    let i: u32 = 0u32
+    while i < q.normal_count && i < BOW_AUDIO_HERO_BASE {
+        out[n.to_u64()] = q.events[i.to_u64()]
+        n += 1u32
+        i += 1u32
+    }
+    let h: u32 = 0u32
+    while h < q.hero_count && h < AUDIO_HERO_CAP {
+        out[n.to_u64()] = q.events[(BOW_AUDIO_HERO_BASE + h).to_u64()]
+        n += 1u32
+        h += 1u32
+    }
+    n
+}
+
+/// Compacts HERO cues directly after `[0..normal_count)` in `q.events` and returns total count.
+/// Call once at end of frame right before handing `q.events[0..n)` to the host; next
+/// `begin_frame` clears all `n` slots cleanly.
+pub fn AudioQueue.drain_in_place(mut q: AudioQueue) -> u32 {
+    let z: BowAudioEvent = zero_audio_event()
+    let dst: u32 = q.normal_count
+    let h: u32 = 0u32
+    while h < q.hero_count && h < AUDIO_HERO_CAP {
+        let src: u32 = BOW_AUDIO_HERO_BASE + h
+        if dst < src {
+            q.events[dst.to_u64()] = q.events[src.to_u64()]
+            q.events[src.to_u64()] = z
+        }
+        dst += 1u32
+        h += 1u32
+    }
+    let total: u32 = dst
+    if total <= BOW_AUDIO_HERO_BASE {
+        q.normal_count = total
+        q.hero_count = 0u32
+    } else {
+        q.normal_count = BOW_AUDIO_HERO_BASE
+        q.hero_count = total - BOW_AUDIO_HERO_BASE
+    }
+    q.shatter_slot = BOW_INDEX_NONE
+    total
+}

@@ -1,0 +1,2072 @@
+/// SUNSTRING (bow v6) — 3-Phase Helion Orrery Finale (`BossState`).
+///   Prologue : Blood/Astral Eclipse (6.0 s)
+///   Phase 1  : Vael, the First-Sworn (4,800 HP, 3 obsidian-magma spires, telegraphed
+///              jumpable/dashable shockwave slams, Dawn Ally army vs Unspent clash below)
+///   Phase 2  : Shattering the Three Seals (Keep, Name, Stay; 2,250 HP total, descended
+///              Orrery at y=22.0 m, sweeping shockwave rings, Meridian Beam, diving Wyverns)
+///   Phase 3  : Heart of the Orrery (6,000 HP, y=20.5 m, inward pull, 2x CDs, 6-petal
+///              harmonic attunement, reflectable Singularity Motes, Collapse Wave)
+///   Finale   : Final Unbound Shot (1 HP, no timer) -> 1.2 s Silent Inhale -> Sunstring snap
+///              -> 5.0 s quiet eclipse-night -> expanding `dawn_wave_r` Radiant Dawn supernova!
+///
+/// Zero std.Unsafe, zero warm-frame heap allocations, strictly f32/u32 @repr(C, nopad),
+/// zero 3-lane vectors.
+///
+/// Art direction (mandatory): NO bright blue/cyan crystals!
+/// Corrupted / Vael / Orrery = charred obsidian, stained bone, blood-crimson, molten magma-ember, eclipse void.
+/// Purified / Dawn Ally army / Radiant Dawn = alabaster-ivory, burnished bronze, radiant sunlight-gold.
+namespace bow_core;
+
+// ============================================================================
+// 1. Finale Tuning Constants (SYNTHESIS §5.3)
+// ============================================================================
+
+// Arena & Orrery elevations
+pub const BOSS_VAEL_SPAWN_X: f32        = 0.0f32
+pub const BOSS_VAEL_SPAWN_Z: f32        = -28.0f32
+pub const BOSS_VAEL_SCALE: f32          = 3.2f32
+pub const BOSS_VAEL_BODY_R: f32         = 3.6f32
+pub const BOSS_VAEL_BODY_Y: f32         = 3.8f32
+pub const BOSS_VAEL_STERNUM_R: f32      = 1.8f32
+pub const BOSS_VAEL_MAW_R: f32          = 1.6f32
+pub const BOSS_VAEL_SPEED: f32          = 3.8f32
+pub const BOSS_VAEL_CHARGE_SPEED: f32   = 22.0f32
+pub const BOSS_ARENA_RADIUS: f32        = 46.0f32
+
+pub const BOSS_ORR_Y_IDLE: f32          = 28.5f32
+pub const BOSS_ORR_Y_P2: f32            = 22.0f32
+pub const BOSS_ORR_Y_P3: f32            = 20.5f32
+
+// Prologue
+pub const BOSS_ECLIPSE_DUR_S: f32       = 6.0f32
+
+// Phase 1 — Vael, the First-Sworn
+pub const BOSS_P1_HP: f32               = 4800.0f32
+pub const BOSS_SPIRE_COUNT: u32         = 3u32
+pub const BOSS_SPIRE_HP: f32            = 350.0f32
+pub const BOSS_SPIRE_ORBIT_R: f32       = 6.2f32
+pub const BOSS_SPIRE_ORBIT_Y: f32       = 3.4f32
+pub const BOSS_SPIRE_HIT_R: f32         = 1.65f32
+pub const BOSS_SPIRE_OMEGA: f32         = 0.55f32
+pub const BOSS_SPIRE_BODY_DR: f32       = 0.40f32   // 0.40x dmg taken while >= 1 spire stands
+pub const BOSS_P1_KNEEL_S: f32          = 5.5f32
+pub const BOSS_P1_STERNUM_MULT: f32     = 2.5f32
+pub const BOSS_P1_REFORM_FRAC: f32      = 0.50f32
+pub const BOSS_P1_EXIT_HEAL_FRAC: f32   = 0.40f32
+pub const BOSS_P1_UNSPENT_CAP: u32      = 14u32     // 10 Wolves + 4 Beetles
+
+pub const BOSS_SLAM_TELE_S: f32         = 1.10f32
+pub const BOSS_SLAM_DMG: f32            = 28.0f32
+pub const BOSS_SLAM_RING_H: f32         = 0.95f32   // jumpable height (m)
+pub const BOSS_SLAM_RING_SPEED: f32     = 18.0f32
+pub const BOSS_SLAM_RING_MAX_R: f32     = 32.0f32
+pub const BOSS_SLAM_RING_THICK: f32     = 1.35f32
+pub const BOSS_CHARGE_TELE_S: f32       = 1.25f32
+pub const BOSS_CHARGE_DUR_S: f32        = 0.85f32
+pub const BOSS_CHARGE_DMG: f32          = 35.0f32
+pub const BOSS_CHARGE_WALL_STUN_S: f32  = 2.0f32
+pub const BOSS_MORTAR_TELE_S: f32       = 1.40f32
+pub const BOSS_MORTAR_R: f32            = 4.5f32
+pub const BOSS_MORTAR_DMG: f32          = 30.0f32
+pub const BOSS_MORTAR_PERCH_S: f32      = 7.0f32
+pub const BOSS_ROAR_TELE_S: f32         = 0.90f32
+pub const BOSS_ROAR_INTERRUPT_DMG: f32  = 300.0f32
+pub const BOSS_ROAR_STUN_S: f32         = 1.8f32
+pub const BOSS_ROAR_DMG: f32            = 20.0f32
+pub const BOSS_ROAR_R: f32              = 18.0f32
+
+// Phase 2 — The Three Seals (Keep, Name, Stay)
+pub const BOSS_SEAL_COUNT: u32          = 3u32
+pub const BOSS_SEAL_KEEP: u32           = 0u32
+pub const BOSS_SEAL_NAME: u32           = 1u32
+pub const BOSS_SEAL_STAY: u32           = 2u32
+pub const BOSS_SEAL_KEEP_HP: f32        = 650.0f32
+pub const BOSS_SEAL_NAME_HP: f32        = 750.0f32
+pub const BOSS_SEAL_STAY_HP: f32        = 850.0f32
+pub const BOSS_P2_HP_TOTAL: f32         = 2250.0f32
+pub const BOSS_SEAL_HIT_R: f32          = 2.10f32
+pub const BOSS_SEAL_NAME_AIR_MULT: f32  = 1.35f32
+pub const BOSS_SEAL_STAY_SHROUD_DR: f32 = 0.25f32   // stripped by Solar or Vortex
+pub const BOSS_P2_RING_INTERVAL_S: f32  = 7.5f32
+pub const BOSS_P2_RING_DMG: f32         = 24.0f32
+pub const BOSS_P2_RING_SPEED: f32       = 20.0f32
+pub const BOSS_P2_RING_MAX_R: f32       = 48.0f32
+pub const BOSS_P2_BEAM_TELE_S: f32      = 1.2f32
+pub const BOSS_P2_BEAM_SWEEP_S: f32     = 4.5f32
+pub const BOSS_P2_BEAM_OMEGA: f32       = 28.0f32 * PI / 180.0f32
+pub const BOSS_P2_BEAM_DMG: f32         = 32.0f32
+pub const BOSS_P2_MIST_Z: f32           = -12.0f32
+pub const BOSS_P2_MIST_GRACE_S: f32     = 3.0f32
+pub const BOSS_P2_MIST_DPS: f32         = 6.0f32
+pub const BOSS_P2_MIST_HEIGHT: f32      = 2.2f32
+pub const BOSS_P2_EXIT_HEAL_FRAC: f32   = 0.50f32
+pub const BOSS_MAX_WYVERNS: u32         = 4u32
+pub const BOSS_WYVERN_HP: f32           = 120.0f32
+pub const BOSS_WYVERN_HIT_R: f32        = 1.85f32
+pub const BOSS_WYVERN_DIVE_TELE_S: f32  = 0.78f32
+pub const BOSS_WYVERN_DMG: f32          = 18.0f32
+pub const BOSS_WYVERN_KILL_HEAL: f32    = 15.0f32
+
+// Phase 3 — Heart of the Orrery
+pub const BOSS_P3_HP: f32               = 6000.0f32
+pub const BOSS_P3_CORE_R: f32           = 3.8f32
+pub const BOSS_P3_MAG_R: f32            = 9.0f32
+pub const BOSS_P3_PULL_SPEED: f32       = 2.2f32    // m/s inward valley tug
+pub const BOSS_P3_PARTICLE_PULL_K: f32  = 18.0f32
+pub const BOSS_P3_CD_MULT: f32          = 2.0f32    // all player CDs 2x faster
+pub const BOSS_P3_PETAL_DUR_S: f32      = 10.0f32
+pub const BOSS_P3_PETAL_BONUS: f32      = 0.20f32   // +20% per distinct arrow (up to 2.2x)
+pub const BOSS_P3_SOLAR_COLLAPSE_DMG: f32 = 720.0f32
+pub const BOSS_MAX_MOTES: u32           = 6u32
+pub const BOSS_MOTE_INTERVAL_S: f32     = 9.0f32
+pub const BOSS_MOTE_REFLECT_DMG: f32    = 90.0f32
+pub const BOSS_MOTE_PLAYER_DMG: f32     = 14.0f32
+pub const BOSS_MOTE_HIT_R: f32          = 1.25f32
+pub const BOSS_MOTE_SPEED: f32          = 9.5f32
+pub const BOSS_COLLAPSE_AT_S: f32       = 40.0f32
+pub const BOSS_COLLAPSE_INHALE_S: f32   = 3.0f32
+pub const BOSS_COLLAPSE_CANCEL_DMG: f32 = 600.0f32
+pub const BOSS_COLLAPSE_SAFE_AGL: f32   = 14.0f32
+pub const BOSS_COLLAPSE_DMG: f32        = 38.0f32
+
+// Final Unbound Shot & Radiant Dawn sequence
+pub const BOSS_FINAL_PROMPT_IDLE_S: f32 = 6.0f32
+pub const BOSS_FINAL_PROMPT_ID: u32     = 66u32     // "Loose."
+pub const BOSS_FINAL_MIN_DRAW: f32      = 0.90f32
+pub const BOSS_INHALE_DUR_S: f32        = 1.2f32    // 0.0 .. 1.2 s Silent Inhale
+pub const BOSS_INHALE_HITSTOP_S: f32    = 0.085f32  // 85 ms
+pub const BOSS_NIGHT_DUR_S: f32         = 5.0f32    // 1.2 .. 6.2 s quiet eclipse-night
+pub const BOSS_DAWN_START_S: f32        = 6.2f32    // BOSS_INHALE_DUR_S + BOSS_NIGHT_DUR_S
+pub const BOSS_DAWN_TOTAL_S: f32        = 12.0f32   // -> BOSS_PHASE_PEACE
+pub const BOSS_DAWN_CLEAR_R: f32        = 240.0f32
+
+pub const BOSS_DAWN_SUB_NONE: u32       = 0u32
+pub const BOSS_DAWN_SUB_INHALE: u32     = 1u32
+pub const BOSS_DAWN_SUB_NIGHT: u32      = 2u32
+pub const BOSS_DAWN_SUB_SUPERNOVA: u32  = 3u32
+
+// Attack kinds (BowBossState.atk_kind)
+pub const BOSS_ATK_NONE: u32            = 0u32
+pub const BOSS_ATK_SLAM: u32            = 1u32
+pub const BOSS_ATK_CHARGE: u32          = 2u32
+pub const BOSS_ATK_MORTAR: u32          = 3u32
+pub const BOSS_ATK_ROAR: u32            = 4u32
+pub const BOSS_ATK_BEAM: u32            = 5u32
+pub const BOSS_ATK_RING: u32            = 6u32
+pub const BOSS_ATK_COLLAPSE: u32        = 7u32
+
+// Hit target kinds (BossHit.kind)
+pub const BOSS_HIT_NONE: u32            = 0u32
+pub const BOSS_HIT_VAEL_BODY: u32       = 1u32
+pub const BOSS_HIT_VAEL_STERNUM: u32    = 2u32
+pub const BOSS_HIT_VAEL_MAW: u32        = 3u32
+pub const BOSS_HIT_SPIRE: u32           = 4u32
+pub const BOSS_HIT_SEAL: u32            = 5u32
+pub const BOSS_HIT_WYVERN: u32          = 6u32
+pub const BOSS_HIT_HEART: u32           = 7u32
+pub const BOSS_HIT_MOTE: u32            = 8u32
+
+// Event bitmask (BossStepOut.events)
+pub const BOSS_EVT_PHASE_CHANGE: u32    = 1u32 << 0u32
+pub const BOSS_EVT_CHECKPOINT: u32      = 1u32 << 1u32
+pub const BOSS_EVT_TELEGRAPH: u32       = 1u32 << 2u32
+pub const BOSS_EVT_SHOCKWAVE: u32       = 1u32 << 3u32
+pub const BOSS_EVT_MORTAR_BLAST: u32    = 1u32 << 4u32
+pub const BOSS_EVT_ROAR: u32            = 1u32 << 5u32
+pub const BOSS_EVT_SPIRES_REFORM: u32   = 1u32 << 6u32
+pub const BOSS_EVT_DAWN_RALLY: u32      = 1u32 << 7u32
+pub const BOSS_EVT_WYVERN_DIVE: u32     = 1u32 << 8u32
+pub const BOSS_EVT_MOTES_SPAWN: u32     = 1u32 << 9u32
+pub const BOSS_EVT_COLLAPSE_FIRE: u32   = 1u32 << 10u32
+pub const BOSS_EVT_SUNSTRING_SNAP: u32  = 1u32 << 11u32
+pub const BOSS_EVT_DAWN_BURST: u32      = 1u32 << 12u32
+pub const BOSS_EVT_VICTORY: u32         = 1u32 << 13u32
+
+// Mandatory palette reference RGBA8 (0xRRGGBBAA; NO bright blue/cyan!)
+pub const BOSS_COL_OBSIDIAN: u32        = 0x1A1416FFu32
+pub const BOSS_COL_STAINED_BONE: u32    = 0xC8B89EFFu32
+pub const BOSS_COL_BLOOD_CRIMSON: u32   = 0xB81D2CFFu32
+pub const BOSS_COL_MAGMA_EMBER: u32     = 0xFF5A14FFu32
+pub const BOSS_COL_ECLIPSE_VOID: u32    = 0x2B0B1EFFu32
+pub const BOSS_COL_DAWN_IVORY: u32      = 0xF7F0E2FFu32
+pub const BOSS_COL_DAWN_BRONZE: u32     = 0xC48F45FFu32
+pub const BOSS_COL_DAWN_GOLD: u32       = 0xFFD466FFu32
+
+pub const BOSS_MAX_SHOCKWAVES: u32      = 4u32
+
+// ============================================================================
+// 2. Private Math Helpers
+// ============================================================================
+
+priv fn boss_atan2(y: f32, x: f32) -> f32 {
+    let ay: f32 = y.abs() + 0.00000001f32
+    let ang: f32 = if x >= 0.0f32 {
+        let r: f32 = (x - ay) / (x + ay)
+        0.1963f32 * r * r * r - 0.9817f32 * r + PI * 0.25f32
+    } else {
+        let r: f32 = (x + ay) / (ay - x)
+        0.1963f32 * r * r * r - 0.9817f32 * r + PI * 0.75f32
+    }
+    if y < 0.0f32 { -ang } else { ang }
+}
+
+priv fn boss_wrap_tau(a: f32) -> f32 {
+    let x: f32 = a
+    while x >= TAU { x = x - TAU }
+    while x < 0.0f32 { x = x + TAU }
+    x
+}
+
+priv fn boss_wrap_pi(a: f32) -> f32 {
+    let x: f32 = a
+    while x > PI { x = x - TAU }
+    while x < -PI { x = x + TAU }
+    x
+}
+
+priv fn boss_max(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn boss_min(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+/// Earliest intersection t in [0, 1] of segment p0 -> p0 + d with sphere (c, r), or -1 on miss.
+priv fn boss_seg_sphere_t(
+    p0x: f32, p0y: f32, p0z: f32,
+    dx: f32, dy: f32, dz: f32,
+    cx: f32, cy: f32, cz: f32,
+    r: f32,
+) -> f32 {
+    let ox: f32 = p0x - cx
+    let oy: f32 = p0y - cy
+    let oz: f32 = p0z - cz
+    let c: f32 = ox * ox + oy * oy + oz * oz - r * r
+    if c <= 0.0f32 { return 0.0f32 }
+    let a: f32 = dx * dx + dy * dy + dz * dz
+    if a <= 0.00000001f32 { return -1.0f32 }
+    let b: f32 = ox * dx + oy * dy + oz * dz
+    if b >= 0.0f32 { return -1.0f32 }
+    let disc: f32 = b * b - a * c
+    if disc < 0.0f32 { return -1.0f32 }
+    let t: f32 = (-b - disc.sqrt()) / a
+    if t >= 0.0f32 && t <= 1.0f32 { t } else { -1.0f32 }
+}
+
+/// Friedlander Radiant Dawn supernova radius: R_sw(tau) = 1.6 + 68*tau / (1 + 0.16*tau).
+pub fn boss_dawn_wave_radius(tau: f32) -> f32 {
+    if tau <= 0.0f32 { return 0.0f32 }
+    1.6f32 + (68.0f32 * tau) / (1.0f32 + 0.16f32 * tau)
+}
+
+// ============================================================================
+// 3. Sub-Entity Structs (all @repr(C, nopad), % 16 == 0, zero 3-lane vectors)
+// ============================================================================
+
+/// Breakable orbiting obsidian-magma spire (Phase 1, 32 B).
+@repr(C, nopad) @derive(Copy)
+pub struct BossSpire {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub angle: f32,
+    pub hp: f32,
+    pub hp_max: f32,
+    pub hit_r: f32,
+    pub alive: u32,
+}
+
+/// Orbiting gimbal seal node: Keep (0), Name (1), Stay (2) (Phase 2, 48 B).
+@repr(C, nopad) @derive(Copy)
+pub struct BossSeal {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub orbit_r: f32,
+    pub tilt: f32,
+    pub angle: f32,
+    pub omega: f32,
+    pub hp: f32,
+    pub hp_max: f32,
+    pub hit_r: f32,
+    pub alive: u32,
+    pub shrouded: u32, // 1 = eclipse-void shroud on Stay (stripped by Solar/Vortex)
+}
+
+/// Expanding jumpable/dashable shockwave ring (32 B).
+@repr(C, nopad) @derive(Copy)
+pub struct BossShockwave {
+    pub cx: f32,
+    pub cy: f32,
+    pub cz: f32,
+    pub radius: f32,
+    pub max_r: f32,
+    pub speed: f32,
+    pub height: f32,
+    pub meta: u32, // bit0 = active, bit1 = hit_player, bits 16..31 = dmg (u16)
+}
+
+/// Diving Gale Wyvern escort in Phase 2 (48 B).
+@repr(C, nopad) @derive(Copy)
+pub struct BossWyvern {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub hp: f32,
+    pub tx: f32,
+    pub ty: f32,
+    pub tz: f32,
+    pub timer: f32,
+    pub orbit_ang: f32,
+    pub state: u32, // 0 = inactive, 1 = circling, 2 = dive_telegraph, 3 = diving
+    pub respawn_s: f32,
+    pub pad0: u32,
+}
+
+/// Reflectable Singularity Mote in Phase 3 (32 B).
+@repr(C, nopad) @derive(Copy)
+pub struct BossMote {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub age: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+    pub active: u32,
+}
+
+/// Awakened Dawn Ally army vs. Unspent clash telemetry below the boss (32 B).
+@repr(C, nopad) @derive(Copy)
+pub struct BossArmyClash {
+    pub clash_x: f32,
+    pub clash_z: f32,
+    pub intensity: f32,         // 0..1
+    pub rally_timer_s: f32,
+    pub dawn_ally_target: u32,  // FACTION_DAWN (Sentinels + Stags)
+    pub dawn_sentinel_cnt: u32, // ARCH_DAWN_SENTINEL
+    pub dawn_stag_cnt: u32,     // ARCH_DAWN_STAG
+    pub unspent_cap: u32,       // FACTION_RIFT cap (P1: 14, P2: 4, P3: 0)
+}
+
+/// Swept arrow hit query result (32 B).
+@repr(C, nopad) @derive(Copy)
+pub struct BossHit {
+    pub kind: u32,   // BOSS_HIT_*
+    pub index: u32,  // spire/seal/wyvern/mote slot
+    pub t: f32,      // [0, 1]
+    pub hx: f32,
+    pub hy: f32,
+    pub hz: f32,
+    pub is_weakpoint: u32,
+    pub pad0: u32,
+}
+
+/// Outcome of applying an arrow hit to the boss (32 B).
+@repr(C, nopad) @derive(Copy)
+pub struct BossHitResult {
+    pub damage_dealt: f32,
+    pub heal_player: f32,       // e.g. +15 HP on Wyvern kill
+    pub hitstop_s: f32,
+    pub is_crit: u32,
+    pub part_broken: u32,       // spire/seal/wyvern/mote destroyed
+    pub shroud_stripped: u32,
+    pub interrupted: u32,       // Roar or Collapse Wave cancelled
+    pub grant_solar_chg: u32,   // +1 Solar charge on Wyvern kill
+}
+
+/// Per-frame output consumed by `world_v3.blood` (96 B = 24 x 4 B).
+@repr(C, nopad) @derive(Copy)
+pub struct BossStepOut {
+    pub events: u32,            // BOSS_EVT_*
+    pub phase: u32,             // BOSS_PHASE_*
+    pub dawn_sub: u32,          // BOSS_DAWN_SUB_*
+    pub target_mood: u32,       // BOW_MOOD_*
+    pub player_dmg: f32,        // burst damage (pass to PlayerRpg.apply_damage)
+    pub player_dot: f32,        // ash-mist DoT (pass to PlayerRpg.apply_dot)
+    pub dmg_src_x: f32,
+    pub dmg_src_z: f32,
+    pub heal_frac: f32,         // 0.40 on P1 exit, 0.50 on P2 exit
+    pub cd_rate_mult: f32,      // 2.0 in P3, 1.0 otherwise
+    pub pull_vx: f32,           // inward valley tug on player (m/s)
+    pub pull_vy: f32,
+    pub pull_vz: f32,
+    pub particle_pull_k: f32,   // inward VFX force strength
+    pub lens_mult: f32,         // 5.0 during Silent Inhale
+    pub orr_spin_mult: f32,     // 0.5 in Peace
+    pub hud_fade: f32,          // 1.0 = fade HUD out during Final Shot / Dawn
+    pub audio_quiet: f32,       // 1.0 during 5 s quiet eclipse-night
+    pub hitstop_s: f32,
+    pub trauma_add: f32,
+    pub reset_cds: u32,
+    pub freeze_echoes: u32,     // 1 = Unspent halt & face the Orrery
+    pub prompt_id: u32,         // 66 ("Loose.") after 6 s idle in Final Shot
+    pub sfx_cue: u32,
+}
+
+priv fn boss_zero_spire() -> BossSpire {
+    BossSpire { px: 0.0f32, py: 0.0f32, pz: 0.0f32, angle: 0.0f32, hp: 0.0f32, hp_max: BOSS_SPIRE_HP, hit_r: BOSS_SPIRE_HIT_R, alive: 0u32 }
+}
+
+priv fn boss_zero_seal() -> BossSeal {
+    BossSeal {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, orbit_r: 0.0f32,
+        tilt: 0.0f32, angle: 0.0f32, omega: 0.0f32, hp: 0.0f32,
+        hp_max: 0.0f32, hit_r: BOSS_SEAL_HIT_R, alive: 0u32, shrouded: 0u32,
+    }
+}
+
+priv fn boss_zero_wave() -> BossShockwave {
+    BossShockwave { cx: 0.0f32, cy: 0.0f32, cz: 0.0f32, radius: 0.0f32, max_r: 0.0f32, speed: 0.0f32, height: 0.0f32, meta: 0u32 }
+}
+
+priv fn boss_zero_wyvern() -> BossWyvern {
+    BossWyvern {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, hp: 0.0f32,
+        tx: 0.0f32, ty: 0.0f32, tz: 0.0f32, timer: 0.0f32,
+        orbit_ang: 0.0f32, state: 0u32, respawn_s: 0.0f32, pad0: 0u32,
+    }
+}
+
+priv fn boss_zero_mote() -> BossMote {
+    BossMote { px: 0.0f32, py: 0.0f32, pz: 0.0f32, age: 0.0f32, vx: 0.0f32, vy: 0.0f32, vz: 0.0f32, active: 0u32 }
+}
+
+priv fn boss_zero_hit() -> BossHit {
+    BossHit { kind: BOSS_HIT_NONE, index: 0u32, t: 2.0f32, hx: 0.0f32, hy: 0.0f32, hz: 0.0f32, is_weakpoint: 0u32, pad0: 0u32 }
+}
+
+priv fn boss_zero_hit_res() -> BossHitResult {
+    BossHitResult {
+        damage_dealt: 0.0f32, heal_player: 0.0f32, hitstop_s: 0.0f32,
+        is_crit: 0u32, part_broken: 0u32, shroud_stripped: 0u32,
+        interrupted: 0u32, grant_solar_chg: 0u32,
+    }
+}
+
+// ============================================================================
+// 4. BossState
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct BossState {
+    // Core pose & ABI-mirrored scalars (20 x 4 B)
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub yaw: f32,
+    pub hp: f32,
+    pub hp_max: f32,
+    pub stagger_s: f32,
+    pub tele_t: f32,
+    pub tele_dur: f32,
+    pub tele_r: f32,
+    pub dawn_wave_r: f32,
+    pub orr_cy: f32,
+    pub beam_yaw: f32,
+    pub beam_y: f32,
+    pub phase_t: f32,
+    pub total_t: f32,
+    pub phase: u32,
+    pub atk_kind: u32,
+    pub shield_mask: u32,
+    pub petal_mask: u32,
+
+    // Attack / phase control (20 x 4 B)
+    pub atk_cd_s: f32,
+    pub atk_active_s: f32,
+    pub atk_tx: f32,
+    pub atk_tz: f32,
+    pub charge_dx: f32,
+    pub charge_dz: f32,
+    pub perch_t: f32,
+    pub mist_t: f32,
+    pub ring_timer_s: f32,
+    pub beam_timer_s: f32,
+    pub mote_timer_s: f32,
+    pub collapse_dmg: f32,
+    pub atk_seq: u32,
+    pub double_slam_rem: u32,
+    pub spires_reformed: u32,
+    pub charge_hit_done: u32,
+    pub beam_high: u32,
+    pub beam_hit_done: u32,
+    pub collapse_done: u32,
+    pub dawn_flags: u32, // bit0 = snap_fired, bit1 = burst_fired, bit2 = victory_fired
+
+    // Pending transition rewards & checkpoint (8 x 4 B)
+    pub checkpoint_phase: u32,
+    pub shrines_lit: u32,
+    pub dawn_sub: u32,
+    pub rng: u32,
+    pub pending_heal_frac: f32,
+    pub pending_reset_cds: u32,
+    pub pending_events: u32,
+    pub pending_hitstop_s: f32,
+
+    // 6-Petal Harmonic Attunement timers (8 x 4 B)
+    pub petal_timers: [f32; 6],
+    pub ally_chip_accum: f32,
+    pub pad0: u32,
+
+    // Sub-entities (4-slot arrays for spires/seals: 3 active, avoids any [_; 3] pattern)
+    pub spires: [BossSpire; 4],
+    pub seals: [BossSeal; 4],
+    pub waves: [BossShockwave; 4],
+    pub wyverns: [BossWyvern; 4],
+    pub motes: [BossMote; 6],
+    pub army: BossArmyClash,
+}
+
+priv fn boss_sync_spires(mut b: BossState) {
+    let mask: u32 = 0u32
+    let i: u32 = 0u32
+    while i < BOSS_SPIRE_COUNT {
+        let s: BossSpire = b.spires[i.to_u64()]
+        if s.alive != 0u32 {
+            s.px = b.px + s.angle.cos() * BOSS_SPIRE_ORBIT_R
+            s.py = b.py + BOSS_SPIRE_ORBIT_Y
+            s.pz = b.pz + s.angle.sin() * BOSS_SPIRE_ORBIT_R
+            b.spires[i.to_u64()] = s
+            mask = mask | (1u32 << i)
+        }
+        i += 1u32
+    }
+    b.shield_mask = mask
+}
+
+priv fn boss_spawn_spires(mut b: BossState) {
+    let i: u32 = 0u32
+    while i < BOSS_SPIRE_COUNT {
+        let ang: f32 = (i.to_f32() / 3.0f32) * TAU
+        b.spires[i.to_u64()] = BossSpire {
+            px: b.px + ang.cos() * BOSS_SPIRE_ORBIT_R,
+            py: b.py + BOSS_SPIRE_ORBIT_Y,
+            pz: b.pz + ang.sin() * BOSS_SPIRE_ORBIT_R,
+            angle: ang,
+            hp: BOSS_SPIRE_HP,
+            hp_max: BOSS_SPIRE_HP,
+            hit_r: BOSS_SPIRE_HIT_R,
+            alive: 1u32,
+        }
+        i += 1u32
+    }
+    b.spires[3u64] = boss_zero_spire()
+    b.shield_mask = 0x7u32
+}
+
+priv fn boss_sync_seals(mut b: BossState) {
+    let mask: u32 = 0u32
+    let sum_hp: f32 = 0.0f32
+    let i: u32 = 0u32
+    while i < BOSS_SEAL_COUNT {
+        let s: BossSeal = b.seals[i.to_u64()]
+        if s.alive != 0u32 {
+            let ca: f32 = s.angle.cos()
+            let sa: f32 = s.angle.sin()
+            let ct: f32 = s.tilt.cos()
+            let st: f32 = s.tilt.sin()
+            s.px = ORRERY_CX + ca * s.orbit_r
+            s.py = b.orr_cy + sa * st * s.orbit_r
+            s.pz = ORRERY_CZ + sa * ct * s.orbit_r
+            b.seals[i.to_u64()] = s
+            mask = mask | (1u32 << i)
+            sum_hp = sum_hp + s.hp
+        }
+        i += 1u32
+    }
+    b.shield_mask = mask
+    if b.phase == BOSS_PHASE_P2_SEALS {
+        b.hp = sum_hp
+    }
+}
+
+priv fn boss_spawn_seals(mut b: BossState) {
+    // I · Keep (r=10.5 m, 28 deg, 650 HP)
+    b.seals[0u64] = BossSeal {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32,
+        orbit_r: 10.5f32, tilt: 28.0f32 * PI / 180.0f32,
+        angle: 0.0f32, omega: 0.32f32,
+        hp: BOSS_SEAL_KEEP_HP, hp_max: BOSS_SEAL_KEEP_HP,
+        hit_r: BOSS_SEAL_HIT_R, alive: 1u32, shrouded: 0u32,
+    }
+    // II · Name (r=8.0 m, -52 deg, 750 HP, +35% airborne dmg)
+    b.seals[1u64] = BossSeal {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32,
+        orbit_r: 8.0f32, tilt: -52.0f32 * PI / 180.0f32,
+        angle: 2.094f32, omega: -0.48f32,
+        hp: BOSS_SEAL_NAME_HP, hp_max: BOSS_SEAL_NAME_HP,
+        hit_r: BOSS_SEAL_HIT_R, alive: 1u32, shrouded: 0u32,
+    }
+    // III · Stay (r=5.6 m, 74 deg, 850 HP, eclipse-void shroud stripped by Solar/Vortex)
+    b.seals[2u64] = BossSeal {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32,
+        orbit_r: 5.6f32, tilt: 74.0f32 * PI / 180.0f32,
+        angle: 4.188f32, omega: 0.65f32,
+        hp: BOSS_SEAL_STAY_HP, hp_max: BOSS_SEAL_STAY_HP,
+        hit_r: BOSS_SEAL_HIT_R, alive: 1u32, shrouded: 1u32,
+    }
+    b.seals[3u64] = boss_zero_seal()
+    boss_sync_seals(mut b)
+}
+
+priv fn boss_spawn_wave(mut b: BossState, cx: f32, cy: f32, cz: f32, speed: f32, max_r: f32, height: f32, dmg: u32) {
+    let slot: u32 = 0u32
+    let best_r: f32 = -1.0f32
+    let i: u32 = 0u32
+    while i < BOSS_MAX_SHOCKWAVES {
+        let w: BossShockwave = b.waves[i.to_u64()]
+        if (w.meta & 1u32) == 0u32 {
+            slot = i
+            i = BOSS_MAX_SHOCKWAVES
+        } else {
+            if w.radius > best_r {
+                best_r = w.radius
+                slot = i
+            }
+            i += 1u32
+        }
+    }
+    let d16: u32 = if dmg > 0xFFFFu32 { 0xFFFFu32 } else { dmg }
+    b.waves[slot.to_u64()] = BossShockwave {
+        cx: cx, cy: cy, cz: cz,
+        radius: 1.5f32, max_r: max_r, speed: speed, height: height,
+        meta: 1u32 | (d16 << 16u32),
+    }
+}
+
+priv fn boss_configure_army(mut b: BossState, phase: u32) {
+    let sh: u32 = if b.shrines_lit > BOW_MAX_SHRINES { BOW_MAX_SHRINES } else { b.shrines_lit }
+    let sentinels: u32 = 8u32 + sh * 4u32   // 8..24 Dawn Sentinels
+    let stags: u32 = 2u32 + sh * 2u32       // 2..10 Dawn Stags
+    if phase == BOSS_PHASE_P1_VAEL {
+        b.army.dawn_sentinel_cnt = sentinels
+        b.army.dawn_stag_cnt = stags
+        b.army.dawn_ally_target = sentinels + stags
+        b.army.unspent_cap = BOSS_P1_UNSPENT_CAP
+        b.army.clash_x = 0.0f32
+        b.army.clash_z = -18.0f32
+        b.army.intensity = 0.85f32
+        b.army.rally_timer_s = 12.0f32
+    } else if phase == BOSS_PHASE_P2_SEALS {
+        b.army.dawn_sentinel_cnt = sentinels
+        b.army.dawn_stag_cnt = stags
+        b.army.dawn_ally_target = sentinels + stags
+        b.army.unspent_cap = BOSS_MAX_WYVERNS
+        b.army.clash_x = 0.0f32
+        b.army.clash_z = -8.0f32 // holds the southern rim outside the ash-mist
+        b.army.intensity = 0.65f32
+        b.army.rally_timer_s = 16.0f32
+    } else {
+        b.army.dawn_sentinel_cnt = if phase == BOSS_PHASE_IDLE { 0u32 } else { sentinels }
+        b.army.dawn_stag_cnt = if phase == BOSS_PHASE_IDLE { 0u32 } else { stags }
+        b.army.dawn_ally_target = b.army.dawn_sentinel_cnt + b.army.dawn_stag_cnt
+        b.army.unspent_cap = 0u32
+        b.army.intensity = if phase == BOSS_PHASE_P3_HEART { 0.35f32 } else { 0.0f32 }
+        b.army.rally_timer_s = 0.0f32
+    }
+}
+
+pub fn BossState.init(seed: u32) -> BossState {
+    let gy: f32 = terrain_height(BOSS_VAEL_SPAWN_X, BOSS_VAEL_SPAWN_Z)
+    BossState {
+        px: BOSS_VAEL_SPAWN_X, py: gy, pz: BOSS_VAEL_SPAWN_Z, yaw: 0.0f32,
+        hp: 0.0f32, hp_max: BOSS_P1_HP, stagger_s: 0.0f32,
+        tele_t: 0.0f32, tele_dur: 0.0f32, tele_r: 0.0f32,
+        dawn_wave_r: 0.0f32, orr_cy: BOSS_ORR_Y_IDLE,
+        beam_yaw: 0.0f32, beam_y: 8.0f32,
+        phase_t: 0.0f32, total_t: 0.0f32,
+        phase: BOSS_PHASE_IDLE, atk_kind: BOSS_ATK_NONE,
+        shield_mask: 0u32, petal_mask: 0u32,
+
+        atk_cd_s: 2.0f32, atk_active_s: 0.0f32,
+        atk_tx: 0.0f32, atk_tz: 0.0f32,
+        charge_dx: 0.0f32, charge_dz: 1.0f32,
+        perch_t: 0.0f32, mist_t: 0.0f32,
+        ring_timer_s: BOSS_P2_RING_INTERVAL_S,
+        beam_timer_s: 4.0f32,
+        mote_timer_s: 4.5f32,
+        collapse_dmg: 0.0f32,
+        atk_seq: 0u32, double_slam_rem: 0u32, spires_reformed: 0u32,
+        charge_hit_done: 0u32, beam_high: 0u32, beam_hit_done: 0u32,
+        collapse_done: 0u32, dawn_flags: 0u32,
+
+        checkpoint_phase: BOSS_PHASE_P1_VAEL,
+        shrines_lit: 4u32,
+        dawn_sub: BOSS_DAWN_SUB_NONE,
+        rng: seed ^ 0x4E11_0A55u32,
+        pending_heal_frac: 0.0f32,
+        pending_reset_cds: 0u32,
+        pending_events: 0u32,
+        pending_hitstop_s: 0.0f32,
+
+        petal_timers: [0.0f32; 6],
+        ally_chip_accum: 0.0f32,
+        pad0: 0u32,
+
+        spires: [boss_zero_spire(); 4],
+        seals: [boss_zero_seal(); 4],
+        waves: [boss_zero_wave(); 4],
+        wyverns: [boss_zero_wyvern(); 4],
+        motes: [boss_zero_mote(); 6],
+        army: BossArmyClash {
+            clash_x: 0.0f32, clash_z: -18.0f32, intensity: 0.0f32, rally_timer_s: 0.0f32,
+            dawn_ally_target: 0u32, dawn_sentinel_cnt: 0u32, dawn_stag_cnt: 0u32, unspent_cap: 0u32,
+        },
+    }
+}
+
+/// Enters a specific finale phase cleanly (used by transitions, checkpoints, and `--demo-finale`).
+pub fn BossState.enter_phase(mut b: BossState, phase: u32) {
+    b.phase = phase
+    b.phase_t = 0.0f32
+    b.atk_kind = BOSS_ATK_NONE
+    b.tele_t = 0.0f32
+    b.tele_dur = 0.0f32
+    b.tele_r = 0.0f32
+    b.atk_active_s = 0.0f32
+    b.stagger_s = 0.0f32
+    b.double_slam_rem = 0u32
+    b.waves = [boss_zero_wave(); 4]
+    b.motes = [boss_zero_mote(); 6]
+    b.dawn_sub = BOSS_DAWN_SUB_NONE
+
+    if phase == BOSS_PHASE_IDLE {
+        b.hp = 0.0f32
+        b.hp_max = BOSS_P1_HP
+        b.orr_cy = BOSS_ORR_Y_IDLE
+        b.dawn_wave_r = 0.0f32
+        b.shield_mask = 0u32
+        b.petal_mask = 0u32
+        b.wyverns = [boss_zero_wyvern(); 4]
+    } else if phase == BOSS_PHASE_ECLIPSE {
+        b.px = BOSS_VAEL_SPAWN_X
+        b.pz = BOSS_VAEL_SPAWN_Z
+        b.py = terrain_height(b.px, b.pz)
+        b.hp = BOSS_P1_HP
+        b.hp_max = BOSS_P1_HP
+        b.orr_cy = BOSS_ORR_Y_IDLE
+        b.dawn_wave_r = 0.0f32
+        b.shield_mask = 0u32
+        b.petal_mask = 0u32
+        b.dawn_flags = 0u32
+    } else if phase == BOSS_PHASE_P1_VAEL {
+        b.px = BOSS_VAEL_SPAWN_X
+        b.pz = BOSS_VAEL_SPAWN_Z
+        b.py = terrain_height(b.px, b.pz)
+        b.yaw = 0.0f32
+        b.hp = BOSS_P1_HP
+        b.hp_max = BOSS_P1_HP
+        b.orr_cy = BOSS_ORR_Y_IDLE
+        b.spires_reformed = 0u32
+        b.atk_cd_s = 2.0f32
+        b.atk_seq = 0u32
+        b.perch_t = 0.0f32
+        b.checkpoint_phase = BOSS_PHASE_P1_VAEL
+        boss_spawn_spires(mut b)
+        b.pending_events = b.pending_events | BOSS_EVT_DAWN_RALLY
+    } else if phase == BOSS_PHASE_P2_SEALS {
+        b.px = ORRERY_CX
+        b.py = BOSS_ORR_Y_P2
+        b.pz = ORRERY_CZ
+        b.hp = BOSS_P2_HP_TOTAL
+        b.hp_max = BOSS_P2_HP_TOTAL
+        b.ring_timer_s = BOSS_P2_RING_INTERVAL_S
+        b.beam_timer_s = 4.0f32
+        b.mist_t = 0.0f32
+        b.checkpoint_phase = BOSS_PHASE_P2_SEALS
+        b.spires = [boss_zero_spire(); 4]
+        boss_spawn_seals(mut b)
+        // Spawn initial 2 circling Wyverns (scales to 4 as seals shatter).
+        let wi: u32 = 0u32
+        while wi < BOSS_MAX_WYVERNS {
+            let ang: f32 = (wi.to_f32() / 4.0f32) * TAU
+            b.wyverns[wi.to_u64()] = BossWyvern {
+                px: ORRERY_CX + ang.cos() * 20.0f32,
+                py: BOSS_ORR_Y_P2 + 4.0f32,
+                pz: ORRERY_CZ + ang.sin() * 20.0f32,
+                hp: BOSS_WYVERN_HP,
+                tx: 0.0f32, ty: 0.0f32, tz: 0.0f32,
+                timer: 3.5f32 + wi.to_f32() * 2.2f32,
+                orbit_ang: ang,
+                state: if wi < 2u32 { 1u32 } else { 0u32 },
+                respawn_s: 0.0f32,
+                pad0: 0u32,
+            }
+            wi += 1u32
+        }
+    } else if phase == BOSS_PHASE_P3_HEART {
+        b.px = ORRERY_CX
+        b.py = BOSS_ORR_Y_P3
+        b.pz = ORRERY_CZ
+        b.hp = BOSS_P3_HP
+        b.hp_max = BOSS_P3_HP
+        b.shield_mask = 0u32
+        b.petal_mask = 0u32
+        b.petal_timers = [0.0f32; 6]
+        b.mote_timer_s = 4.5f32
+        b.collapse_dmg = 0.0f32
+        b.collapse_done = 0u32
+        b.checkpoint_phase = BOSS_PHASE_P3_HEART
+        b.seals = [boss_zero_seal(); 4]
+        b.wyverns = [boss_zero_wyvern(); 4]
+    } else if phase == BOSS_PHASE_FINAL_SHOT {
+        b.px = ORRERY_CX
+        b.py = BOSS_ORR_Y_P3
+        b.pz = ORRERY_CZ
+        b.orr_cy = BOSS_ORR_Y_P3
+        b.hp = 1.0f32
+        b.hp_max = BOSS_P3_HP
+        b.shield_mask = 0u32
+        b.wyverns = [boss_zero_wyvern(); 4]
+    } else if phase == BOSS_PHASE_DAWN {
+        b.px = ORRERY_CX
+        b.py = BOSS_ORR_Y_P3
+        b.pz = ORRERY_CZ
+        b.orr_cy = BOSS_ORR_Y_P3
+        b.hp = 0.0f32
+        b.dawn_wave_r = 0.0f32
+        b.dawn_flags = 0u32
+        b.dawn_sub = BOSS_DAWN_SUB_INHALE
+        b.pending_hitstop_s = BOSS_INHALE_HITSTOP_S
+    } else {
+        // BOSS_PHASE_PEACE
+        b.px = ORRERY_CX
+        b.py = BOSS_ORR_Y_IDLE
+        b.pz = ORRERY_CZ
+        b.orr_cy = BOSS_ORR_Y_IDLE
+        b.hp = 0.0f32
+        b.dawn_wave_r = boss_max(b.dawn_wave_r, BOSS_DAWN_CLEAR_R)
+        b.shield_mask = 0u32
+        b.petal_mask = 0u32
+    }
+
+    boss_configure_army(mut b, phase)
+    b.pending_events = b.pending_events | BOSS_EVT_PHASE_CHANGE
+}
+
+/// Begins the finale from the 6.0 s Blood/Astral Eclipse prologue.
+pub fn BossState.start_finale(mut b: BossState, shrines_lit: u32) {
+    b.shrines_lit = if shrines_lit > BOW_MAX_SHRINES { BOW_MAX_SHRINES } else { shrines_lit }
+    b.total_t = 0.0f32
+    b.pending_events = 0u32
+    b.pending_heal_frac = 0.0f32
+    b.pending_reset_cds = 0u32
+    BossState.enter_phase(mut b, BOSS_PHASE_ECLIPSE)
+}
+
+/// Restarts at the latest unlocked boss phase checkpoint (P1, P2, or P3).
+pub fn BossState.respawn_checkpoint(mut b: BossState) {
+    let cp: u32 = if b.checkpoint_phase >= BOSS_PHASE_P1_VAEL && b.checkpoint_phase <= BOSS_PHASE_P3_HEART {
+        b.checkpoint_phase
+    } else {
+        BOSS_PHASE_P1_VAEL
+    }
+    BossState.enter_phase(mut b, cp)
+}
+
+pub fn BossState.is_active(b: BossState) -> bool {
+    b.phase >= BOSS_PHASE_ECLIPSE && b.phase <= BOSS_PHASE_DAWN
+}
+
+pub fn BossState.hp_frac(b: BossState) -> f32 {
+    if b.hp_max <= 0.0f32 { 0.0f32 } else { (b.hp / b.hp_max).clamp(0.0f32, 1.0f32) }
+}
+
+pub fn BossState.alive_spires(b: BossState) -> u32 {
+    let n: u32 = 0u32
+    let i: u32 = 0u32
+    while i < BOSS_SPIRE_COUNT {
+        if b.spires[i.to_u64()].alive != 0u32 { n += 1u32 }
+        i += 1u32
+    }
+    n
+}
+
+pub fn BossState.alive_seals(b: BossState) -> u32 {
+    let n: u32 = 0u32
+    let i: u32 = 0u32
+    while i < BOSS_SEAL_COUNT {
+        if b.seals[i.to_u64()].alive != 0u32 { n += 1u32 }
+        i += 1u32
+    }
+    n
+}
+
+/// Returns active 6-Petal Harmonic Attunement multiplier in Phase 3: 1.0 .. 2.2x.
+pub fn BossState.petal_mult(b: BossState) -> f32 {
+    let cnt: u32 = 0u32
+    let i: u32 = 0u32
+    while i < ARROW_KIND_COUNT_V6 {
+        if (b.petal_mask & (1u32 << i)) != 0u32 { cnt += 1u32 }
+        i += 1u32
+    }
+    1.0f32 + cnt.to_f32() * BOSS_P3_PETAL_BONUS
+}
+
+/// Stuns Vael for 2.0 s if his Sunder Charge slams into a watchtower or arena wall.
+pub fn BossState.notify_wall_slam(mut b: BossState) {
+    if b.phase == BOSS_PHASE_P1_VAEL && b.atk_kind == BOSS_ATK_CHARGE && b.atk_active_s > 0.0f32 {
+        b.atk_kind = BOSS_ATK_NONE
+        b.atk_active_s = 0.0f32
+        b.stagger_s = boss_max(b.stagger_s, BOSS_CHARGE_WALL_STUN_S)
+        b.atk_cd_s = 1.6f32
+    }
+}
+
+/// Exports the frozen 64 B `BowBossState` ABI snapshot.
+pub fn BossState.to_abi(b: BossState) -> BowBossState {
+    BowBossState {
+        px: b.px,
+        py: b.py,
+        pz: b.pz,
+        yaw: b.yaw,
+        hp: b.hp,
+        hp_max: b.hp_max,
+        stagger: b.stagger_s,
+        tele_t: if b.tele_dur > 0.0f32 { (b.tele_t / b.tele_dur).clamp(0.0f32, 1.0f32) } else { 0.0f32 },
+        tele_r: b.tele_r,
+        dawn_wave_r: b.dawn_wave_r,
+        orr_cy: b.orr_cy,
+        beam_yaw: b.beam_yaw,
+        phase: b.phase,
+        atk_kind: b.atk_kind,
+        shield_mask: b.shield_mask,
+        petal_mask: b.petal_mask,
+    }
+}
+
+// ============================================================================
+// 5. Swept Arrow Hit-Testing & Damage Application
+// ============================================================================
+
+/// Traces segment `(p0 -> p1)` against the active phase's shootable boss targets.
+pub fn BossState.trace_segment(
+    b: BossState,
+    p0x: f32, p0y: f32, p0z: f32,
+    p1x: f32, p1y: f32, p1z: f32,
+) -> BossHit {
+    let dx: f32 = p1x - p0x
+    let dy: f32 = p1y - p0y
+    let dz: f32 = p1z - p0z
+    let best: BossHit = boss_zero_hit()
+
+    if b.phase == BOSS_PHASE_P1_VAEL {
+        // 1. Orbiting obsidian-magma spires.
+        let i: u32 = 0u32
+        while i < BOSS_SPIRE_COUNT {
+            let s: BossSpire = b.spires[i.to_u64()]
+            if s.alive != 0u32 {
+                let t: f32 = boss_seg_sphere_t(p0x, p0y, p0z, dx, dy, dz, s.px, s.py, s.pz, s.hit_r)
+                if t >= 0.0f32 && t < best.t {
+                    best = BossHit {
+                        kind: BOSS_HIT_SPIRE, index: i, t: t,
+                        hx: p0x + dx * t, hy: p0y + dy * t, hz: p0z + dz * t,
+                        is_weakpoint: 1u32, pad0: 0u32,
+                    }
+                }
+            }
+            i += 1u32
+        }
+        let fx: f32 = b.yaw.sin()
+        let fz: f32 = b.yaw.cos()
+        // 2. Interruptible maw during Resonant Roar telegraph.
+        if b.atk_kind == BOSS_ATK_ROAR && b.tele_dur > 0.0f32 {
+            let tm: f32 = boss_seg_sphere_t(
+                p0x, p0y, p0z, dx, dy, dz,
+                b.px + fx * 3.2f32, b.py + 5.2f32, b.pz + fz * 3.2f32, BOSS_VAEL_MAW_R,
+            )
+            if tm >= 0.0f32 && tm < best.t {
+                best = BossHit {
+                    kind: BOSS_HIT_VAEL_MAW, index: 0u32, t: tm,
+                    hx: p0x + dx * tm, hy: p0y + dy * tm, hz: p0z + dz * tm,
+                    is_weakpoint: 1u32, pad0: 0u32,
+                }
+            }
+        }
+        // 3. Exposed sternum weakpoint (2.5x while kneeling/staggered).
+        let ts: f32 = boss_seg_sphere_t(
+            p0x, p0y, p0z, dx, dy, dz,
+            b.px + fx * 2.6f32, b.py + (if b.stagger_s > 0.0f32 { 2.6f32 } else { 3.9f32 }), b.pz + fz * 2.6f32,
+            BOSS_VAEL_STERNUM_R,
+        )
+        if ts >= 0.0f32 && ts < best.t {
+            best = BossHit {
+                kind: BOSS_HIT_VAEL_STERNUM, index: 0u32, t: ts,
+                hx: p0x + dx * ts, hy: p0y + dy * ts, hz: p0z + dz * ts,
+                is_weakpoint: 1u32, pad0: 0u32,
+            }
+        }
+        // 4. Vael main body.
+        let tb: f32 = boss_seg_sphere_t(
+            p0x, p0y, p0z, dx, dy, dz,
+            b.px, b.py + BOSS_VAEL_BODY_Y, b.pz, BOSS_VAEL_BODY_R,
+        )
+        if tb >= 0.0f32 && tb < best.t {
+            best = BossHit {
+                kind: BOSS_HIT_VAEL_BODY, index: 0u32, t: tb,
+                hx: p0x + dx * tb, hy: p0y + dy * tb, hz: p0z + dz * tb,
+                is_weakpoint: 0u32, pad0: 0u32,
+            }
+        }
+    } else if b.phase == BOSS_PHASE_P2_SEALS {
+        let i: u32 = 0u32
+        while i < BOSS_SEAL_COUNT {
+            let s: BossSeal = b.seals[i.to_u64()]
+            if s.alive != 0u32 {
+                let t: f32 = boss_seg_sphere_t(p0x, p0y, p0z, dx, dy, dz, s.px, s.py, s.pz, s.hit_r)
+                if t >= 0.0f32 && t < best.t {
+                    best = BossHit {
+                        kind: BOSS_HIT_SEAL, index: i, t: t,
+                        hx: p0x + dx * t, hy: p0y + dy * t, hz: p0z + dz * t,
+                        is_weakpoint: if s.shrouded == 0u32 { 1u32 } else { 0u32 }, pad0: 0u32,
+                    }
+                }
+            }
+            i += 1u32
+        }
+        let wi: u32 = 0u32
+        while wi < BOSS_MAX_WYVERNS {
+            let w: BossWyvern = b.wyverns[wi.to_u64()]
+            if w.state != 0u32 {
+                let t: f32 = boss_seg_sphere_t(p0x, p0y, p0z, dx, dy, dz, w.px, w.py, w.pz, BOSS_WYVERN_HIT_R)
+                if t >= 0.0f32 && t < best.t {
+                    best = BossHit {
+                        kind: BOSS_HIT_WYVERN, index: wi, t: t,
+                        hx: p0x + dx * t, hy: p0y + dy * t, hz: p0z + dz * t,
+                        is_weakpoint: 0u32, pad0: 0u32,
+                    }
+                }
+            }
+            wi += 1u32
+        }
+    } else if b.phase == BOSS_PHASE_P3_HEART || b.phase == BOSS_PHASE_FINAL_SHOT {
+        if b.phase == BOSS_PHASE_P3_HEART {
+            let mi: u32 = 0u32
+            while mi < BOSS_MAX_MOTES {
+                let m: BossMote = b.motes[mi.to_u64()]
+                if m.active != 0u32 {
+                    let t: f32 = boss_seg_sphere_t(p0x, p0y, p0z, dx, dy, dz, m.px, m.py, m.pz, BOSS_MOTE_HIT_R)
+                    if t >= 0.0f32 && t < best.t {
+                        best = BossHit {
+                            kind: BOSS_HIT_MOTE, index: mi, t: t,
+                            hx: p0x + dx * t, hy: p0y + dy * t, hz: p0z + dz * t,
+                            is_weakpoint: 1u32, pad0: 0u32,
+                        }
+                    }
+                }
+                mi += 1u32
+            }
+        }
+        let th: f32 = boss_seg_sphere_t(
+            p0x, p0y, p0z, dx, dy, dz,
+            ORRERY_CX, b.orr_cy, ORRERY_CZ, BOSS_P3_CORE_R,
+        )
+        if th >= 0.0f32 && th < best.t {
+            best = BossHit {
+                kind: BOSS_HIT_HEART, index: 0u32, t: th,
+                hx: p0x + dx * th, hy: p0y + dy * th, hz: p0z + dz * th,
+                is_weakpoint: 1u32, pad0: 0u32,
+            }
+        }
+    }
+
+    best
+}
+
+priv fn boss_damage_vael(mut b: BossState, dmg: f32) {
+    if dmg <= 0.0f32 || b.phase != BOSS_PHASE_P1_VAEL { return }
+    b.hp = boss_max(0.0f32, b.hp - dmg)
+    if b.hp <= 0.0f32 {
+        b.pending_heal_frac = BOSS_P1_EXIT_HEAL_FRAC
+        b.pending_reset_cds = 1u32
+        b.pending_events = b.pending_events | BOSS_EVT_CHECKPOINT
+        BossState.enter_phase(mut b, BOSS_PHASE_P2_SEALS)
+    } else if b.spires_reformed == 0u32 && b.hp <= b.hp_max * BOSS_P1_REFORM_FRAC && b.shield_mask == 0u32 {
+        b.spires_reformed = 1u32
+        boss_spawn_spires(mut b)
+        b.pending_events = b.pending_events | BOSS_EVT_SPIRES_REFORM
+    }
+}
+
+priv fn boss_damage_heart(mut b: BossState, dmg: f32, mut res: BossHitResult) {
+    if dmg <= 0.0f32 || b.phase != BOSS_PHASE_P3_HEART { return }
+    if b.atk_kind == BOSS_ATK_COLLAPSE && b.tele_dur > 0.0f32 {
+        b.collapse_dmg = b.collapse_dmg + dmg
+        if b.collapse_dmg >= BOSS_COLLAPSE_CANCEL_DMG {
+            b.atk_kind = BOSS_ATK_NONE
+            b.tele_t = 0.0f32
+            b.tele_dur = 0.0f32
+            b.tele_r = 0.0f32
+            b.collapse_dmg = 0.0f32
+            res.interrupted = 1u32
+            res.hitstop_s = boss_max(res.hitstop_s, 0.045f32)
+        }
+    }
+    let next: f32 = b.hp - dmg
+    if next <= 1.0f32 {
+        b.hp = 1.0f32
+        BossState.enter_phase(mut b, BOSS_PHASE_FINAL_SHOT)
+    } else {
+        b.hp = next
+    }
+}
+
+/// Triggers the Final Unbound Shot during `BOSS_PHASE_FINAL_SHOT` (requires full draw >= 0.90).
+pub fn BossState.apply_final_shot(mut b: BossState, draw_frac: f32) -> bool {
+    if b.phase != BOSS_PHASE_FINAL_SHOT || draw_frac < BOSS_FINAL_MIN_DRAW { return false }
+    BossState.enter_phase(mut b, BOSS_PHASE_DAWN)
+    true
+}
+
+/// Applies an arrow/combo hit to a `BossHit` returned by `trace_segment` (or constructed directly).
+pub fn BossState.apply_hit(
+    mut b: BossState,
+    hit_kind: u32,
+    hit_index: u32,
+    raw_dmg: f32,
+    arrow_kind: u32,
+    player_airborne: bool,
+    draw_frac: f32,
+) -> BossHitResult {
+    let res: BossHitResult = boss_zero_hit_res()
+    if hit_kind == BOSS_HIT_NONE || raw_dmg < 0.0f32 { return res }
+
+    if b.phase == BOSS_PHASE_P1_VAEL {
+        if hit_kind == BOSS_HIT_SPIRE && hit_index < BOSS_SPIRE_COUNT {
+            let s: BossSpire = b.spires[hit_index.to_u64()]
+            if s.alive == 0u32 { return res }
+            let dealt: f32 = boss_min(s.hp, raw_dmg)
+            s.hp = s.hp - dealt
+            res.damage_dealt = dealt
+            res.is_crit = 1u32
+            if s.hp <= 0.0f32 {
+                s.hp = 0.0f32
+                s.alive = 0u32
+                res.part_broken = 1u32
+                res.hitstop_s = 0.032f32
+            }
+            b.spires[hit_index.to_u64()] = s
+            boss_sync_spires(mut b)
+            // Breaking all 3 spires forces a 5.5 s kneel!
+            if res.part_broken != 0u32 && b.shield_mask == 0u32 {
+                b.stagger_s = BOSS_P1_KNEEL_S
+                b.atk_kind = BOSS_ATK_NONE
+                b.tele_t = 0.0f32
+                b.tele_dur = 0.0f32
+                b.atk_active_s = 0.0f32
+                b.double_slam_rem = 0u32
+                res.hitstop_s = 0.048f32
+            }
+            return res
+        }
+        if hit_kind == BOSS_HIT_VAEL_MAW && b.atk_kind == BOSS_ATK_ROAR && b.tele_dur > 0.0f32 {
+            let dealt: f32 = raw_dmg + BOSS_ROAR_INTERRUPT_DMG
+            b.atk_kind = BOSS_ATK_NONE
+            b.tele_t = 0.0f32
+            b.tele_dur = 0.0f32
+            b.stagger_s = boss_max(b.stagger_s, BOSS_ROAR_STUN_S)
+            b.atk_cd_s = 2.0f32
+            res.damage_dealt = dealt
+            res.is_crit = 1u32
+            res.interrupted = 1u32
+            res.hitstop_s = 0.040f32
+            boss_damage_vael(mut b, dealt)
+            return res
+        }
+        if hit_kind == BOSS_HIT_VAEL_STERNUM || hit_kind == BOSS_HIT_VAEL_BODY {
+            let dr: f32 = if b.shield_mask != 0u32 { BOSS_SPIRE_BODY_DR } else { 1.0f32 }
+            let wp: f32 = if hit_kind == BOSS_HIT_VAEL_STERNUM && b.stagger_s > 0.0f32 {
+                BOSS_P1_STERNUM_MULT
+            } else if hit_kind == BOSS_HIT_VAEL_STERNUM {
+                1.35f32
+            } else {
+                1.0f32
+            }
+            let dealt: f32 = raw_dmg * dr * wp
+            res.damage_dealt = dealt
+            res.is_crit = if hit_kind == BOSS_HIT_VAEL_STERNUM && b.shield_mask == 0u32 { 1u32 } else { 0u32 }
+            boss_damage_vael(mut b, dealt)
+            return res
+        }
+    } else if b.phase == BOSS_PHASE_P2_SEALS {
+        if hit_kind == BOSS_HIT_SEAL && hit_index < BOSS_SEAL_COUNT {
+            let s: BossSeal = b.seals[hit_index.to_u64()]
+            if s.alive == 0u32 { return res }
+            if s.shrouded != 0u32 && (arrow_kind == ARROW_SOLAR || arrow_kind == ARROW_VORTEX) {
+                s.shrouded = 0u32
+                res.shroud_stripped = 1u32
+            }
+            let mult: f32 = 1.0f32
+            if hit_index == BOSS_SEAL_NAME && player_airborne {
+                mult = mult * BOSS_SEAL_NAME_AIR_MULT
+            }
+            if s.shrouded != 0u32 {
+                mult = mult * BOSS_SEAL_STAY_SHROUD_DR
+            }
+            let dealt: f32 = boss_min(s.hp, raw_dmg * mult)
+            s.hp = s.hp - dealt
+            res.damage_dealt = dealt
+            res.is_crit = if s.shrouded == 0u32 && (hit_index == BOSS_SEAL_NAME && player_airborne) { 1u32 } else { 0u32 }
+            if s.hp <= 0.0f32 {
+                s.hp = 0.0f32
+                s.alive = 0u32
+                res.part_broken = 1u32
+                res.hitstop_s = 0.042f32
+            }
+            b.seals[hit_index.to_u64()] = s
+            boss_sync_seals(mut b)
+            if b.shield_mask == 0u32 {
+                b.pending_heal_frac = BOSS_P2_EXIT_HEAL_FRAC
+                b.pending_reset_cds = 1u32
+                b.pending_events = b.pending_events | BOSS_EVT_CHECKPOINT
+                BossState.enter_phase(mut b, BOSS_PHASE_P3_HEART)
+            }
+            return res
+        }
+        if hit_kind == BOSS_HIT_WYVERN && hit_index < BOSS_MAX_WYVERNS {
+            let w: BossWyvern = b.wyverns[hit_index.to_u64()]
+            if w.state == 0u32 { return res }
+            let dealt: f32 = boss_min(w.hp, raw_dmg)
+            w.hp = w.hp - dealt
+            res.damage_dealt = dealt
+            if w.hp <= 0.0f32 {
+                w.hp = 0.0f32
+                w.state = 0u32
+                w.respawn_s = 8.0f32
+                res.part_broken = 1u32
+                res.heal_player = BOSS_WYVERN_KILL_HEAL
+                res.grant_solar_chg = 1u32
+            }
+            b.wyverns[hit_index.to_u64()] = w
+            return res
+        }
+    } else if b.phase == BOSS_PHASE_P3_HEART {
+        if hit_kind == BOSS_HIT_MOTE && hit_index < BOSS_MAX_MOTES {
+            let m: BossMote = b.motes[hit_index.to_u64()]
+            if m.active == 0u32 { return res }
+            m.active = 0u32
+            b.motes[hit_index.to_u64()] = m
+            res.part_broken = 1u32
+            res.is_crit = 1u32
+            res.damage_dealt = BOSS_MOTE_REFLECT_DMG
+            boss_damage_heart(mut b, BOSS_MOTE_REFLECT_DMG, mut res)
+            return res
+        }
+        if hit_kind == BOSS_HIT_HEART {
+            if arrow_kind < ARROW_KIND_COUNT_V6 {
+                b.petal_timers[arrow_kind.to_u64()] = BOSS_P3_PETAL_DUR_S
+                b.petal_mask = b.petal_mask | (1u32 << arrow_kind)
+            }
+            let mult: f32 = BossState.petal_mult(b)
+            let dealt: f32 = raw_dmg * mult
+            res.damage_dealt = dealt
+            res.is_crit = if mult >= 1.6f32 { 1u32 } else { 0u32 }
+            boss_damage_heart(mut b, dealt, mut res)
+            return res
+        }
+    } else if b.phase == BOSS_PHASE_FINAL_SHOT {
+        if hit_kind == BOSS_HIT_HEART && BossState.apply_final_shot(mut b, draw_frac) {
+            res.damage_dealt = 1.0f32
+            res.is_crit = 1u32
+            res.hitstop_s = BOSS_INHALE_HITSTOP_S
+        }
+    }
+
+    res
+}
+
+// ============================================================================
+// 6. Per-Frame Step
+// ============================================================================
+
+priv fn boss_step_waves(
+    mut b: BossState,
+    dt: f32,
+    px: f32, py: f32, pz: f32,
+    player_agl: f32,
+    player_invuln: bool,
+    mut out: BossStepOut,
+) {
+    let i: u32 = 0u32
+    while i < BOSS_MAX_SHOCKWAVES {
+        let w: BossShockwave = b.waves[i.to_u64()]
+        if (w.meta & 1u32) != 0u32 {
+            let prev_r: f32 = w.radius
+            w.radius = w.radius + w.speed * dt
+            if (w.meta & 2u32) == 0u32 {
+                let dx: f32 = px - w.cx
+                let dz: f32 = pz - w.cz
+                let d: f32 = (dx * dx + dz * dz).sqrt()
+                let half_t: f32 = BOSS_SLAM_RING_THICK * 0.5f32
+                let crossed: bool = d >= prev_r - half_t && d <= w.radius + half_t
+                // Jumpable over `w.height` (0.95 m) and dashable via i-frames!
+                let low_enough: bool = player_agl <= w.height && (py - w.cy).abs() <= w.height + 2.5f32
+                if crossed && low_enough && !player_invuln {
+                    w.meta = w.meta | 2u32
+                    let dmg: f32 = ((w.meta >> 16u32) & 0xFFFFu32).to_f32()
+                    if dmg > out.player_dmg {
+                        out.player_dmg = dmg
+                        out.dmg_src_x = w.cx
+                        out.dmg_src_z = w.cz
+                    }
+                }
+            }
+            if w.radius >= w.max_r {
+                w.meta = 0u32
+            }
+            b.waves[i.to_u64()] = w
+        }
+        i += 1u32
+    }
+}
+
+priv fn boss_step_army_clash(mut b: BossState, dt: f32, allies_alive: u32, mut out: BossStepOut) {
+    if b.phase != BOSS_PHASE_P1_VAEL && b.phase != BOSS_PHASE_P2_SEALS { return }
+    // Oscillate the Dawn vs Unspent frontline organically beneath the arena.
+    b.army.clash_x = (b.total_t * 0.27f32).sin() * 9.0f32
+    let base_z: f32 = if b.phase == BOSS_PHASE_P1_VAEL { -18.0f32 } else { -8.0f32 }
+    b.army.clash_z = base_z + (b.total_t * 0.19f32).cos() * 4.5f32
+    b.army.rally_timer_s = b.army.rally_timer_s - dt
+    if b.army.rally_timer_s <= 0.0f32 {
+        b.army.rally_timer_s = 14.0f32
+        out.events = out.events | BOSS_EVT_DAWN_RALLY
+        if out.sfx_cue == SFX_NONE { out.sfx_cue = SFX_DAWN_HORN }
+    }
+    // Subtle heroic Dawn ally chip damage during P1 (never steals the kill: stops at 10% HP).
+    if b.phase == BOSS_PHASE_P1_VAEL && allies_alive > 0u32 && b.hp > b.hp_max * 0.10f32 {
+        let cap_a: f32 = boss_min(allies_alive.to_f32(), 32.0f32)
+        let dps: f32 = cap_a * (if b.stagger_s > 0.0f32 { 1.2f32 } else { 0.45f32 })
+        let floor_hp: f32 = b.hp_max * 0.10f32
+        b.hp = boss_max(floor_hp, b.hp - dps * dt)
+    }
+}
+
+priv fn boss_step_p1(
+    mut b: BossState,
+    dt: f32,
+    px: f32, pz: f32,
+    player_on_tower: bool,
+    player_invuln: bool,
+    mut out: BossStepOut,
+) {
+    // Rotate obsidian-magma spires.
+    let i: u32 = 0u32
+    while i < BOSS_SPIRE_COUNT {
+        let s: BossSpire = b.spires[i.to_u64()]
+        if s.alive != 0u32 {
+            s.angle = boss_wrap_tau(s.angle + BOSS_SPIRE_OMEGA * dt)
+            b.spires[i.to_u64()] = s
+        }
+        i += 1u32
+    }
+
+    // Anti-camp perch tracker for Eclipse Mortar.
+    if player_on_tower {
+        b.perch_t = b.perch_t + dt
+    } else {
+        b.perch_t = boss_max(0.0f32, b.perch_t - dt * 1.5f32)
+    }
+
+    // Kneel / stagger freeze.
+    if b.stagger_s > 0.0f32 {
+        b.stagger_s = boss_max(0.0f32, b.stagger_s - dt)
+        boss_sync_spires(mut b)
+        return
+    }
+
+    let to_x: f32 = px - b.px
+    let to_z: f32 = pz - b.pz
+    let dist: f32 = (to_x * to_x + to_z * to_z).sqrt()
+
+    if b.atk_kind == BOSS_ATK_NONE {
+        if dist > 0.1f32 {
+            b.yaw = boss_atan2(to_x, to_z)
+        }
+        // Stalk toward player within arena bounds.
+        if dist > 9.0f32 {
+            let step_d: f32 = BOSS_VAEL_SPEED * dt
+            b.px = b.px + (to_x / dist) * step_d
+            b.pz = b.pz + (to_z / dist) * step_d
+            let ar: f32 = (b.px * b.px + (b.pz - BOSS_VAEL_SPAWN_Z) * (b.pz - BOSS_VAEL_SPAWN_Z)).sqrt()
+            if ar > BOSS_ARENA_RADIUS {
+                let s: f32 = BOSS_ARENA_RADIUS / ar
+                b.px = b.px * s
+                b.pz = BOSS_VAEL_SPAWN_Z + (b.pz - BOSS_VAEL_SPAWN_Z) * s
+            }
+            b.py = terrain_height(b.px, b.pz)
+        }
+
+        b.atk_cd_s = b.atk_cd_s - dt
+        if b.atk_cd_s <= 0.0f32 {
+            // Choose next telegraphed attack.
+            let pick: u32 = if b.perch_t > BOSS_MORTAR_PERCH_S {
+                b.perch_t = 0.0f32
+                BOSS_ATK_MORTAR
+            } else if (b.atk_seq % 4u32) == 0u32 || (b.atk_seq % 4u32) == 2u32 {
+                BOSS_ATK_SLAM
+            } else if (b.atk_seq % 4u32) == 1u32 && dist > 10.0f32 {
+                BOSS_ATK_CHARGE
+            } else {
+                BOSS_ATK_ROAR
+            }
+            b.atk_seq += 1u32
+            b.atk_kind = pick
+            b.tele_t = 0.0f32
+            b.atk_active_s = 0.0f32
+            b.atk_tx = px
+            b.atk_tz = pz
+            if pick == BOSS_ATK_SLAM {
+                b.tele_dur = BOSS_SLAM_TELE_S
+                b.tele_r = BOSS_SLAM_RING_MAX_R
+                b.double_slam_rem = if b.hp < b.hp_max * 0.50f32 { 1u32 } else { 0u32 }
+            } else if pick == BOSS_ATK_CHARGE {
+                b.tele_dur = BOSS_CHARGE_TELE_S
+                b.tele_r = 4.2f32
+                b.charge_hit_done = 0u32
+                if dist > 0.01f32 {
+                    b.charge_dx = to_x / dist
+                    b.charge_dz = to_z / dist
+                }
+            } else if pick == BOSS_ATK_MORTAR {
+                b.tele_dur = BOSS_MORTAR_TELE_S
+                b.tele_r = BOSS_MORTAR_R
+            } else {
+                b.tele_dur = BOSS_ROAR_TELE_S
+                b.tele_r = BOSS_ROAR_R
+            }
+            out.events = out.events | BOSS_EVT_TELEGRAPH
+            out.sfx_cue = SFX_TELEGRAPH
+        }
+    } else if b.tele_dur > 0.0f32 {
+        b.tele_t = b.tele_t + dt
+        if b.tele_t >= b.tele_dur {
+            let k: u32 = b.atk_kind
+            b.tele_t = 0.0f32
+            b.tele_dur = 0.0f32
+            if k == BOSS_ATK_SLAM {
+                boss_spawn_wave(
+                    mut b, b.px, b.py, b.pz,
+                    BOSS_SLAM_RING_SPEED, BOSS_SLAM_RING_MAX_R, BOSS_SLAM_RING_H,
+                    BOSS_SLAM_DMG.to_u32(),
+                )
+                out.events = out.events | BOSS_EVT_SHOCKWAVE
+                out.trauma_add = boss_max(out.trauma_add, 0.35f32)
+                out.sfx_cue = SFX_BEHEMOTH_STEP
+                if b.double_slam_rem > 0u32 {
+                    b.double_slam_rem -= 1u32
+                    b.tele_dur = 0.70f32
+                    out.events = out.events | BOSS_EVT_TELEGRAPH
+                } else {
+                    b.atk_kind = BOSS_ATK_NONE
+                    b.atk_cd_s = 2.4f32
+                }
+            } else if k == BOSS_ATK_CHARGE {
+                b.atk_active_s = BOSS_CHARGE_DUR_S
+                out.sfx_cue = SFX_BEHEMOTH_ROAR
+            } else if k == BOSS_ATK_MORTAR {
+                out.events = out.events | BOSS_EVT_MORTAR_BLAST
+                out.trauma_add = boss_max(out.trauma_add, 0.28f32)
+                let mdx: f32 = px - b.atk_tx
+                let mdz: f32 = pz - b.atk_tz
+                if !player_invuln && mdx * mdx + mdz * mdz <= BOSS_MORTAR_R * BOSS_MORTAR_R {
+                    out.player_dmg = boss_max(out.player_dmg, BOSS_MORTAR_DMG)
+                    out.dmg_src_x = b.atk_tx
+                    out.dmg_src_z = b.atk_tz
+                }
+                b.atk_kind = BOSS_ATK_NONE
+                b.atk_cd_s = 2.2f32
+            } else if k == BOSS_ATK_ROAR {
+                out.events = out.events | BOSS_EVT_ROAR
+                out.sfx_cue = SFX_BEHEMOTH_ROAR
+                out.trauma_add = boss_max(out.trauma_add, 0.30f32)
+                if !player_invuln && dist <= BOSS_ROAR_R {
+                    out.player_dmg = boss_max(out.player_dmg, BOSS_ROAR_DMG)
+                    out.dmg_src_x = b.px
+                    out.dmg_src_z = b.pz
+                }
+                b.atk_kind = BOSS_ATK_NONE
+                b.atk_cd_s = 2.5f32
+            }
+        }
+    } else if b.atk_kind == BOSS_ATK_CHARGE {
+        b.px = b.px + b.charge_dx * BOSS_VAEL_CHARGE_SPEED * dt
+        b.pz = b.pz + b.charge_dz * BOSS_VAEL_CHARGE_SPEED * dt
+        b.py = terrain_height(b.px, b.pz)
+        let cdx: f32 = px - b.px
+        let cdz: f32 = pz - b.pz
+        if b.charge_hit_done == 0u32 && !player_invuln && cdx * cdx + cdz * cdz <= 16.0f32 {
+            b.charge_hit_done = 1u32
+            out.player_dmg = boss_max(out.player_dmg, BOSS_CHARGE_DMG)
+            out.dmg_src_x = b.px
+            out.dmg_src_z = b.pz
+        }
+        let ar: f32 = (b.px * b.px + (b.pz - BOSS_VAEL_SPAWN_Z) * (b.pz - BOSS_VAEL_SPAWN_Z)).sqrt()
+        if ar >= BOSS_ARENA_RADIUS {
+            BossState.notify_wall_slam(mut b)
+        } else {
+            b.atk_active_s = b.atk_active_s - dt
+            if b.atk_active_s <= 0.0f32 {
+                b.atk_kind = BOSS_ATK_NONE
+                b.atk_cd_s = 2.4f32
+            }
+        }
+    }
+
+    boss_sync_spires(mut b)
+}
+
+priv fn boss_step_p2(
+    mut b: BossState,
+    dt: f32,
+    px: f32, py: f32, pz: f32,
+    player_agl: f32,
+    player_invuln: bool,
+    mut out: BossStepOut,
+) {
+    // Smoothly descend Orrery to y = 22.0 m.
+    b.orr_cy = lerp(b.orr_cy, BOSS_ORR_Y_P2, (dt * 2.5f32).clamp(0.0f32, 1.0f32))
+    b.py = b.orr_cy
+
+    // Orbit the 3 gimbal seals (Keep, Name, Stay).
+    let i: u32 = 0u32
+    while i < BOSS_SEAL_COUNT {
+        let s: BossSeal = b.seals[i.to_u64()]
+        if s.alive != 0u32 {
+            s.angle = boss_wrap_tau(s.angle + s.omega * dt)
+            b.seals[i.to_u64()] = s
+        }
+        i += 1u32
+    }
+    boss_sync_seals(mut b)
+
+    // Floor ash-mist (z < -12, 6 dmg/s after 3 s grace).
+    if pz < BOSS_P2_MIST_Z && player_agl < BOSS_P2_MIST_HEIGHT {
+        b.mist_t = b.mist_t + dt
+        if b.mist_t > BOSS_P2_MIST_GRACE_S {
+            out.player_dot = out.player_dot + BOSS_P2_MIST_DPS * dt
+        }
+    } else {
+        b.mist_t = boss_max(0.0f32, b.mist_t - dt * 2.0f32)
+    }
+
+    // Sweeping shockwave rings every 7.5 s (24 dmg, jumpable/dashable).
+    b.ring_timer_s = b.ring_timer_s - dt
+    if b.ring_timer_s <= 0.0f32 {
+        b.ring_timer_s = BOSS_P2_RING_INTERVAL_S
+        let gy: f32 = terrain_height(ORRERY_CX, ORRERY_CZ)
+        boss_spawn_wave(
+            mut b, ORRERY_CX, gy, ORRERY_CZ,
+            BOSS_P2_RING_SPEED, BOSS_P2_RING_MAX_R, BOSS_SLAM_RING_H,
+            BOSS_P2_RING_DMG.to_u32(),
+        )
+        out.events = out.events | BOSS_EVT_SHOCKWAVE
+        out.sfx_cue = SFX_ORRERY_HIT
+    }
+
+    // Meridian Beam (1.2 s telegraph, 28 deg/s sweep, alternates dais/sky height).
+    if b.atk_kind == BOSS_ATK_NONE {
+        b.beam_timer_s = b.beam_timer_s - dt
+        if b.beam_timer_s <= 0.0f32 {
+            b.atk_kind = BOSS_ATK_BEAM
+            b.tele_t = 0.0f32
+            b.tele_dur = BOSS_P2_BEAM_TELE_S
+            b.tele_r = 55.0f32
+            b.beam_yaw = boss_atan2(px - ORRERY_CX, pz - ORRERY_CZ) - 0.65f32
+            b.beam_high = 1u32 - b.beam_high
+            b.beam_y = if b.beam_high != 0u32 { 16.5f32 } else { 8.5f32 }
+            b.beam_hit_done = 0u32
+            out.events = out.events | BOSS_EVT_TELEGRAPH
+            if out.sfx_cue == SFX_NONE { out.sfx_cue = SFX_TELEGRAPH }
+        }
+    } else if b.atk_kind == BOSS_ATK_BEAM {
+        if b.tele_dur > 0.0f32 {
+            b.tele_t = b.tele_t + dt
+            if b.tele_t >= b.tele_dur {
+                b.tele_t = 0.0f32
+                b.tele_dur = 0.0f32
+                b.atk_active_s = BOSS_P2_BEAM_SWEEP_S
+            }
+        } else {
+            b.beam_yaw = boss_wrap_tau(b.beam_yaw + BOSS_P2_BEAM_OMEGA * dt)
+            let p_ang: f32 = boss_atan2(px - ORRERY_CX, pz - ORRERY_CZ)
+            let d_ang: f32 = boss_wrap_pi(p_ang - b.beam_yaw).abs()
+            let pd: f32 = ((px - ORRERY_CX) * (px - ORRERY_CX) + (pz - ORRERY_CZ) * (pz - ORRERY_CZ)).sqrt()
+            if b.beam_hit_done == 0u32 && !player_invuln
+                && pd <= 55.0f32 && d_ang < 0.06f32 && (py - b.beam_y).abs() < 2.2f32
+            {
+                b.beam_hit_done = 1u32
+                out.player_dmg = boss_max(out.player_dmg, BOSS_P2_BEAM_DMG)
+                out.dmg_src_x = ORRERY_CX
+                out.dmg_src_z = ORRERY_CZ
+            }
+            b.atk_active_s = b.atk_active_s - dt
+            if b.atk_active_s <= 0.0f32 {
+                b.atk_kind = BOSS_ATK_NONE
+                b.beam_timer_s = 5.5f32
+            }
+        }
+    }
+
+    // Diving Wyverns (2 -> 4 active as seals break).
+    let broken: u32 = BOSS_SEAL_COUNT - BossState.alive_seals(b)
+    let want_w: u32 = if 2u32 + broken > BOSS_MAX_WYVERNS { BOSS_MAX_WYVERNS } else { 2u32 + broken }
+    let wi: u32 = 0u32
+    while wi < want_w {
+        let w: BossWyvern = b.wyverns[wi.to_u64()]
+        if w.state == 0u32 {
+            w.respawn_s = w.respawn_s - dt
+            if w.respawn_s <= 0.0f32 {
+                w.state = 1u32
+                w.hp = BOSS_WYVERN_HP
+                w.timer = 4.0f32 + wi.to_f32() * 1.3f32
+            }
+        } else if w.state == 1u32 {
+            w.orbit_ang = boss_wrap_tau(w.orbit_ang + 0.55f32 * dt)
+            w.px = ORRERY_CX + w.orbit_ang.cos() * 22.0f32
+            w.py = b.orr_cy + 5.0f32 + (w.orbit_ang * 2.0f32).sin() * 2.0f32
+            w.pz = ORRERY_CZ + w.orbit_ang.sin() * 22.0f32
+            w.timer = w.timer - dt
+            if w.timer <= 0.0f32 {
+                w.state = 2u32
+                w.timer = BOSS_WYVERN_DIVE_TELE_S
+                w.tx = px
+                w.ty = py
+                w.tz = pz
+                out.events = out.events | BOSS_EVT_WYVERN_DIVE
+                if out.sfx_cue == SFX_NONE { out.sfx_cue = SFX_WYVERN }
+            }
+        } else if w.state == 2u32 {
+            w.timer = w.timer - dt
+            if w.timer <= 0.0f32 {
+                w.state = 3u32
+                w.timer = 0.65f32
+            }
+        } else {
+            // Diving toward locked target spot.
+            let t: f32 = (dt * 3.2f32).clamp(0.0f32, 1.0f32)
+            w.px = lerp(w.px, w.tx, t)
+            w.py = lerp(w.py, w.ty, t)
+            w.pz = lerp(w.pz, w.tz, t)
+            w.timer = w.timer - dt
+            if w.timer <= 0.0f32 {
+                let ddx: f32 = px - w.tx
+                let ddy: f32 = py - w.ty
+                let ddz: f32 = pz - w.tz
+                if !player_invuln && ddx * ddx + ddy * ddy + ddz * ddz <= 2.6f32 * 2.6f32 {
+                    out.player_dmg = boss_max(out.player_dmg, BOSS_WYVERN_DMG)
+                    out.dmg_src_x = w.px
+                    out.dmg_src_z = w.pz
+                }
+                w.state = 1u32
+                w.timer = 5.5f32
+            }
+        }
+        b.wyverns[wi.to_u64()] = w
+        wi += 1u32
+    }
+}
+
+priv fn boss_step_p3(
+    mut b: BossState,
+    dt: f32,
+    px: f32, py: f32, pz: f32,
+    player_agl: f32,
+    player_invuln: bool,
+    mut out: BossStepOut,
+) {
+    // Settle core to y = 20.5 m.
+    b.orr_cy = lerp(b.orr_cy, BOSS_ORR_Y_P3, (dt * 2.5f32).clamp(0.0f32, 1.0f32))
+    b.py = b.orr_cy
+    out.cd_rate_mult = BOSS_P3_CD_MULT
+    out.particle_pull_k = BOSS_P3_PARTICLE_PULL_K
+    out.orr_spin_mult = 1.6f32
+
+    // Inward 2.2 m/s valley tug toward the exposed Heart.
+    let dx: f32 = ORRERY_CX - px
+    let dy: f32 = b.orr_cy - py
+    let dz: f32 = ORRERY_CZ - pz
+    let d: f32 = (dx * dx + dy * dy + dz * dz).sqrt()
+    if d > 1.0f32 {
+        out.pull_vx = (dx / d) * BOSS_P3_PULL_SPEED
+        out.pull_vy = (dy / d) * (BOSS_P3_PULL_SPEED * 0.25f32)
+        out.pull_vz = (dz / d) * BOSS_P3_PULL_SPEED
+    }
+
+    // Decay 6-Petal Harmonic Attunement timers.
+    let pmask: u32 = 0u32
+    let pi: u32 = 0u32
+    while pi < ARROW_KIND_COUNT_V6 {
+        let rem: f32 = b.petal_timers[pi.to_u64()]
+        if rem > 0.0f32 {
+            let next: f32 = boss_max(0.0f32, rem - dt)
+            b.petal_timers[pi.to_u64()] = next
+            if next > 0.0f32 { pmask = pmask | (1u32 << pi) }
+        }
+        pi += 1u32
+    }
+    b.petal_mask = pmask
+
+    // Spawn 6 reflectable Singularity Motes every 9 s.
+    b.mote_timer_s = b.mote_timer_s - dt
+    if b.mote_timer_s <= 0.0f32 {
+        b.mote_timer_s = BOSS_MOTE_INTERVAL_S
+        let mi: u32 = 0u32
+        while mi < BOSS_MAX_MOTES {
+            let ang: f32 = (mi.to_f32() / 6.0f32) * TAU + b.phase_t * 0.4f32
+            let mx: f32 = ORRERY_CX + ang.cos() * 5.2f32
+            let my: f32 = b.orr_cy + (ang * 2.0f32).sin() * 2.0f32
+            let mz: f32 = ORRERY_CZ + ang.sin() * 5.2f32
+            let tx: f32 = px - mx
+            let ty: f32 = (py + 1.0f32) - my
+            let tz: f32 = pz - mz
+            let td: f32 = boss_max(0.1f32, (tx * tx + ty * ty + tz * tz).sqrt())
+            b.motes[mi.to_u64()] = BossMote {
+                px: mx, py: my, pz: mz, age: 0.0f32,
+                vx: (tx / td) * BOSS_MOTE_SPEED,
+                vy: (ty / td) * BOSS_MOTE_SPEED,
+                vz: (tz / td) * BOSS_MOTE_SPEED,
+                active: 1u32,
+            }
+            mi += 1u32
+        }
+        out.events = out.events | BOSS_EVT_MOTES_SPAWN
+    }
+
+    // Advance active motes.
+    let mi2: u32 = 0u32
+    while mi2 < BOSS_MAX_MOTES {
+        let m: BossMote = b.motes[mi2.to_u64()]
+        if m.active != 0u32 {
+            m.px = m.px + m.vx * dt
+            m.py = m.py + m.vy * dt
+            m.pz = m.pz + m.vz * dt
+            m.age = m.age + dt
+            let mdx: f32 = px - m.px
+            let mdy: f32 = (py + 1.0f32) - m.py
+            let mdz: f32 = pz - m.pz
+            if mdx * mdx + mdy * mdy + mdz * mdz <= 1.8f32 * 1.8f32 {
+                m.active = 0u32
+                if !player_invuln {
+                    out.player_dmg = boss_max(out.player_dmg, BOSS_MOTE_PLAYER_DMG)
+                    out.dmg_src_x = m.px
+                    out.dmg_src_z = m.pz
+                }
+            } else if m.age > 8.0f32 {
+                m.active = 0u32
+            }
+            b.motes[mi2.to_u64()] = m
+        }
+        mi2 += 1u32
+    }
+
+    // Collapse Wave at 40 s (3.0 s inhale; cancel with 600 dmg or ride updraft > 14 m AGL).
+    if b.collapse_done == 0u32 && b.phase_t >= BOSS_COLLAPSE_AT_S && b.atk_kind == BOSS_ATK_NONE {
+        b.collapse_done = 1u32
+        b.atk_kind = BOSS_ATK_COLLAPSE
+        b.tele_t = 0.0f32
+        b.tele_dur = BOSS_COLLAPSE_INHALE_S
+        b.tele_r = 80.0f32
+        b.collapse_dmg = 0.0f32
+        out.events = out.events | BOSS_EVT_TELEGRAPH
+        out.sfx_cue = SFX_TELEGRAPH
+    } else if b.atk_kind == BOSS_ATK_COLLAPSE && b.tele_dur > 0.0f32 {
+        out.particle_pull_k = 48.0f32
+        b.tele_t = b.tele_t + dt
+        if b.tele_t >= b.tele_dur {
+            b.atk_kind = BOSS_ATK_NONE
+            b.tele_t = 0.0f32
+            b.tele_dur = 0.0f32
+            out.events = out.events | BOSS_EVT_COLLAPSE_FIRE
+            out.trauma_add = boss_max(out.trauma_add, 0.55f32)
+            out.sfx_cue = SFX_SUPERNOVA
+            if !player_invuln && player_agl <= BOSS_COLLAPSE_SAFE_AGL {
+                out.player_dmg = boss_max(out.player_dmg, BOSS_COLLAPSE_DMG)
+                out.dmg_src_x = ORRERY_CX
+                out.dmg_src_z = ORRERY_CZ
+            }
+        }
+    }
+}
+
+/// Steps the 3-Phase Helion Orrery Finale by `dt_in` seconds.
+pub fn BossState.step(
+    mut b: BossState,
+    dt_in: f32,
+    px: f32, py: f32, pz: f32,
+    player_agl: f32,
+    player_on_tower: bool,
+    player_invuln: bool,
+    allies_alive: u32,
+) -> BossStepOut {
+    let dt: f32 = dt_in.clamp(0.0f32, 0.25f32)
+    let out: BossStepOut = BossStepOut {
+        events: b.pending_events,
+        phase: b.phase,
+        dawn_sub: b.dawn_sub,
+        target_mood: BOW_MOOD_BLOOD_ECLIPSE,
+        player_dmg: 0.0f32,
+        player_dot: 0.0f32,
+        dmg_src_x: b.px,
+        dmg_src_z: b.pz,
+        heal_frac: b.pending_heal_frac,
+        cd_rate_mult: 1.0f32,
+        pull_vx: 0.0f32,
+        pull_vy: 0.0f32,
+        pull_vz: 0.0f32,
+        particle_pull_k: 0.0f32,
+        lens_mult: 1.0f32,
+        orr_spin_mult: 1.0f32,
+        hud_fade: 0.0f32,
+        audio_quiet: 0.0f32,
+        hitstop_s: b.pending_hitstop_s,
+        trauma_add: 0.0f32,
+        reset_cds: b.pending_reset_cds,
+        freeze_echoes: 0u32,
+        prompt_id: 0u32,
+        sfx_cue: SFX_NONE,
+    }
+    b.pending_events = 0u32
+    b.pending_heal_frac = 0.0f32
+    b.pending_reset_cds = 0u32
+    b.pending_hitstop_s = 0.0f32
+
+    if b.phase == BOSS_PHASE_IDLE {
+        out.target_mood = BOW_MOOD_GOLDEN_HOUR
+        return out
+    }
+
+    b.phase_t = b.phase_t + dt
+    b.total_t = b.total_t + dt
+
+    if b.phase == BOSS_PHASE_ECLIPSE {
+        out.target_mood = BOW_MOOD_BLOOD_ECLIPSE
+        out.orr_spin_mult = 1.35f32
+        if b.phase_t >= BOSS_ECLIPSE_DUR_S {
+            BossState.enter_phase(mut b, BOSS_PHASE_P1_VAEL)
+            out.events = out.events | b.pending_events
+            b.pending_events = 0u32
+            out.sfx_cue = SFX_BOSS_PHASE
+        }
+    } else if b.phase == BOSS_PHASE_P1_VAEL {
+        boss_step_p1(mut b, dt, px, pz, player_on_tower, player_invuln, mut out)
+        boss_step_waves(mut b, dt, px, py, pz, player_agl, player_invuln, mut out)
+        boss_step_army_clash(mut b, dt, allies_alive, mut out)
+    } else if b.phase == BOSS_PHASE_P2_SEALS {
+        boss_step_p2(mut b, dt, px, py, pz, player_agl, player_invuln, mut out)
+        boss_step_waves(mut b, dt, px, py, pz, player_agl, player_invuln, mut out)
+        boss_step_army_clash(mut b, dt, allies_alive, mut out)
+    } else if b.phase == BOSS_PHASE_P3_HEART {
+        boss_step_p3(mut b, dt, px, py, pz, player_agl, player_invuln, mut out)
+    } else if b.phase == BOSS_PHASE_FINAL_SHOT {
+        // Combat halts; echoes freeze facing the Orrery; no timer.
+        out.hud_fade = (b.phase_t / 1.2f32).clamp(0.0f32, 1.0f32)
+        out.freeze_echoes = 1u32
+        out.particle_pull_k = 6.0f32
+        out.orr_spin_mult = 0.25f32
+        out.audio_quiet = 0.65f32
+        if b.phase_t >= BOSS_FINAL_PROMPT_IDLE_S {
+            out.prompt_id = BOSS_FINAL_PROMPT_ID
+        }
+    } else if b.phase == BOSS_PHASE_DAWN {
+        out.hud_fade = 1.0f32
+        out.freeze_echoes = 1u32
+        if b.phase_t < BOSS_INHALE_DUR_S {
+            // 0.0 .. 1.2 s: Silent Inhale
+            b.dawn_sub = BOSS_DAWN_SUB_INHALE
+            let u: f32 = (b.phase_t / BOSS_INHALE_DUR_S).clamp(0.0f32, 1.0f32)
+            out.lens_mult = lerp(1.0f32, 5.0f32, u)
+            out.particle_pull_k = 65.0f32
+            out.audio_quiet = 0.90f32
+            out.orr_spin_mult = 0.05f32
+            b.dawn_wave_r = 0.0f32
+        } else if b.phase_t < BOSS_DAWN_START_S {
+            // 1.2 .. 6.2 s: 5.0 s dramatic quiet eclipse-night!
+            b.dawn_sub = BOSS_DAWN_SUB_NIGHT
+            if (b.dawn_flags & 1u32) == 0u32 {
+                b.dawn_flags = b.dawn_flags | 1u32
+                out.events = out.events | BOSS_EVT_SUNSTRING_SNAP
+                out.sfx_cue = SFX_SUNSTRING_SNAP
+            }
+            out.lens_mult = 0.0f32
+            out.particle_pull_k = 0.0f32
+            out.audio_quiet = 1.0f32
+            out.orr_spin_mult = 0.0f32
+            out.target_mood = BOW_MOOD_BLOOD_ECLIPSE
+            b.dawn_wave_r = 0.0f32
+        } else {
+            // 6.2 .. 12.0 s: 2M-particle Radiant Dawn supernova!
+            b.dawn_sub = BOSS_DAWN_SUB_SUPERNOVA
+            if (b.dawn_flags & 2u32) == 0u32 {
+                b.dawn_flags = b.dawn_flags | 2u32
+                out.events = out.events | BOSS_EVT_DAWN_BURST
+                out.trauma_add = 0.45f32
+                out.sfx_cue = SFX_SHRINE_PURIFY
+            }
+            let tau: f32 = b.phase_t - BOSS_DAWN_START_S
+            b.dawn_wave_r = boss_dawn_wave_radius(tau)
+            let dur: f32 = BOSS_DAWN_TOTAL_S - BOSS_DAWN_START_S
+            let u: f32 = (tau / dur).clamp(0.0f32, 1.0f32)
+            b.orr_cy = lerp(BOSS_ORR_Y_P3, BOSS_ORR_Y_IDLE, smoothstep(0.0f32, 1.0f32, u))
+            b.py = b.orr_cy
+            out.target_mood = BOW_MOOD_RADIANT_DAWN
+            out.orr_spin_mult = 0.5f32
+            out.audio_quiet = 0.0f32
+            if b.phase_t >= BOSS_DAWN_TOTAL_S {
+                BossState.enter_phase(mut b, BOSS_PHASE_PEACE)
+                out.events = out.events | b.pending_events | BOSS_EVT_VICTORY
+                b.pending_events = 0u32
+            }
+        }
+    } else {
+        // BOSS_PHASE_PEACE
+        out.target_mood = BOW_MOOD_RADIANT_DAWN
+        out.orr_spin_mult = 0.5f32
+        b.orr_cy = BOSS_ORR_Y_IDLE
+        b.dawn_wave_r = boss_max(b.dawn_wave_r, BOSS_DAWN_CLEAR_R)
+    }
+
+    out.phase = b.phase
+    out.dawn_sub = b.dawn_sub
+    out
+}
+
+// ============================================================================
+// 7. Unit Tests
+// ============================================================================
+
+@budget(max_heap_allocs: 0)
+priv fn boss_test_p1_vael_spires_slam_and_army() -> bool {
+    let b: BossState = BossState.init(0x7777u32)
+    BossState.start_finale(mut b, 4u32)
+    if b.phase != BOSS_PHASE_ECLIPSE { return false }
+
+    // Advance 6.0 s -> enters Phase 1 Vael with 3 spires & Dawn Ally army.
+    let i: u32 = 0u32
+    while i < 24u32 {
+        let _o: BossStepOut = BossState.step(mut b, 0.25f32, 0.0f32, 2.0f32, 0.0f32, 0.0f32, false, false, 20u32)
+        i += 1u32
+    }
+    if b.phase != BOSS_PHASE_P1_VAEL || b.shield_mask != 0x7u32 { return false }
+    if b.army.dawn_ally_target != 34u32 || b.army.unspent_cap != BOSS_P1_UNSPENT_CAP { return false }
+
+    // Body takes 0.40x DR while spires stand.
+    let h_dr: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_VAEL_BODY, 0u32, 100.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    if (h_dr.damage_dealt - 40.0f32).abs() > 0.01f32 { return false }
+
+    // Break all 3 obsidian-magma spires -> 5.5 s kneel & 2.5x sternum crit!
+    let _s0: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_SPIRE, 0u32, 400.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    let _s1: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_SPIRE, 1u32, 400.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    let _s2: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_SPIRE, 2u32, 400.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    if b.shield_mask != 0u32 || (b.stagger_s - BOSS_P1_KNEEL_S).abs() > 0.01f32 { return false }
+
+    let h_st: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_VAEL_STERNUM, 0u32, 100.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    if (h_st.damage_dealt - 250.0f32).abs() > 0.01f32 || h_st.is_crit != 1u32 { return false }
+
+    // Dropping <= 50% reforms spires once.
+    let _h50: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_VAEL_BODY, 0u32, 2200.0f32, ARROW_SOLAR, false, 1.0f32)
+    if b.spires_reformed != 1u32 || b.shield_mask != 0x7u32 { return false }
+
+    // Shockwave slam hits grounded player, misses jumping player (AGL > 0.95 m) and dashing (invuln).
+    b.stagger_s = 0.0f32
+    let wy: f32 = b.py
+    boss_spawn_wave(mut b, b.px, wy, b.pz, 20.0f32, 30.0f32, BOSS_SLAM_RING_H, 28u32)
+    let o_jump: BossStepOut = BossState.step(mut b, 0.10f32, b.px, wy + 1.5f32, b.pz + 2.5f32, 1.5f32, false, false, 0u32)
+    if o_jump.player_dmg != 0.0f32 { return false }
+    boss_spawn_wave(mut b, b.px, wy, b.pz, 20.0f32, 30.0f32, BOSS_SLAM_RING_H, 28u32)
+    let o_dash: BossStepOut = BossState.step(mut b, 0.10f32, b.px, wy, b.pz + 2.5f32, 0.0f32, false, true, 0u32)
+    if o_dash.player_dmg != 0.0f32 { return false }
+    boss_spawn_wave(mut b, b.px, wy, b.pz, 20.0f32, 30.0f32, BOSS_SLAM_RING_H, 28u32)
+    let o_hit: BossStepOut = BossState.step(mut b, 0.10f32, b.px, wy, b.pz + 2.5f32, 0.0f32, false, false, 0u32)
+    if (o_hit.player_dmg - 28.0f32).abs() > 0.01f32 { return false }
+
+    // Finish Vael -> enters P2 with +40% heal & CD reset.
+    let _kill: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_VAEL_BODY, 0u32, 10000.0f32, ARROW_SOLAR, false, 1.0f32)
+    if b.phase != BOSS_PHASE_P2_SEALS { return false }
+    let o_tr: BossStepOut = BossState.step(mut b, 0.05f32, 0.0f32, 10.0f32, -20.0f32, 8.0f32, false, false, 16u32)
+    (o_tr.heal_frac - 0.40f32).abs() < 0.001f32 && o_tr.reset_cds == 1u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn boss_test_p2_seals_p3_heart_and_dawn() -> bool {
+    let b: BossState = BossState.init(0x9999u32)
+    BossState.enter_phase(mut b, BOSS_PHASE_P2_SEALS)
+    if (b.hp - BOSS_P2_HP_TOTAL).abs() > 0.01f32 || BossState.alive_seals(b) != 3u32 { return false }
+
+    // Name (1) takes +35% airborne damage; Stay (2) is shrouded until Solar/Vortex strips it.
+    let hn: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_SEAL, BOSS_SEAL_NAME, 100.0f32, ARROW_STARLIGHT, true, 1.0f32)
+    if (hn.damage_dealt - 135.0f32).abs() > 0.01f32 { return false }
+    let hs_sh: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_SEAL, BOSS_SEAL_STAY, 100.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    if (hs_sh.damage_dealt - 25.0f32).abs() > 0.01f32 { return false }
+    let hs_strip: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_SEAL, BOSS_SEAL_STAY, 100.0f32, ARROW_SOLAR, false, 1.0f32)
+    if hs_strip.shroud_stripped != 1u32 || (hs_strip.damage_dealt - 100.0f32).abs() > 0.01f32 { return false }
+
+    // Killing a diving Wyvern grants +15 HP & +1 Solar charge.
+    let hw: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_WYVERN, 0u32, 200.0f32, ARROW_STARLIGHT, true, 1.0f32)
+    if hw.part_broken != 1u32 || hw.heal_player != 15.0f32 || hw.grant_solar_chg != 1u32 { return false }
+
+    // Shatter all 3 seals -> enters P3 Heart with +50% heal & 2x CDs + inward pull.
+    let _k0: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_SEAL, BOSS_SEAL_KEEP, 2000.0f32, ARROW_STARLIGHT, false, 1.0f32)
+    let _k1: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_SEAL, BOSS_SEAL_NAME, 2000.0f32, ARROW_STARLIGHT, true, 1.0f32)
+    let _k2: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_SEAL, BOSS_SEAL_STAY, 2000.0f32, ARROW_SOLAR, false, 1.0f32)
+    if b.phase != BOSS_PHASE_P3_HEART { return false }
+    let o3: BossStepOut = BossState.step(mut b, 0.10f32, 0.0f32, 10.0f32, -10.0f32, 8.0f32, false, false, 16u32)
+    if (o3.heal_frac - 0.50f32).abs() > 0.001f32 || o3.cd_rate_mult != 2.0f32 { return false }
+    if o3.pull_vz >= -0.5f32 || o3.particle_pull_k <= 0.0f32 { return false }
+
+    // 6-Petal Harmonic Attunement reaches 2.2x with all 6 distinct arrows.
+    let a: u32 = 0u32
+    while a < ARROW_KIND_COUNT_V6 {
+        let _hp: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_HEART, 0u32, 50.0f32, a, false, 1.0f32)
+        a += 1u32
+    }
+    if (BossState.petal_mult(b) - 2.20f32).abs() > 0.001f32 { return false }
+
+    // Dropping Heart to <= 1 HP enters FINAL_SHOT (clamped to 1 HP, no timer, prompt 66 after 6 s).
+    let _hf: BossHitResult = BossState.apply_hit(mut b, BOSS_HIT_HEART, 0u32, 10000.0f32, ARROW_SOLAR, false, 1.0f32)
+    if b.phase != BOSS_PHASE_FINAL_SHOT || b.hp != 1.0f32 { return false }
+    // Half-draw does NOT trigger the Final Unbound Shot.
+    if BossState.apply_final_shot(mut b, 0.5f32) { return false }
+    let fi: u32 = 0u32
+    let of: BossStepOut = o3
+    while fi < 25u32 {
+        of = BossState.step(mut b, 0.25f32, 0.0f32, 10.0f32, -10.0f32, 8.0f32, false, false, 16u32)
+        fi += 1u32
+    }
+    if b.phase != BOSS_PHASE_FINAL_SHOT || of.prompt_id != BOSS_FINAL_PROMPT_ID || of.freeze_echoes != 1u32 {
+        return false
+    }
+
+    // Full-draw Final Unbound Shot -> Inhale (1.2 s) -> 5.0 s quiet eclipse-night -> Radiant Dawn -> PEACE!
+    if !BossState.apply_final_shot(mut b, 1.0f32) { return false }
+    let saw_inhale: bool = false
+    let saw_snap: bool = false
+    let saw_night: bool = false
+    let saw_burst: bool = false
+    let saw_victory: bool = false
+    let night_s: f32 = 0.0f32
+    let di: u32 = 0u32
+    while di < 130u32 {
+        let od: BossStepOut = BossState.step(mut b, 0.10f32, 0.0f32, 10.0f32, -10.0f32, 8.0f32, false, false, 16u32)
+        if od.dawn_sub == BOSS_DAWN_SUB_INHALE { saw_inhale = true }
+        if (od.events & BOSS_EVT_SUNSTRING_SNAP) != 0u32 { saw_snap = true }
+        if od.dawn_sub == BOSS_DAWN_SUB_NIGHT {
+            saw_night = true
+            night_s = night_s + 0.10f32
+            if b.dawn_wave_r != 0.0f32 || od.audio_quiet < 0.99f32 { return false }
+        }
+        if (od.events & BOSS_EVT_DAWN_BURST) != 0u32 { saw_burst = true }
+        if (od.events & BOSS_EVT_VICTORY) != 0u32 { saw_victory = true }
+        di += 1u32
+    }
+    let abi: BowBossState = BossState.to_abi(b)
+    saw_inhale && saw_snap && saw_night && saw_burst && saw_victory
+        && (night_s - 5.0f32).abs() <= 0.25f32
+        && abi.phase == BOSS_PHASE_PEACE
+        && abi.dawn_wave_r >= BOSS_DAWN_CLEAR_R
+        && (abi.orr_cy - BOSS_ORR_Y_IDLE).abs() < 0.01f32
+}
+
+test "boss P1 Vael spires, DR, kneel, reform, jump/dash slam, and Dawn army clash" {
+    assert boss_test_p1_vael_spires_slam_and_army()
+}
+
+test "boss P2 Three Seals, P3 Heart 6-petal, Final Shot, 5s eclipse-night, and Radiant Dawn" {
+    assert boss_test_p2_seals_p3_heart_and_dawn()
+}

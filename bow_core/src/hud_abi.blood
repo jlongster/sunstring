@@ -1,0 +1,610 @@
+/// SUNSTRING (bow v6 / Wave 7) — Frozen Full-Game, 2-Faction Army, HUD & Audio ABI.
+/// Byte-for-byte mirror of bow_mac/mac/game_abi.h and bow_mac/mac/audio_abi.h.
+/// Invariants: @repr(C, nopad) @derive(Copy), strictly f32/u32, align == 4,
+/// sizeof % 16 == 0, zero 3-lane vectors (all 3-tuples flattened to _0, _1, _2).
+/// Art direction: NO pastel/sci-fi blue crystals! Mood 3 (Blood/Astral Eclipse)
+/// is dark velvet obsidian-crimson-violet with a blazing blood-gold corona.
+namespace bow_core;
+
+// ============================================================================
+// 1. Version & Capacity Constants
+// ============================================================================
+
+pub const BOW_GAME_ABI_VERSION: u32  = 6u32
+pub const BOW_AUDIO_ABI_VERSION: u32 = 1u32
+pub const BOW_SAVE_MAGIC: u32        = 0x424F_5753u32
+pub const BOW_SAVE_VERSION: u32      = 1u32
+pub const BOW_INDEX_NONE: u32        = 0xFFFF_FFFFu32
+
+pub const BOW_MAX_SHRINES: u32       = 4u32
+pub const BOW_MAX_SHRINE_NODES: u32  = 16u32
+pub const BOW_MAX_RELICS: u32        = 10u32
+pub const BOW_MAX_ORBS: u32          = 256u32
+pub const BOW_MAX_POPUPS: u32        = 32u32
+pub const BOW_MAX_HUD_QUADS: u32     = 1024u32
+
+pub const BOW_AUDIO_SAMPLE_RATE: u32 = 48000u32
+pub const BOW_AUDIO_MAX_VOICES: u32  = 64u32
+pub const BOW_MAX_AUDIO_EVENTS: u32  = 64u32
+pub const BOW_AUDIO_HERO_BASE: u32   = 48u32
+pub const BOW_AUDIO_RING_CAP: u32    = 1024u32
+
+// ============================================================================
+// 2. BowGameMode (u32 wire tag)
+// ============================================================================
+
+pub const BOW_MODE_TITLE: u32        = 0u32
+pub const BOW_MODE_STORY: u32        = 1u32
+pub const BOW_MODE_SANDBOX: u32      = 2u32
+pub const BOW_MODE_PAUSED: u32       = 3u32
+pub const BOW_MODE_VICTORY: u32      = 4u32
+pub const BOW_MODE_DEFEAT: u32       = 5u32
+pub const BOW_MODE_COUNT: u32        = 6u32
+
+// ============================================================================
+// 3. Extended BowInput.buttons Bits (bits 23..31; 0..22 live in abi.blood)
+// ============================================================================
+
+pub const BTN_ARROW5: u32            = 1u32 << 23u32
+pub const BTN_ARROW6: u32            = 1u32 << 24u32
+pub const BTN_WIND: u32              = 1u32 << 25u32
+pub const BTN_PAUSE: u32             = 1u32 << 26u32
+pub const BTN_DASH: u32              = 1u32 << 27u32
+pub const BTN_FOCUS: u32             = 1u32 << 28u32
+pub const BTN_BLINK: u32             = 1u32 << 29u32
+pub const BTN_INTERACT: u32          = 1u32 << 30u32
+pub const BTN_DRAWER: u32            = 1u32 << 31u32
+
+// ============================================================================
+// 4. Six Arrow Affinities & Elemental Statuses
+// ============================================================================
+
+pub const ARROW_STARLIGHT: u32       = 0u32
+pub const ARROW_SOLAR: u32           = 1u32
+pub const ARROW_VORTEX: u32          = 2u32
+pub const ARROW_GALE: u32            = 3u32
+pub const ARROW_STORM: u32           = 4u32
+pub const ARROW_RIME: u32            = 5u32
+
+pub const ARROW_KIND_STARLIGHT: u32  = 0u32
+pub const ARROW_KIND_SOLAR: u32      = 1u32
+pub const ARROW_KIND_VORTEX: u32     = 2u32
+pub const ARROW_KIND_GALE: u32       = 3u32
+pub const ARROW_KIND_STORM: u32      = 4u32
+pub const ARROW_KIND_RIME: u32       = 5u32
+pub const ARROW_KIND_COUNT_V6: u32   = 6u32
+pub const BOW_ARROW_MASK_ALL: u32    = 0x3Fu32
+
+pub const BOW_STATUS_NONE: u32       = 0u32
+pub const BOW_STATUS_BURN: u32       = 1u32
+pub const BOW_STATUS_SHOCK: u32      = 2u32
+pub const BOW_STATUS_RIME: u32       = 3u32
+pub const BOW_STATUS_FROZEN: u32     = 4u32
+pub const BOW_STATUS_GALE: u32       = 5u32
+pub const BOW_STATUS_COUNT: u32      = 6u32
+
+// ============================================================================
+// 5. Two-Faction Army & v6 Archetype Constants (0..4 live in ecs_core)
+// ============================================================================
+
+pub const FACTION_RIFT: u32          = 0u32
+pub const FACTION_DAWN: u32          = 1u32
+pub const FACTION_COUNT: u32         = 2u32
+
+pub const ARCH_DAWN_SENTINEL: u32    = 5u32
+pub const ARCH_DAWN_STAG: u32        = 6u32
+pub const ARCH_RIFT_ARCHON: u32      = 7u32
+pub const HORDE_ARCH_COUNT_V6: u32   = 8u32
+pub const HORDE_TOTAL_PIVOTS_V6: u32 = 64u32
+
+// ============================================================================
+// 6. Five-State Dynamic Atmosphere (BowMood) IDs
+// ============================================================================
+
+pub const BOW_MOOD_GOLDEN_HOUR: u32    = 0u32
+pub const BOW_MOOD_AMBER_DUSK: u32     = 1u32
+pub const BOW_MOOD_STORM_TWILIGHT: u32 = 2u32
+// Dark velvet obsidian-crimson-violet + blazing blood-gold corona (NO pastel/blue!).
+pub const BOW_MOOD_BLOOD_ECLIPSE: u32  = 3u32
+pub const BOW_MOOD_ASTRAL_ECLIPSE: u32 = 3u32
+pub const BOW_MOOD_RADIANT_DAWN: u32   = 4u32
+pub const BOW_MOOD_COUNT: u32          = 5u32
+
+// ============================================================================
+// 7. Shrine, Node, Relic, Orb, Boss, Popup, HUD & Save Constants
+// ============================================================================
+
+pub const SHRINE_PHASE_DORMANT: u32    = 0u32
+pub const SHRINE_PHASE_DISCOVERED: u32 = 1u32
+pub const SHRINE_PHASE_PUZZLE: u32     = 2u32
+pub const SHRINE_PHASE_RITUAL: u32     = 3u32
+pub const SHRINE_PHASE_PURIFYING: u32  = 4u32
+pub const SHRINE_PHASE_LIT: u32        = 5u32
+
+pub const SHRINE_FLAG_PUZ_DONE: u32    = 1u32 << 0u32
+pub const SHRINE_FLAG_CHECKPOINT: u32  = 1u32 << 1u32
+pub const SHRINE_FAILS_SHIFT: u32      = 8u32
+pub const SHRINE_FAILS_MASK: u32       = 0xFFu32
+
+pub const SNODE_KIND_MIRROR: u32       = 0u32
+pub const SNODE_KIND_CHIME: u32        = 1u32
+pub const SNODE_KIND_PYLON: u32        = 2u32
+pub const SNODE_KIND_BRAZIER: u32      = 3u32
+pub const SNODE_KIND_NAIL: u32         = 4u32
+pub const SNODE_KIND_LANTERN: u32      = 5u32
+
+pub const SNODE_STATE_IDLE: u32        = 0u32
+pub const SNODE_STATE_CHARGED: u32     = 1u32
+pub const SNODE_STATE_LIT: u32         = 2u32
+pub const SNODE_STATE_BROKEN: u32      = 3u32
+
+pub const SNODE_SHRINE_SHIFT: u32      = 0u32
+pub const SNODE_SHRINE_MASK: u32       = 0xFu32
+pub const SNODE_KIND_SHIFT: u32        = 4u32
+pub const SNODE_KIND_MASK: u32         = 0xFu32
+pub const SNODE_STATE_SHIFT: u32       = 8u32
+pub const SNODE_STATE_MASK: u32        = 0xFu32
+pub const SNODE_ORDER_SHIFT: u32       = 12u32
+pub const SNODE_ORDER_MASK: u32        = 0xFu32
+pub const SNODE_FLAGS_SHIFT: u32       = 16u32
+pub const SNODE_FLAGS_MASK: u32        = 0xFFFFu32
+
+pub const RELIC_FLAG_COLLECTED: u32    = 1u32 << 0u32
+pub const RELIC_FLAG_DISCOVERED: u32   = 1u32 << 1u32
+pub const RELIC_FLAG_STELE_ONLY: u32   = 1u32 << 2u32
+
+pub const ORB_KIND_FREE: u32           = 0u32
+pub const ORB_KIND_VITALITY: u32       = 1u32
+pub const ORB_KIND_AETHER: u32         = 2u32
+pub const ORB_KIND_PRISM: u32          = 3u32
+
+pub const ORB_KIND_SHIFT: u32          = 0u32
+pub const ORB_KIND_MASK: u32           = 0xFu32
+pub const ORB_VAL_SHIFT: u32           = 4u32
+pub const ORB_VAL_MASK: u32            = 0xFFFu32
+pub const ORB_WT_SHIFT: u32            = 16u32
+pub const ORB_WT_MASK: u32             = 0xFFu32
+pub const ORB_TTL_SHIFT: u32           = 24u32
+pub const ORB_TTL_MASK: u32            = 0xFFu32
+
+pub const BOSS_PHASE_IDLE: u32         = 0u32
+pub const BOSS_PHASE_ECLIPSE: u32      = 1u32
+pub const BOSS_PHASE_P1_VAEL: u32      = 2u32
+pub const BOSS_PHASE_P2_SEALS: u32     = 3u32
+pub const BOSS_PHASE_P3_HEART: u32     = 4u32
+pub const BOSS_PHASE_FINAL_SHOT: u32   = 5u32
+pub const BOSS_PHASE_DAWN: u32         = 6u32
+pub const BOSS_PHASE_PEACE: u32        = 7u32
+
+pub const POPUP_KIND_NONE: u32         = 0u32
+pub const POPUP_KIND_DAMAGE: u32       = 1u32
+pub const POPUP_KIND_CRIT: u32         = 2u32
+pub const POPUP_KIND_FREED: u32        = 3u32
+pub const POPUP_KIND_COMBO: u32        = 4u32
+pub const POPUP_KIND_HEAL: u32         = 5u32
+pub const POPUP_KIND_IMMUNE: u32       = 6u32
+
+pub const POPUP_AFFINITY_SHIFT: u32    = 0u32
+pub const POPUP_AFFINITY_MASK: u32     = 0xFu32
+pub const POPUP_FLAGS_SHIFT: u32       = 4u32
+pub const POPUP_FLAGS_MASK: u32        = 0xFu32
+pub const POPUP_COUNT_SHIFT: u32       = 8u32
+pub const POPUP_COUNT_MASK: u32        = 0xFFFFu32
+pub const POPUP_SCALE_SHIFT: u32       = 24u32
+pub const POPUP_SCALE_MASK: u32        = 0xFFu32
+
+pub const AMETA_CHG_SHIFT: u32         = 0u32
+pub const AMETA_MAX_CHG_SHIFT: u32     = 8u32
+pub const AMETA_CD_Q8_SHIFT: u32       = 16u32
+pub const AMETA_FLAGS_SHIFT: u32       = 24u32
+pub const AMETA_FLAG_UNLOCKED: u32     = 1u32 << 0u32
+pub const AMETA_FLAG_LOW_FOCUS: u32    = 1u32 << 1u32
+pub const AMETA_FLAG_READY_FLASH: u32  = 1u32 << 2u32
+
+pub const HUD_FLAG_GOD_MODE: u32       = 1u32 << 0u32
+pub const HUD_FLAG_PERFECT_DRAW: u32   = 1u32 << 1u32
+pub const HUD_FLAG_VORTEX_LOCK: u32    = 1u32 << 2u32
+pub const HUD_FLAG_IN_COMBAT: u32      = 1u32 << 3u32
+pub const HUD_FLAG_WIND_ACTIVE: u32    = 1u32 << 4u32
+pub const HUD_FLAG_CINEMA: u32         = 1u32 << 5u32
+pub const HUD_FLAG_ALWAYS_ON: u32      = 1u32 << 6u32
+pub const HUD_FLAG_MUTED: u32          = 1u32 << 7u32
+pub const HUD_FLAG_LOW_HP: u32         = 1u32 << 8u32
+pub const HUD_FLAG_DRAWER_OPEN: u32    = 1u32 << 9u32
+
+pub const RUN_FLAG_SANDBOX: u32        = 1u32 << 0u32
+pub const RUN_FLAG_ATTUNED: u32        = 1u32 << 1u32
+pub const RUN_FLAG_NO_DEATH: u32       = 1u32 << 2u32
+pub const RUN_FLAG_SAVE_DIRTY: u32     = 1u32 << 3u32
+
+pub const BOW_GRADE_NONE: u32          = 0u32
+pub const BOW_GRADE_C: u32             = 1u32
+pub const BOW_GRADE_B: u32             = 2u32
+pub const BOW_GRADE_A: u32             = 3u32
+pub const BOW_GRADE_S: u32             = 4u32
+
+pub const SAVE_SET_MUTE: u32           = 1u32 << 0u32
+pub const SAVE_SET_MAGNET: u32         = 1u32 << 1u32
+pub const SAVE_SET_HUD_SHIFT: u32      = 2u32
+pub const SAVE_SET_HUD_MASK: u32       = 0x3u32
+pub const SAVE_SET_POPUP_SHIFT: u32    = 4u32
+pub const SAVE_SET_POPUP_MASK: u32     = 0x3u32
+pub const SAVE_SET_QUALITY_SHIFT: u32  = 6u32
+pub const SAVE_SET_QUALITY_MASK: u32   = 0x3u32
+
+// ============================================================================
+// 8. Audio Cue IDs (SFX_* 0..47), Buses, Surfaces & Bitfields
+// ============================================================================
+
+pub const SFX_NONE: u32                = 0u32
+pub const SFX_BOW_LOOSE: u32           = 1u32
+pub const SFX_PERFECT_GLINT: u32       = 2u32
+pub const SFX_BOW_CANCEL: u32          = 3u32
+pub const SFX_ARROW_SWAP: u32          = 4u32
+pub const SFX_DASH: u32                = 5u32
+pub const SFX_BLINK: u32               = 6u32
+pub const SFX_JUMP_PAD: u32            = 7u32
+pub const SFX_MANTLE: u32              = 8u32
+pub const SFX_FOOTSTEP: u32            = 9u32
+pub const SFX_ARROW_STARLIGHT: u32     = 10u32
+pub const SFX_ARROW_SOLAR: u32         = 11u32
+pub const SFX_ARROW_VORTEX: u32        = 12u32
+pub const SFX_ARROW_GALE: u32          = 13u32
+pub const SFX_ARROW_STORM: u32         = 14u32
+pub const SFX_ARROW_RIME: u32          = 15u32
+pub const SFX_SUPERNOVA: u32           = 16u32
+pub const SFX_SOLAR_COLLAPSE: u32      = 17u32
+pub const SFX_COMBO_GEN: u32           = 18u32
+pub const SFX_WATER_SHOCK: u32         = 19u32
+pub const SFX_HIT_WOOD: u32            = 20u32
+pub const SFX_HIT_STONE: u32           = 21u32
+pub const SFX_HIT_DIRT: u32            = 22u32
+pub const SFX_HIT_WATER: u32           = 23u32
+pub const SFX_KILL_CHIME: u32          = 24u32
+pub const SFX_CRIT_PING: u32           = 25u32
+pub const SFX_HORDE_SHATTER: u32       = 26u32
+pub const SFX_ORB_PICKUP: u32          = 27u32
+pub const SFX_PLAYER_HIT: u32          = 28u32
+pub const SFX_IMMUNE: u32              = 29u32
+pub const SFX_WOLF: u32                = 30u32
+pub const SFX_WENDIGO: u32             = 31u32
+pub const SFX_WYVERN: u32              = 32u32
+pub const SFX_BEETLE_POP: u32          = 33u32
+pub const SFX_BEHEMOTH_ROAR: u32       = 34u32
+pub const SFX_BEHEMOTH_STEP: u32       = 35u32
+pub const SFX_TELEGRAPH: u32           = 36u32
+pub const SFX_DAWN_HORN: u32           = 37u32
+pub const SFX_UI_HOVER: u32            = 38u32
+pub const SFX_UI_CLICK: u32            = 39u32
+pub const SFX_LANTERN: u32             = 40u32
+pub const SFX_SHRINE_NODE: u32         = 41u32
+pub const SFX_SHRINE_PURIFY: u32       = 42u32
+pub const SFX_RELIC: u32               = 43u32
+pub const SFX_ORRERY_HIT: u32          = 44u32
+pub const SFX_SUNSTRING_SNAP: u32      = 45u32
+pub const SFX_WIND_CALL: u32           = 46u32
+pub const SFX_BOSS_PHASE: u32          = 47u32
+pub const SFX_COUNT: u32               = 48u32
+
+pub const AUDIO_BUS_FOLEY: u32         = 0u32
+pub const AUDIO_BUS_SFX: u32           = 1u32
+pub const AUDIO_BUS_FEEDBACK: u32      = 2u32
+pub const AUDIO_BUS_CREATURES: u32     = 3u32
+pub const AUDIO_BUS_AMBIENCE: u32      = 4u32
+pub const AUDIO_BUS_MUSIC: u32         = 5u32
+pub const AUDIO_BUS_COUNT: u32         = 6u32
+
+pub const AUDIO_PRIO_LOW: u32          = 0u32
+pub const AUDIO_PRIO_NORMAL: u32       = 1u32
+pub const AUDIO_PRIO_HIGH: u32         = 2u32
+pub const AUDIO_PRIO_HERO: u32         = 3u32
+
+pub const AUDIO_SURF_WATER: u32        = 0u32
+pub const AUDIO_SURF_STONE: u32        = 1u32
+pub const AUDIO_SURF_TIMBER: u32       = 2u32
+pub const AUDIO_SURF_DIRT: u32         = 3u32
+pub const AUDIO_SURF_GRASS: u32        = 4u32
+pub const AUDIO_SURF_COUNT: u32        = 5u32
+
+pub const BOW_AE_BUS_SHIFT: u32        = 0u32
+pub const BOW_AE_BUS_MASK: u32         = 0xFu32
+pub const BOW_AE_PRIO_SHIFT: u32       = 4u32
+pub const BOW_AE_PRIO_MASK: u32        = 0xFu32
+pub const BOW_AE_FLAGS_SHIFT: u32      = 8u32
+pub const BOW_AE_FLAGS_MASK: u32       = 0xFFu32
+pub const BOW_AE_KEY_SHIFT: u32        = 16u32
+pub const BOW_AE_KEY_MASK: u32         = 0xFFFFu32
+
+pub const BOW_AE_FLAG_2D: u32           = 1u32 << 0u32
+pub const BOW_AE_FLAG_DRY: u32          = 1u32 << 1u32
+pub const BOW_AE_FLAG_BYPASS_FOCUS: u32 = 1u32 << 2u32
+pub const BOW_AE_FLAG_VACUUM_DIP: u32   = 1u32 << 3u32
+
+pub const BOW_AF_MOOD_SHIFT: u32       = 0u32
+pub const BOW_AF_MOOD_MASK: u32        = 0xFu32
+pub const BOW_AF_ORRERY_SHIFT: u32     = 4u32
+pub const BOW_AF_ORRERY_MASK: u32      = 0xFu32
+pub const BOW_AF_SHRINES_SHIFT: u32    = 8u32
+pub const BOW_AF_SHRINES_MASK: u32     = 0xFu32
+pub const BOW_AF_IN_WATER_SHIFT: u32   = 12u32
+pub const BOW_AF_IN_WATER_MASK: u32    = 0x1u32
+pub const BOW_AF_IN_WATER_BIT: u32     = 1u32 << 12u32
+pub const BOW_AF_ARROW_SHIFT: u32      = 13u32
+pub const BOW_AF_ARROW_MASK: u32       = 0x7u32
+pub const BOW_AF_MODE_SHIFT: u32       = 16u32
+pub const BOW_AF_MODE_MASK: u32        = 0xFu32
+pub const BOW_AF_BOSS_SHIFT: u32       = 20u32
+pub const BOW_AF_BOSS_MASK: u32        = 0xFu32
+
+pub const BOW_AF_FLAG_GOD: u32          = 1u32 << 24u32
+pub const BOW_AF_FLAG_PERFECT_DRAW: u32 = 1u32 << 25u32
+pub const BOW_AF_FLAG_ON_PLATFORM: u32  = 1u32 << 26u32
+pub const BOW_AF_FLAG_MUTE: u32         = 1u32 << 27u32
+
+// ============================================================================
+// 9. ABI Structs (all @repr(C, nopad) @derive(Copy), align == 4, % 16 == 0)
+// ============================================================================
+
+/// 384 B (96 x 4 B = 24 x [f32; 4])
+@repr(C, nopad) @derive(Copy)
+pub struct BowMood {
+    pub sun_dir_disc: [f32; 4],
+    pub sun_col_eclipse: [f32; 4],
+    pub corona_col_gain: [f32; 4],
+    pub sky_zenith_star: [f32; 4],
+    pub sky_mid_cool_aur: [f32; 4],
+    pub sky_mid_warm_miew: [f32; 4],
+    pub sky_hor_cool_miet: [f32; 4],
+    pub sky_hor_warm_oz: [f32; 4],
+    pub amb_sky_gtao: [f32; 4],
+    pub amb_gnd_ibl: [f32; 4],
+    pub rim_col_str: [f32; 4],
+    pub cloud_dark_lo: [f32; 4],
+    pub cloud_lit_hi: [f32; 4],
+    pub cloud_rim_spd: [f32; 4],
+    pub fog_params: [f32; 4],
+    pub fog_tint_start: [f32; 4],
+    pub vol_params: [f32; 4],
+    pub post_params: [f32; 4],
+    pub grade_params: [f32; 4],
+    pub wind_params: [f32; 4],
+    pub world_fx: [f32; 4],
+    pub ambient_motes: [f32; 4],
+    pub weather_fx: [f32; 4],
+    pub foliage_tint_swirl: [f32; 4],
+}
+
+/// 64 B (16 x 4 B), BOW_MAX_SHRINES = 4
+@repr(C, nopad) @derive(Copy)
+pub struct BowShrine {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub radius: f32,
+    pub yaw: f32,
+    pub progress: f32,
+    pub purity: f32,
+    pub beam_t: f32,
+    pub timer: f32,
+    pub overdrive_s: f32,
+    pub id: u32,
+    pub phase: u32,
+    pub node_mask: u32,
+    pub unlock_arrow: u32,
+    pub lore_id: u32,
+    pub flags: u32,
+}
+
+/// 32 B (8 x 4 B), BOW_MAX_SHRINE_NODES = 16
+@repr(C, nopad) @derive(Copy)
+pub struct BowShrineNode {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub r_hit: f32,
+    pub yaw: f32,
+    pub charge_s: f32,
+    pub hp: f32,
+    pub meta: u32, // shrine_id:4 | kind:4 | state:4 | order:4 | flags:16
+}
+
+/// 48 B (12 x 4 B), BOW_MAX_RELICS = 10
+@repr(C, nopad) @derive(Copy)
+pub struct BowRelic {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub pickup_r: f32,
+    pub yaw: f32,
+    pub bob_phase: f32,
+    pub glow: f32,
+    pub hit_r: f32,
+    pub id: u32,
+    pub kind: u32,
+    pub lore_id: u32,
+    pub flags: u32,
+}
+
+/// 32 B (8 x 4 B), BOW_MAX_ORBS = 256
+@repr(C, nopad) @derive(Copy)
+pub struct BowOrb {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub age: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub vz: f32,
+    pub meta: u32, // kind:4 | val:12 | wt:8 | ttl_q8:8
+}
+
+/// 64 B (16 x 4 B)
+@repr(C, nopad) @derive(Copy)
+pub struct BowBossState {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub yaw: f32,
+    pub hp: f32,
+    pub hp_max: f32,
+    pub stagger: f32,
+    pub tele_t: f32,
+    pub tele_r: f32,
+    pub dawn_wave_r: f32,
+    pub orr_cy: f32,
+    pub beam_yaw: f32,
+    pub phase: u32,
+    pub atk_kind: u32,
+    pub shield_mask: u32,
+    pub petal_mask: u32,
+}
+
+/// 256 B (64 x 4 B)
+@repr(C, nopad) @derive(Copy)
+pub struct BowHudState {
+    pub mode: u32,
+    pub prev_mode: u32,
+    pub chapter: u32,
+    pub hud_flags: u32,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub hp_trail: f32,
+    pub stamina: f32,
+    pub focus: f32,
+    pub max_focus: f32,
+    pub focus_time_blend: f32,
+    pub dash_cd: f32,
+    pub blink_cd: f32,
+    pub cam_roll: f32,
+    pub dash_charges: u32,
+    pub arrow_kind: u32,
+    pub arrow_cd_s: [f32; 6],
+    pub arrow_meta: [u32; 6], // chg:8 | max_chg:8 | cd_q8:8 | flags:8
+    pub unlocked_mask: u32,
+    pub shrines_lit_mask: u32,
+    pub relics_mask: u32,
+    pub active_shrine_idx: u32,
+    pub run_flags: u32,
+    pub ally_count: u32,
+    pub freed_count: u32,
+    pub score: u32,
+    pub wp_x: f32,
+    pub wp_y: f32,
+    pub wp_z: f32,
+    pub wp_dist: f32,
+    pub toast_id: u32,
+    pub toast_timer: f32,
+    pub lore_id: u32,
+    pub lore_timer: f32,
+    pub prompt_id: u32,
+    pub prompt_timer: f32,
+    pub chapter_timer: f32,
+    pub title_swoop: f32,
+    pub dmg_dir: [f32; 4],
+    pub dmg_alpha: [f32; 4],
+    pub boss_active: u32,
+    pub boss_phase: u32,
+    pub boss_hp_frac: f32,
+    pub trauma: f32,
+    pub combo: u32,
+    pub combo_timer: f32,
+    pub grade: u32,
+    pub elapsed_s: f32,
+}
+
+/// 64 B (16 x 4 B), BOW_MAX_HUD_QUADS = 1024
+@repr(C, nopad) @derive(Copy)
+pub struct BowHudQuad {
+    pub rect: [f32; 4],
+    pub uv: [f32; 4],
+    pub params: [f32; 4],
+    pub color_rgba8: u32,
+    pub halo_rgba8: u32,
+    pub kind_flags: u32, // kind:16 | flags:16
+    pub rot: f32,
+}
+
+/// 32 B (8 x 4 B), BOW_MAX_POPUPS = 32
+@repr(C, nopad) @derive(Copy)
+pub struct BowPopup {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub age: f32,
+    pub ttl: f32,
+    pub value: u32,
+    pub kind: u32,
+    pub meta: u32, // affinity:4 | flags:4 | count:16 | scale_q8:8
+}
+
+/// 128 B (32 x 4 B), CRC32 over bytes 0..123; 3-tuples flattened to _0, _1, _2.
+@repr(C, nopad) @derive(Copy)
+pub struct BowSaveState {
+    pub magic: u32,
+    pub version: u32,
+    pub seed: u32,
+    pub mode: u32,
+    pub shrines_lit: u32,
+    pub shrines_puz: u32,
+    pub arrow_mask: u32,
+    pub relics_mask: u32,
+    pub secrets_mask: u32,
+    pub codex_mask: u32,
+    pub ever_relics: u32,
+    pub onboarding_done: u32,
+    pub cp_x: f32,
+    pub cp_y: f32,
+    pub cp_z: f32,
+    pub cp_yaw: f32,
+    pub hp: f32,
+    pub run_time_s: f32,
+    pub score: u32,
+    pub freed: u32,
+    pub best_score_0: u32,
+    pub best_score_1: u32,
+    pub best_score_2: u32,
+    pub best_grade_medals: u32,
+    pub best_time_ms_0: u32,
+    pub best_time_ms_1: u32,
+    pub best_time_ms_2: u32,
+    pub settings_bits: u32,
+    pub master_vol: f32,
+    pub music_vol: f32,
+    pub mouse_sens: f32,
+    pub crc32: u32,
+}
+
+/// 32 B (8 x 4 B), BOW_MAX_AUDIO_EVENTS = 64
+@repr(C, nopad) @derive(Copy)
+pub struct BowAudioEvent {
+    pub px: f32,
+    pub py: f32,
+    pub pz: f32,
+    pub gain: f32,
+    pub pitch: f32,
+    pub param: f32,
+    pub cue_id: u32,
+    pub meta: u32, // bus:4 | prio:4 | flags:8 | voice_key:16
+}
+
+/// 64 B (16 x 4 B): continuous audio params (mood_idx, orrery_tier, shrines_lit,
+/// in_water, arrow_kind, mode, boss_phase, flags packed in state_bits).
+@repr(C, nopad) @derive(Copy)
+pub struct BowAudioFrame {
+    pub listener_x: f32,
+    pub listener_y: f32,
+    pub listener_z: f32,
+    pub listener_yaw: f32,
+    pub draw: f32,
+    pub speed: f32,
+    pub altitude: f32,
+    pub combat_intensity: f32,
+    pub mood_blend: f32,
+    pub orrery_dist: f32,
+    pub focus_time: f32,
+    pub wind_gust: f32,
+    pub trailer_intensity: f32,
+    pub horde_alive: u32,
+    pub ally_alive: u32,
+    pub state_bits: u32,
+}

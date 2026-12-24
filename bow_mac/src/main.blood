@@ -1,4 +1,4 @@
-/// macOS CLI wrapper for bow v3: parses flags and launches the pure-AppKit/Metal 3.2 host.
+/// macOS CLI wrapper for bow v5: parses flags and launches the pure-AppKit/Metal 3.2 host.
 namespace bow_mac;
 
 @repr(C) @derive(Copy)
@@ -33,6 +33,11 @@ pub struct BowConfig {
     pub cam_y: f32,
     pub reserved_v4: u32,
     pub creatures_path: std.ffi.Ptr<u8>,
+    pub debug_view: u32,
+    pub no_gtao: u32,
+    pub no_vol: u32,
+    pub no_hot_reload: u32,
+    pub dump_pbr_path: std.ffi.Ptr<u8>,
 }
 
 pub extern service BowHost {
@@ -69,10 +74,15 @@ struct CliOptions {
     has_cam3: u32,
     cam_y: f32,
     creatures_path: Option<str>,
+    debug_view: u32,
+    no_gtao: u32,
+    no_vol: u32,
+    no_hot_reload: u32,
+    dump_pbr_path: Option<str>,
 }
 
 fn usage() -> str {
-    "usage: bow_mac [--shot <path>] [--bench] [--bench-horde <csv>] [--frames <n>]\n               [--width <n>] [--height <n>] [--native-res]\n               [--horde <N|1k|5k|20k|50k|100k>] [--no-horde] [--no-vfx] [--vfx-showcase]\n               [--arrow <1..4>] [--cam <x> <z> <yaw_deg> <pitch_deg>]\n               [--cam3 <x> <y> <z> <yaw_deg> <pitch_deg>] [--god] [--draw <0..1>]\n               [--demo-shoot] [--demo-orrery] [--demo-blast]\n               [--seed <n>] [--shader <path>] [--creatures <path>]\n"
+    "usage: bow_mac [--shot <path>] [--bench] [--bench-horde <csv>] [--frames <n>]\n               [--width <n>] [--height <n>] [--native-res]\n               [--horde <N|1k|5k|20k|50k|100k>] [--no-horde] [--no-vfx] [--vfx-showcase]\n               [--arrow <1..4>] [--cam <x> <z> <yaw_deg> <pitch_deg>]\n               [--cam3 <x> <y> <z> <yaw_deg> <pitch_deg>] [--god] [--draw <0..1>]\n               [--demo-shoot] [--demo-orrery] [--demo-blast]\n               [--debug-view <0..10>] [--no-gtao] [--no-vol] [--no-hot-reload] [--dump-pbr <path>]\n               [--seed <n>] [--shader <path>] [--creatures <path>]\n"
 }
 
 fn parse_u32(s: str) -> Option<u32> {
@@ -167,6 +177,8 @@ fn parse_args(args: Vec<str>) -> Option<CliOptions> {
         native_res: 0u32, arrow_kind: 0u32, demo_orrery: 0u32, demo_blast: 0u32,
         bench_horde_csv: Option.None,
         god_mode: 0u32, has_cam3: 0u32, cam_y: 0.0f32, creatures_path: Option.None,
+        debug_view: 0u32, no_gtao: 0u32, no_vol: 0u32, no_hot_reload: 0u32,
+        dump_pbr_path: Option.None,
     }
     let i: u64 = 0u64
     while i < args.len() {
@@ -272,6 +284,26 @@ fn parse_args(args: Vec<str>) -> Option<CliOptions> {
             o.demo_blast = 1u32
             o.headless = 1u32
             i += 1u64
+        } else if a == "--debug-view" {
+            if i + 1u64 >= args.len() { return Option.None }
+            let dv: u32 = parse_u32(args[i + 1u64]) ?? return Option.None
+            if dv > 10u32 { return Option.None }
+            o.debug_view = dv
+            i += 2u64
+        } else if a == "--no-gtao" {
+            o.no_gtao = 1u32
+            i += 1u64
+        } else if a == "--no-vol" {
+            o.no_vol = 1u32
+            i += 1u64
+        } else if a == "--no-hot-reload" {
+            o.no_hot_reload = 1u32
+            i += 1u64
+        } else if a == "--dump-pbr" {
+            if i + 1u64 >= args.len() { return Option.None }
+            o.dump_pbr_path = Option.Some(args[i + 1u64].clone())
+            o.headless = 1u32
+            i += 2u64
         } else if a == "--shader" {
             if i + 1u64 >= args.len() { return Option.None }
             o.shader_path = Option.Some(args[i + 1u64].clone())
@@ -323,6 +355,10 @@ pub fn main() -> u8 {
                         Option.None => std.ffi.Ptr.null<u8>(),
                         Option.Some(p) => make_cstr_ptr(p),
                     }
+                    let dump_pbr_ptr: std.ffi.Ptr<u8> = match o.dump_pbr_path {
+                        Option.None => std.ffi.Ptr.null<u8>(),
+                        Option.Some(p) => make_cstr_ptr(p),
+                    }
                     let cfg: BowConfig = BowConfig {
                         width: o.width, height: o.height, seed: o.seed, frames: o.frames,
                         headless: o.headless, bench: o.bench, has_cam: o.has_cam, demo_shoot: o.demo_shoot,
@@ -338,6 +374,9 @@ pub fn main() -> u8 {
                         god_mode: o.god_mode, has_cam3: o.has_cam3,
                         cam_y: o.cam_y, reserved_v4: 0u32,
                         creatures_path: creatures_ptr,
+                        debug_view: o.debug_view, no_gtao: o.no_gtao,
+                        no_vol: o.no_vol, no_hot_reload: o.no_hot_reload,
+                        dump_pbr_path: dump_pbr_ptr,
                     }
                     let rc: i32 = BowHost.bow_mac_run(cfg)
                     if rc == 0i32 { 0u8 } else { 1u8 }

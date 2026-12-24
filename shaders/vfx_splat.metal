@@ -51,7 +51,7 @@ struct VfxSplatKindParams {
 constant VfxSplatKindParams kVfxSplatKinds[12] = {
     /* 0: EMBER */
     { 0.12f, 1.35f, 2.40f, 3.80f, 0.14f, 0.90f, 1.00f, 0.35f, 0.036f, 2.80f, 0.22f,
-      VFX_RAMP_GOLD_EMBER,  kKindFlagBounce | kKindFlagQuench, 1.00f, 0.92f, 0.80f },
+      VFX_RAMP_GOLD_EMBER,  kKindFlagBounce | kKindFlagQuench, 1.12f, 0.82f, 0.52f },
     /* 1: POLLEN */
     { 0.01f, 2.60f, 0.28f, 1.15f, 0.09f, 1.00f, 0.65f, 0.10f, 0.026f, 0.95f, 0.18f,
       VFX_RAMP_GOLD_EMBER,  0u,                                1.05f, 1.00f, 0.72f },
@@ -64,27 +64,27 @@ constant VfxSplatKindParams kVfxSplatKinds[12] = {
     /* 4: SOLAR */
     { 0.18f, 1.10f, 3.10f, 4.60f, 0.15f, 0.70f, 1.10f, 0.42f, 0.044f, 5.20f, 0.18f,
       VFX_RAMP_PLANCK,      kKindFlagBounce | kKindFlagQuench | kKindFlagSplash, 1.15f, 0.95f, 0.72f },
-    /* 5: VORTEX */
+    /* 5: VORTEX (abyssal obsidian-crimson-violet) */
     { 0.00f, 1.40f, 0.60f, 5.20f, 0.16f, 0.40f, 1.35f, 0.30f, 0.038f, 3.80f, 0.16f,
-      VFX_RAMP_VIOLET_CYAN, kKindFlagBounce,                   0.95f, 1.00f, 1.15f },
-    /* 6: WATER */
+      VFX_RAMP_VIOLET_CYAN, kKindFlagBounce,                   1.15f, 0.62f, 0.85f },
+    /* 6: WATER (muted twilight-lit silver-slate spray; overridden in vfx_eval_a1_color) */
     { 0.92f, 0.60f, 0.00f, 0.60f, 0.20f, 0.45f, 0.60f, 0.15f, 0.034f, 1.55f, 0.32f,
-      VFX_RAMP_VIOLET_CYAN, kKindFlagBounce,                   0.78f, 1.05f, 1.25f },
-    /* 7: VOID */
+      VFX_RAMP_PLANCK,      kKindFlagBounce,                   0.95f, 0.92f, 0.88f },
+    /* 7: VOID (bruised abyssal violet-crimson) */
     { -0.04f, 1.65f, 0.90f, 4.20f, 0.13f, 0.30f, 1.25f, 0.20f, 0.042f, 2.20f, 0.48f,
-      VFX_RAMP_VIOLET_CYAN, 0u,                                0.65f, 0.42f, 1.20f },
-    /* 8: ORRERY_PLUME */
+      VFX_RAMP_VIOLET_CYAN, 0u,                                0.95f, 0.28f, 0.65f },
+    /* 8: ORRERY_PLUME (blood-crimson -> molten-magma -> white-gold) */
     { 0.04f, 1.05f, 1.65f, 4.80f, 0.10f, 0.85f, 1.15f, 0.30f, 0.048f, 3.40f, 0.20f,
-      VFX_RAMP_GOLD_EMBER,  kKindFlagBounce | kKindFlagQuench, 1.10f, 0.92f, 0.78f },
+      VFX_RAMP_CRIMSON,     kKindFlagBounce | kKindFlagQuench, 1.20f, 0.90f, 0.62f },
     /* 9: CRIMSON */
     { 0.28f, 1.25f, 1.20f, 3.20f, 0.15f, 0.65f, 1.00f, 0.38f, 0.038f, 3.60f, 0.24f,
-      VFX_RAMP_CRIMSON,     kKindFlagBounce | kKindFlagQuench, 1.15f, 0.85f, 0.85f },
+      VFX_RAMP_CRIMSON,     kKindFlagBounce | kKindFlagQuench, 1.25f, 0.72f, 0.55f },
     /* 10: GOLD */
     { 0.32f, 1.15f, 0.85f, 2.60f, 0.14f, 0.60f, 1.00f, 0.45f, 0.038f, 4.20f, 0.16f,
       VFX_RAMP_GOLD_EMBER,  kKindFlagBounce | kKindFlagQuench, 1.20f, 1.05f, 0.72f },
-    /* 11: CYAN */
+    /* 11: CYAN (frozen ABI slot -> eclipse scarlet-ember / blood-crimson) */
     { 0.08f, 1.20f, 1.10f, 3.90f, 0.15f, 0.50f, 1.15f, 0.40f, 0.036f, 4.00f, 0.14f,
-      VFX_RAMP_VIOLET_CYAN, kKindFlagBounce,                   0.65f, 1.15f, 1.30f },
+      VFX_RAMP_CRIMSON,     kKindFlagBounce,                   1.30f, 0.58f, 0.36f },
 };
 
 /* ============================================================================
@@ -120,7 +120,9 @@ inline float3 vfx_eval_a1_color(uint kind, float age_u, uint seed4, float time,
     constant VfxSplatKindParams& kp = kVfxSplatKinds[min(kind, 11u)];
     float u = saturate(1.0f - age_u);
     float v = (float(kp.ramp_row) + 0.5f) * (1.0f / float(VFX_RAMP_H));
-    float3 rc = float3(ramp_tex.sample(lin_clamp, float2(u, v), level(0.0f)).rgb);
+    float3 rc = (kind == VFX_SPLAT_WATER)
+        ? mix(float3(0.16f, 0.17f, 0.20f), float3(1.05f, 0.96f, 0.86f), smoothstep(0.0f, 1.0f, u))
+        : float3(ramp_tex.sample(lin_clamp, float2(u, v), level(0.0f)).rgb);
     float3 tint = float3(kp.tint_r, kp.tint_g, kp.tint_b);
     float env = vfx_a1_alpha_env(age_u, seed4, time);
     float hot_boost = 1.0f + 0.65f * (1.0f - smoothstep(0.0f, 0.18f, age_u));
@@ -590,7 +592,7 @@ kernel void vfx_splat_orrery_a0(
                              + 0.04f * orr.recoil_m, 0.48f, 1.95f);
     float t_eff      = t + orr.theta0 * 0.35f + 0.65f * det * spin_m;
     float norm_a0    = 1000000.0f / float(max(total, 1u));
-    float3 flash_col = (tier >= 3u) ? float3(4.5f, 12.0f, 22.0f) : float3(14.0f, 6.8f, 1.4f);
+    float3 flash_col = (tier >= 3u) ? float3(24.0f, 8.2f, 3.2f) : float3(18.0f, 6.2f, 1.2f);
 
     /* Partition: ~66% Keplerian disk, ~28% 18 Hopf fibers, ~6% (64K @ >=1M) knoll dust. */
     uint n_dust = (total >= 1000000u) ? VFX_A0_KNOLL_DUST_COUNT : ((total * 6u) / 100u);
@@ -664,20 +666,20 @@ kernel void vfx_splat_orrery_a0(
             float  vdot   = dot(normalize(v_w), to_cam);
             float  doppler = clamp(1.0f + 0.45f * vdot, 0.45f, 1.60f);
 
-            /* Amber -> white-gold spiral filaments with photon-ring inner fringe. */
-            const float3 kOuter  = float3(1.55f, 0.34f, 0.05f);
-            const float3 kAmber  = float3(3.40f, 1.15f, 0.18f);
-            const float3 kWGold  = float3(4.20f, 3.80f, 3.10f);
-            const float3 kPhoton = float3(6.50f, 5.20f, 3.60f);
+            /* Deep blood-crimson -> molten-orange -> antique solar-gold -> white-hot photon ring. */
+            const float3 kOuter  = float3(1.45f, 0.055f, 0.018f);
+            const float3 kOrange = float3(2.95f, 0.42f,  0.045f);
+            const float3 kGold   = float3(4.10f, 1.95f,  0.38f);
+            const float3 kPhoton = float3(8.20f, 5.40f,  2.65f);
 
-            float3 base_col = mix(kWGold, kAmber, smoothstep(0.04f, 0.45f, ur));
-            base_col = mix(base_col, kOuter, smoothstep(0.55f, 1.0f, ur));
-            base_col = mix(kPhoton, base_col, smoothstep(0.0f, 0.10f, ur));
-            /* Subtle Doppler color shift (hotter approaching, deeper receding). */
-            base_col *= mix(float3(1.08f, 0.86f, 0.72f), float3(0.92f, 1.02f, 1.18f),
+            float3 base_col = mix(kGold, kOrange, smoothstep(0.06f, 0.38f, ur));
+            base_col = mix(base_col, kOuter, smoothstep(0.42f, 0.95f, ur));
+            base_col = mix(kPhoton, base_col, smoothstep(0.0f, 0.09f, ur));
+            /* Subtle Doppler color shift (hotter white-gold approaching, deeper crimson receding). */
+            base_col *= mix(float3(1.12f, 0.68f, 0.48f), float3(1.10f, 1.12f, 1.08f),
                             saturate(vdot * 0.5f + 0.5f));
-            /* Tier 3 shifts slightly toward astral white-cyan. */
-            base_col = mix(base_col, float3(2.4f, 3.6f, 4.8f), tier_f * 0.28f);
+            /* Tier 3 intensifies into blazing eclipse-crimson. */
+            base_col = mix(base_col, float3(5.2f, 0.65f, 0.18f), tier_f * 0.34f);
 
             float ridge = exp(-gauss * gauss * 2.8f) * (0.65f + 0.35f * sin(phi * 4.0f - r0 * 1.9f + t * 1.8f));
             float outer_fade = 1.0f - smoothstep(0.84f, 1.0f, ur);
@@ -744,12 +746,14 @@ kernel void vfx_splat_orrery_a0(
 
             wp = C + p_loc;
 
-            /* Violet -> electric-cyan palette with traveling luminous pulse nodes. */
-            const float3 kViolet = float3(0.48f, 0.08f, 2.10f);
-            const float3 kCyan   = float3(0.06f, 1.95f, 3.80f);
+            /* Bruised abyssal-violet-crimson -> deep blood-crimson -> smoked molten-gold. */
+            const float3 kAbyss   = float3(0.85f, 0.08f, 0.32f);
+            const float3 kCrimson = float3(2.60f, 0.14f, 0.04f);
+            const float3 kMolten  = float3(3.20f, 1.05f, 0.14f);
             float grad  = 0.5f + 0.5f * sin(xi1 * 2.0f - t * 2.1f + float(fid) * 0.7f);
             float node  = pow(0.5f + 0.5f * sin(s * kVfxTwoPi * 3.0f - t * 4.5f + float(fid) * 1.3f), 6.0f);
-            float3 col  = mix(kViolet, kCyan, grad) + float3(0.45f, 1.9f, 3.1f) * node;
+            float3 col  = mix(kAbyss, kCrimson, smoothstep(0.0f, 0.55f, grad));
+            col = mix(col, kMolten, smoothstep(0.48f, 1.0f, grad)) + float3(3.6f, 1.35f, 0.28f) * node;
             col = mix(col, flash_col, flash * 0.22f);
 
             float energy = (0.095f + 0.08f * u2 + 0.18f * node)
@@ -788,7 +792,7 @@ kernel void vfx_splat_orrery_a0(
 
             float fade = smoothstep(0.0f, 0.12f, s) * (1.0f - smoothstep(0.84f, 1.0f, s));
             float glint = 0.65f + 0.35f * sin(t * 5.0f + float(li & 255u) * 0.41f);
-            float3 col = mix(float3(2.35f, 1.45f, 0.48f), float3(0.55f, 2.05f, 3.40f), smoothstep(0.35f, 0.92f, s));
+            float3 col = mix(float3(2.25f, 1.18f, 0.30f), float3(2.85f, 0.18f, 0.05f), smoothstep(0.32f, 0.90f, s));
             rgb_hdr = col * (fade * glint * (0.48f + 0.9f * sw_boost + 0.45f * flash) * norm_a0);
             r_world = mix(0.042f, 0.068f, u2);
         }
@@ -1482,7 +1486,7 @@ kernel void vfx_emit_a1_gpu(
                     inh    = 0.35f;
                     break;
                 case VFX_EVT_FIREWORK:
-                    kind   = ((ev.seed & 1u) != 0u) ? VFX_SPLAT_CYAN : VFX_SPLAT_GOLD;
+                    kind   = ((ev.seed & 1u) != 0u) ? VFX_SPLAT_CRIMSON : VFX_SPLAT_GOLD;
                     dir    = vfx_sample_unit_sphere(u0, u1);
                     spd    = mix(6.0f, 18.0f, u2) * es;
                     life_s = mix(0.60f, 1.60f, u3);

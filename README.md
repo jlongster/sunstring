@@ -1,6 +1,13 @@
-# bow (v4)
+# bow (v5)
 
 A native 120 FPS first-person golden-hour alpine valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
+
+## What's in v5
+
+- **GPU-Baked PBR & Sky IBL (`PbrTexBank`):** Single-command-buffer boot bake from `pbr.metallib` producing 14 mipmapped 1024² PBR materials (`pbrAlbedoAo` sRGB view + `pbrNrmRh`), 4 mipmapped 512² foliage cards (`folAlbedoA` + `folNrmRt`), a 512² micro-detail normal/roughness/AO map, a 256² GGX split-sum BRDF LUT, a 128² 6-mip prefiltered sky IBL cubemap, and 16× anisotropic filtering. Export an 8×5 PPM contact sheet with `--dump-pbr <path>`.
+- **UV-Mapped World Props, Foliage Cards & Lush Meadow (`WorldMeshBankV5`):** Tangent-framed 48 B `WorldVertV5` meshes split into opaque (backface-culled, full TBDR HSR) and alpha-cutout foliage card slices (double-sided, drawn after opaques with `_hdrTex.a = 0`), plus ~5,000 scattered meadow wildflowers, ~2,800 pond-shore reeds and tall-grass tufts, and **85,000** wind-swaying meadow grass blades (up from 45,000, denser near the clearing, path, and pond).
+- **Half-Res GTAO & Volumetric Sun Shafts (`post_gtao_vol.metal`):** Half-res `RG16Float` GTAO (3 slices × 4 steps + separable depth-aware bilateral blur, skipping the `z < 0.04` viewmodel) and quarter-res `RGBA16Float` shadow-mapped volumetric golden-hour sun shafts (16-step IGN raymarch + bilateral blur), synchronized via `_fAoVol` and composited in `P8`. Toggle with `--no-gtao` / `--no-vol`.
+- **ShaderForge Build, Disk Cache & Live Hot-Reload:** `tools/shader_abi_check.py` + `tools/shader_build.py` compile `bow`, `vfx`, `horde`, and `pbr` `.metallib`s plus `build/shaders.manifest.json`. At runtime, `ShaderPipeline` caches PSOs in `MTLBinaryArchive` under `~/Library/Caches/bow/shaders/`, specializes zero-cost debug views via `[[function_constant(10)]]` (press `B` to cycle `0..8`, or pass `--debug-view <0..10>`), and polls `.metal`/`.h` edits in windowed mode for live all-or-nothing hot-reload (disable with `--no-hot-reload`).
 
 ## What's in v4
 
@@ -23,7 +30,7 @@ cd ~/projects/blood-gpu-game/bow
 ./tools/build-mac.sh --run
 ```
 
-`build-mac.sh` compiles `bow.metallib`, `vfx.metallib`, `horde.metallib` (`horde_sim.metal` with `-fno-fast-math`), and `bow_mac` in parallel, then atomically moves each artifact into `build/`.
+`build-mac.sh` runs ShaderForge (`tools/shader_abi_check.py` + `tools/shader_build.py --out build`) to build `bow.metallib`, `vfx.metallib`, `horde.metallib`, `pbr.metallib`, and `shaders.manifest.json` in parallel with `bow_mac`, then atomically moves `bow_mac` (and `creatures.bcr`) into `build/`.
 
 ## Arrow Types
 
@@ -54,6 +61,7 @@ cd ~/projects/blood-gpu-game/bow
 - `0` — clear horde to 0
 - `M` — toggle weakpoint magnetism
 - `V` — toggle GPU VFX
+- `B` — cycle ShaderForge debug view (`0` Off, `1` Albedo, `2` Normal, `3` Roughness, `4` AO, `5` Shadow, `6` Lighting, `7` LOD, `8` Clusters)
 - `WASD` / Arrow keys — walk (`Shift` sprint, `Space` jump)
 - `G` — toggle **God Mode** free-fly (shows `[GOD]` in window title): `WASD` move, `Space` / `E` fly up, `C` / `Ctrl` fly down, `Shift` fast fly
 - `Mouse` — look (locks on focus/click)
@@ -87,7 +95,12 @@ Target rings score **10** (gold bullseye), **8** (crimson), **6** (slate), and *
 | `--bench` | Headless GPU-time benchmark (`p50`/`p95`/`p99`) |
 | `--bench-horde <csv>` | Sweep horde counts (e.g. `0,1k,5k,20k,50k,100k`), 15 warmup + `--frames` |
 | `--seed <n>` | Deterministic world seed (decimal or `0x` hex) |
-| `--shader <path>` | Override path to `bow.metallib` (or `.metal` source) |
+| `--debug-view <0..10>` | Start with shader debug view (`0` Off .. `8` Clusters, `9` Metallic, `10` Height) |
+| `--no-gtao` | Disable half-res GTAO pass (binds neutral `(1, 1000)` dummy) |
+| `--no-vol` | Disable volumetric sun-shaft pass (binds neutral `(0, 0, 0, 0)` dummy) |
+| `--no-hot-reload` | Disable ShaderForge live `.metal`/`.h` hot-reload polling in windowed mode |
+| `--dump-pbr <path>` | Bake PBR textures headless and write an 8×5 PPM (`P6`) contact sheet |
+| `--shader <path>` | Override path to `bow.metallib` |
 
 ## Headless & Tests
 
@@ -100,6 +113,24 @@ blood test --release bow_core
 ```
 
 ## Benchmarks (Apple M1 Pro, 16-core GPU, 1920×1080)
+
+### v5 (AAA PBR, Foliage Cards, 85k Grass, GTAO, Volumetrics, ShaderForge)
+
+Measured headless on **v5** (14×1024² PBR + 4×512² foliage cards + 85k grass + half-res GTAO + quarter-res volumetric sun shafts + 5/5 GPU BAT-skinned `creatures.bcr` + 35 sculpted platforms) with `--bench-horde 0,1k,5k,20k,50k,100k --frames 60 --width 1920 --height 1080` (15 warmup + 60 frames, `MTL_DEBUG_LAYER` off, Blood 0.0.21, Metal 3.2):
+
+| Config | Alive | VFX | p50 (ms) | p95 (ms) | p99 (ms) | Implied FPS | `budget_q` | `lod_bias` | VRAM (MB) |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `0` | 0 | on | 11.311 | 11.416 | 11.636 | 88.4 | 0.150 | 0.650 | 325.6 |
+| `1k` | 1,000 | on | 12.037 | 12.072 | 12.098 | 83.1 | 0.150 | 0.650 | 325.6 |
+| `5k` | 5,000 | on | 12.295 | 12.332 | 12.368 | 81.3 | 0.150 | 0.650 | 325.6 |
+| `20k` | 20,000 | on | 13.194 | 13.345 | 13.415 | 75.8 | 0.150 | 0.650 | 325.6 |
+| `50k` | 50,000 | on | 14.844 | 15.017 | 15.094 | 67.4 | 0.150 | 0.650 | 325.6 |
+| `100k` | 100,000 | on | 17.519 | 17.646 | 17.703 | 57.1 | 0.150 | 0.650 | 325.6 |
+
+- **PBR texture cache (`PbrTexBank`, 163.00 MB VRAM):** cold GPU bake `10,901.5 ms` wall (`964.1 ms` GPU across 21 CBs, max CB `209.7 ms`, cache save `231.5 ms`); warm disk-cache HIT `35.3–53.1 ms` wall (`4.1–5.8 ms` GPU).
+- **ShaderForge (`tools/shader_build.py`, 14 TUs / 4 metallibs):** cold `3,440.3 ms` (`0/14` `.air` hits, 4 linked); 1-TU incremental `1,935.6 ms` (`13/14` hits, 1 linked); warm `530.9 ms` (`14/14` hits, 0 linked, 4 unchanged).
+
+### v4 Baseline
 
 Measured headless on **v4** (5/5 GPU BAT-skinned `creatures.bcr` + 35 elevated platforms) with `--bench-horde 0,1k,5k,20k,50k,100k --frames 60 --width 1920 --height 1080` (15 warmup + 60 frames, `MTL_DEBUG_LAYER` off, Blood 0.0.21, Metal 3.2):
 

@@ -21,8 +21,8 @@
  * ============================================================================ */
 
 constant float3 kVfxSunColor = float3(3.25f, 1.98f, 0.92f);
-constant float3 kVfxSkyColor = float3(0.18f, 0.25f, 0.48f);
-constant float3 kVfxGndColor = float3(0.20f, 0.14f, 0.085f);
+constant float3 kVfxSkyColor = float3(0.22f, 0.14f, 0.20f);
+constant float3 kVfxGndColor = float3(0.18f, 0.10f, 0.06f);
 
 /* Regular octagon circumscribing the unit disk, strictly inside [-1, 1]^2.
  * TriangleStrip order (all 6 triangles strictly CCW, area = 3.3137 vs 4.0). */
@@ -53,8 +53,8 @@ inline float4 vfx_eval_fog(float3 wp, float3 cam_pos, float3 sun_dir) {
     float fog = clamp(d_fog * 0.80f + h_fog, 0.0f, 0.86f);
 
     float sun_amt = max(dot(rd, sun_dir), 0.0f);
-    float3 cool_haze = float3(0.32f, 0.28f, 0.44f);
-    float3 warm_haze = float3(1.18f, 0.66f, 0.30f);
+    float3 cool_haze = float3(0.26f, 0.17f, 0.23f);
+    float3 warm_haze = float3(1.18f, 0.60f, 0.24f);
     float3 fog_col = mix(cool_haze, warm_haze, pow(sun_amt, 2.2f) * 0.78f + 0.14f);
     return float4(fog_col, fog);
 }
@@ -242,8 +242,13 @@ vertex A2SparkOut vfx_a2_spark_vs(
     float twinkle = 0.86f + 0.14f * sin(frame.time * 19.0f + float(seed) * 0.73f);
 
     float3 emit = vfx_unpack_rgb9e5(s.emit_rgb9e5);
-    /* Subtle cooling shift from white-hot to deeper amber/tint late in life */
-    float3 cool = mix(float3(1.0f), float3(1.0f, 0.58f, 0.28f), smoothstep(0.45f, 1.0f, u_age));
+    /* Remap legacy cyan-blue vortex/orrery death sparks into eclipse blood-crimson/ember */
+    if (emit.b > emit.r * 1.6f && emit.g > emit.r * 1.2f) {
+        float pk = max(emit.b, emit.g);
+        emit = float3(pk * 1.05f, pk * 0.20f, pk * 0.08f);
+    }
+    /* Subtle cooling shift from white-hot to deeper crimson-amber late in life */
+    float3 cool = mix(float3(1.0f), float3(1.0f, 0.42f, 0.14f), smoothstep(0.45f, 1.0f, u_age));
 
     o.pos      = c_end;
     o.local_px = float2(is_head * len_px + end_sgn * r_quad_px, side * r_quad_px);
@@ -645,29 +650,36 @@ fragment half4 vfx_a4_mesh_fs(
     float3 extra_diff = float3(0.0f);
 
     if (arch == VFX_MESH_CRYSTAL) {
-        albedo = max(in.tint, float3(0.18f, 0.28f, 0.45f)) * (0.85f + 0.30f * fbm);
+        /* Dark blood-garnet / eclipse-crimson shards (remap any legacy cyan-blue tint) */
+        float3 ct = in.tint;
+        if (ct.b > ct.r * 1.15f) {
+            float pk = max(ct.b, ct.g);
+            ct = float3(pk * 0.72f, pk * 0.06f, pk * 0.12f);
+        }
+        albedo = max(ct, float3(0.08f, 0.012f, 0.018f)) * (0.82f + 0.32f * fbm);
         spec_pow = 96.0f;
-        spec_str = 0.95f;
+        spec_str = 0.90f;
         float back = pow(saturate(dot(-v, sun_dir)), 3.0f);
-        emit = albedo * (0.35f + 1.15f * fres + 0.65f * back) * (0.45f + 1.8f * in.heat);
+        float3 glow_col = mix(float3(1.8f, 0.10f, 0.04f), float3(3.2f, 0.72f, 0.10f), saturate(in.heat));
+        emit = mix(albedo * 1.6f, glow_col, 0.55f) * (0.28f + 1.10f * fres + 0.60f * back) * (0.35f + 1.65f * in.heat);
     } else if (arch == VFX_MESH_ROCK) {
         albedo = in.tint * (0.76f + 0.44f * fbm);
         spec_pow = 10.0f;
         spec_str = 0.06f;
     } else if (arch == VFX_MESH_OBSIDIAN) {
-        float3 obs_base = float3(0.022f, 0.024f, 0.036f);
+        float3 obs_base = float3(0.015f, 0.012f, 0.014f);
         albedo = mix(obs_base, obs_base * (0.5f + 1.5f * in.tint), 0.65f) * (0.82f + 0.36f * fbm);
         spec_pow = 72.0f;
         spec_str = 0.78f;
-        /* Glowing ember-heat cracks along Worley F1 seams + recessed vertex AO */
+        /* Glowing blood-crimson / molten-amber cracks along Worley F1 seams + recessed vertex AO */
         if (in.heat > 0.01f) {
             float seam = 1.0f - smoothstep(0.05f, 0.28f, wor);
             float crevice = saturate((1.0f - in.ao) * 1.45f);
             float crack = saturate(seam * 0.85f + crevice * 0.55f);
             float pulse = 0.88f + 0.12f * sin(frame.time * 9.0f + float(seed));
             float hv = in.heat * crack * pulse;
-            float3 ember_col = mix(float3(2.8f, 0.42f, 0.06f), float3(6.5f, 3.8f, 1.4f), saturate(hv * 1.2f));
-            emit += ember_col * (hv * 2.4f) + float3(1.6f, 0.35f, 0.08f) * (fres * in.heat * 0.9f);
+            float3 ember_col = mix(float3(3.2f, 0.18f, 0.03f), float3(6.8f, 2.9f, 0.65f), saturate(hv * 1.2f));
+            emit += ember_col * (hv * 2.4f) + float3(2.0f, 0.14f, 0.03f) * (fres * in.heat * 0.9f);
         }
     } else {
         /* VFX_MESH_LEAF: wrapped diffuse + backlit golden translucency */
@@ -899,14 +911,30 @@ vertex A5RibbonOut vfx_a5_ribbon_vs(
     float3 wp = p + binorm * (side * hw_d);
     float4 t1 = vfx_unpack_rgba8(n1.tint_rgba8);
     float4 t2 = vfx_unpack_rgba8(n2.tint_rgba8);
+    float4 tint = mix(t1, t2, u);
+    uint out_kind = kind;
+    if (strip_idx < VFX_A5_ORRERY_RIBBONS) {
+        /* 12 Orrery L4 orbiting ribbons: smoldering crimson-gold & tarnished-amber */
+        uint m = strip_idx % 3u;
+        if (m == 0u) {
+            tint = float4(1.00f, 0.56f, 0.12f, tint.a);
+            out_kind = VFX_RAMP_GOLD_EMBER | 0x100u;
+        } else if (m == 1u) {
+            tint = float4(1.00f, 0.14f, 0.04f, tint.a);
+            out_kind = VFX_RAMP_CRIMSON | 0x100u;
+        } else {
+            tint = float4(0.88f, 0.24f, 0.08f, tint.a);
+            out_kind = VFX_RAMP_VIOLET_CYAN | 0x100u;
+        }
+    }
 
     o.pos     = vp_m * float4(wp, 1.0f);
     o.uv      = float2(mix(n1.pos_arc.w, n2.pos_arc.w, u), side);
     o.u_strip = u_strip;
     o.u_age   = u_age;
     o.energy  = energy * cov * near_fade * (1.0f - u_age * u_age);
-    o.tint    = mix(t1, t2, u);
-    o.kind    = kind;
+    o.tint    = tint;
+    o.kind    = out_kind;
     return o;
 }
 
@@ -938,17 +966,25 @@ fragment half4 vfx_a5_ribbon_fs(
     float erode = smoothstep(0.18f, 1.0f, tail) * 0.78f;
     float mask = smoothstep(erode, erode + 0.26f, n * (1.0f - 0.50f * y) + 0.32f * (1.0f - erode));
 
+    bool is_orrery = (in.kind & 0x100u) != 0u;
     uint ramp_row = in.kind & (VFX_RAMP_H - 1u);
     float2 ruv = float2(saturate(0.35f + 0.65f * (1.0f - y)), (float(ramp_row) + 0.5f) * (1.0f / float(VFX_RAMP_H)));
     float3 rc = float3(ramp_tex.sample(lin_clamp, ruv).rgb);
 
-    float3 base_col = in.tint.rgb * mix(float3(1.0f), rc, 0.30f);
-    float3 core_col = mix(base_col, float3(1.0f, 0.98f, 0.94f), 0.78f);
-    float3 rgb = (core_col * (core * 4.2f) + base_col * (mid * 1.45f + halo * 0.70f))
-               * (edge * mask * in.energy * max(in.tint.a, 0.0f));
+    float ta = max(in.tint.a, 0.0f);
+    float3 base_col = in.tint.rgb * mix(float3(1.0f), rc, is_orrery ? 0.42f : 0.30f);
+    float3 core_col = is_orrery
+        ? mix(base_col, float3(1.0f, 0.84f, 0.52f), 0.62f)
+        : mix(base_col, float3(1.0f, 0.98f, 0.94f), 0.78f);
+    float3 rgb = (core_col * (core * (is_orrery ? 3.8f : 4.2f)) + base_col * (mid * 1.55f + halo * 0.75f))
+               * (edge * mask * in.energy * ta);
 
-    /* Unsorted A5: additive inside PMA (a = 0) prevents overlap seams. */
-    return half4(half3(clamp(rgb, 0.0f, 48.0f)), 0.0h);
+    /* Subtle dark-smoke backing on Orrery orbiting ribbons (PMA, RGB-only writeMask preserves _hdrTex.a). */
+    float smoke_a = is_orrery
+        ? clamp((mid * 0.22f + halo * 0.36f) * edge * mask * saturate(in.energy * 0.65f) * ta, 0.0f, 0.28f)
+        : 0.0f;
+    rgb += float3(0.018f, 0.004f, 0.004f) * smoke_a;
+    return half4(half3(clamp(rgb, 0.0f, 48.0f)), half(smoke_a));
 }
 
 /* ============================================================================
@@ -1061,32 +1097,32 @@ fragment half4 vfx_a5_bolt_fs(
     float dist = length(float2(in.local_px.x - cx, in.local_px.y));
     float rn = dist / max(r_h, 1e-3f);
 
-    /* Blazing core + electric inner sheath + wide outer halo */
-    float core  = exp2(-6.2f * rn * rn);
+    /* Razor-sharp incandescent white-gold core + fierce crimson/amber dragon-lightning halo */
+    float core  = exp2(-7.8f * rn * rn);
     float inner = exp2(-1.65f * rn * rn);
-    float halo  = exp2(-0.38f * rn * rn) * 0.42f;
+    float halo  = exp2(-0.38f * rn * rn) * 0.46f;
     float win   = 1.0f - smoothstep(r_quad * 0.65f, r_quad, dist);
 
-    float3 core_col  = float3(8.5f, 10.5f, 13.0f);
-    float3 inner_col = float3(2.2f, 5.8f, 9.0f);   /* SYNTHESIS §7 Orrery arc cyan */
-    float3 halo_col  = float3(0.48f, 0.22f, 2.35f); /* violet-blue halo */
-    uint ramp_row = VFX_RAMP_VIOLET_CYAN;
+    float3 core_col  = float3(13.5f, 11.4f, 7.6f);
+    float3 inner_col = float3(7.4f, 1.45f, 0.18f);  /* molten-amber / scarlet sheath */
+    float3 halo_col  = float3(2.8f, 0.14f, 0.05f);  /* blood-crimson halo */
+    uint ramp_row = VFX_RAMP_CRIMSON;
 
     uint p = in.pal & 3u;
     if (p == 1u) {
-        core_col  = float3(12.0f, 10.2f, 7.2f);
-        inner_col = float3(5.2f, 2.4f, 0.45f);
-        halo_col  = float3(1.8f, 0.48f, 0.10f);
+        core_col  = float3(14.0f, 12.2f, 8.6f);
+        inner_col = float3(6.8f, 2.85f, 0.42f);
+        halo_col  = float3(2.4f, 0.38f, 0.07f);
         ramp_row  = VFX_RAMP_GOLD_EMBER;
     } else if (p == 2u) {
-        core_col  = float3(9.5f, 9.0f, 13.5f);
-        inner_col = float3(1.4f, 3.8f, 8.2f);
-        halo_col  = float3(0.85f, 0.16f, 2.8f);
+        core_col  = float3(13.0f, 10.6f, 6.8f);
+        inner_col = float3(7.8f, 0.95f, 0.14f);
+        halo_col  = float3(2.6f, 0.09f, 0.16f);
         ramp_row  = VFX_RAMP_VIOLET_CYAN;
     } else if (p == 3u) {
-        core_col  = float3(12.0f, 8.5f, 7.0f);
-        inner_col = float3(6.2f, 1.1f, 0.65f);
-        halo_col  = float3(1.9f, 0.15f, 0.45f);
+        core_col  = float3(13.5f, 10.2f, 6.6f);
+        inner_col = float3(7.6f, 0.72f, 0.12f);
+        halo_col  = float3(2.5f, 0.08f, 0.08f);
         ramp_row  = VFX_RAMP_CRIMSON;
     }
 

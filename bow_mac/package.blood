@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: ["bow_*", "vfx_*", "horde_*"]
         macos: Link {
-            c_sources: ["mac/host_mac.m", "mac/vfx_mac.m", "mac/orrery_mesh.m", "mac/horde_host.m", "mac/enemy_meshes.m", "mac/platform_mesh.m", "mac/creature_pack.m"]
+            c_sources: ["mac/host_mac.m", "mac/vfx_mac.m", "mac/orrery_mesh.m", "mac/horde_host.m", "mac/enemy_meshes.m", "mac/platform_mesh.m", "mac/creature_pack.m", "mac/pbr_textures.m", "mac/world_meshes_v5.m", "mac/shader_pipeline.m"]
             include_dirs: ["mac"]
             c_flags: ["-std=c23", "-fobjc-arc", "-O3", "-Wall", "-Wextra", "-Werror"]
             frameworks: ["AppKit", "Metal", "QuartzCore", "CoreVideo", "CoreGraphics", "Foundation"]

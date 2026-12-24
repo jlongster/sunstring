@@ -211,6 +211,12 @@ typedef struct BowConfig {
     float cam_y;                                                                /* 120 */
     uint32_t reserved_v4;                                                       /* 124 */
     const char *creatures_path;                                                 /* 128 */
+    /* v5 fields (136..159) */
+    uint32_t debug_view;                                                        /* 136: 0..10 */
+    uint32_t no_gtao;                                                           /* 140 */
+    uint32_t no_vol;                                                            /* 144 */
+    uint32_t no_hot_reload;                                                     /* 148 */
+    const char *dump_pbr_path;                                                  /* 152 */
 } BowConfig;
 
 int32_t bow_mac_run(const BowConfig *cfg);
@@ -272,7 +278,7 @@ BOW_SA(sizeof(BowV3ShadeParams) == 16 && _Alignof(BowV3ShadeParams) == 4, "BowV3
 BOW_SA(sizeof(BowArrow) == 48 && _Alignof(BowArrow) == 4, "BowArrow size/align");
 BOW_SA(sizeof(BowEvent) == 32 && _Alignof(BowEvent) == 4, "BowEvent size/align");
 BOW_SA(sizeof(BowPlatform) == 48 && _Alignof(BowPlatform) == 4, "BowPlatform size/align");
-BOW_SA(sizeof(BowConfig) == 136 && _Alignof(BowConfig) == 8, "BowConfig size/align");
+BOW_SA(sizeof(BowConfig) == 160 && _Alignof(BowConfig) == 8, "BowConfig size/align");
 BOW_SA(offsetof(BowInput, reserved0) == 12 && offsetof(BowInput, buttons) == 16 && offsetof(BowInput, height) == 24, "BowInput offsets");
 BOW_SA(offsetof(BowProp, yaw) == 16 && offsetof(BowProp, kind) == 20 && offsetof(BowProp, radius) == 28, "BowProp offsets");
 BOW_SA(offsetof(BowFrame, inv_view_proj) == 64 && offsetof(BowFrame, light_view_proj) == 128, "BowFrame mat offsets");
@@ -293,6 +299,7 @@ BOW_SA(offsetof(BowConfig, horde_count) == 72 && offsetof(BowConfig, no_vfx) == 
 BOW_SA(offsetof(BowPlatform, hx) == 16 && offsetof(BowPlatform, kind) == 28 && offsetof(BowPlatform, launch_vy) == 32 && offsetof(BowPlatform, flags) == 44, "BowPlatform offsets");
 BOW_SA(offsetof(BowConfig, native_res) == 88 && offsetof(BowConfig, arrow_kind) == 92 && offsetof(BowConfig, demo_orrery) == 96 && offsetof(BowConfig, demo_blast) == 100 && offsetof(BowConfig, bench_horde_csv) == 104, "BowConfig v3 offsets b");
 BOW_SA(offsetof(BowConfig, god_mode) == 112 && offsetof(BowConfig, has_cam3) == 116 && offsetof(BowConfig, cam_y) == 120 && offsetof(BowConfig, reserved_v4) == 124 && offsetof(BowConfig, creatures_path) == 128, "BowConfig v4 offsets");
+BOW_SA(offsetof(BowConfig, debug_view) == 136 && offsetof(BowConfig, no_gtao) == 140 && offsetof(BowConfig, no_vol) == 144 && offsetof(BowConfig, no_hot_reload) == 148 && offsetof(BowConfig, dump_pbr_path) == 152, "BowConfig v5 offsets");
 #undef BOW_SA
 
 #endif /* BOW_HOST_MAC_H */

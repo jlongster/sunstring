@@ -27,11 +27,19 @@ constant float kArchX         = 0.0f;
 constant float kArchZ         = -48.0f;
 constant float kPondX         = -11.0f;
 constant float kPondZ         = -6.0f;
-constant float kWalkRadius    = 114.0f;
+constant float kSeedMaxRadius = 112.0f;
+constant float kSeedMaxHeight = 20.0f;
+constant float kSeedMaxSlope  = 0.75f;
 constant float kWorldClamp    = 124.0f;
 constant float kSpawnMinDist  = 18.0f;
 constant float kGravity       = 18.0f;
 constant float kMaxSpeedClamp = 120.0f;
+
+/* v5: Blight Beetle (HORDE_ARCH_BEARER = 3) is a 6-legged ground scuttler, not the
+ * old v3 hovering Rift Bearer; keep all non-flying archetypes flush on ground_h. */
+inline float horde_effective_hover_y(uint arch, HordeArchSpec spec) {
+    return (spec.is_flying != 0u && arch == HORDE_ARCH_MANTA) ? spec.hover_y : 0.0f;
+}
 
 /* Colossus breakable crystal part_ids (5, 6, 7 -> mask 0xE0). */
 constant uint kColossusCrystalFirst = 5u;
@@ -510,16 +518,25 @@ inline void horde_seed_one_enemy(
     float u_b     = horde_u01(h3);
     float u_scale = horde_u01(horde_pcg_hash(h3 ^ 0x27D4EB2Du));
 
-    /* Archetype mix (SYNTHESIS §8) with graceful Colossus cap at huge counts. */
-    float col_p = min(0.004f, 36.0f / float(max(total_count, 1u)));
+    /* v5 balanced heroic mix: ~82% Ash-Wolf (0), ~12% Hollow Wendigo (1),
+     * ~3.8% Gale Wyvern (2), ~1.8% Blight Beetle (3), ~0.4% Elder Behemoth (4),
+     * with Behemoths strictly capped at min(max(2, N/400), 18) and spaced evenly
+     * across [0, total_count) so they spread across squads and survive the vanguard prefix. */
+    uint col_cap = (total_count >= 200u) ? min(max(2u, total_count / 400u), 18u) : 0u;
+    uint col_stride = (col_cap > 0u) ? max(total_count / col_cap, 1u) : 1u;
+    uint col_off = col_stride >> 1u;
+    bool is_col = (col_cap > 0u)
+               && (idx >= col_off)
+               && (((idx - col_off) % col_stride) == 0u)
+               && (((idx - col_off) / col_stride) < col_cap);
     uint arch = HORDE_ARCH_SKITTERER;
-    if ((total_count >= 200u && idx < 2u) || u_arch >= (1.0f - col_p)) {
+    if (is_col) {
         arch = HORDE_ARCH_COLOSSUS;
-    } else if (u_arch >= 0.955f) {
+    } else if (u_arch >= 0.982f) {
         arch = HORDE_ARCH_BEARER;
-    } else if (u_arch >= 0.905f) {
+    } else if (u_arch >= 0.944f) {
         arch = HORDE_ARCH_MANTA;
-    } else if (u_arch >= 0.820f) {
+    } else if (u_arch >= 0.824f) {
         arch = HORDE_ARCH_STALKER;
     }
 
@@ -577,7 +594,7 @@ inline void horde_seed_one_enemy(
         /* Scenic ground/hovering wave with deterministic SDF/pond/player rejection. */
         uint h_try = h2 ^ 0xA5A5A5A5u;
         float final_h = 0.0f;
-        for (uint attempt = 0u; attempt < 6u; ++attempt) {
+        for (uint attempt = 0u; attempt < 8u; ++attempt) {
             float ta = (attempt == 0u) ? u_a : horde_u01(h_try);
             h_try = horde_pcg_hash(h_try + 17u);
             float tb = (attempt == 0u) ? u_b : horde_u01(h_try);
@@ -626,10 +643,10 @@ inline void horde_seed_one_enemy(
                 }
             }
 
-            /* Keep inside walkable valley bowl. */
+            /* Keep inside scenic walkable valley & lower foothills (r <= 112 m). */
             float rl = length(xz);
-            if (rl > kWalkRadius) {
-                xz *= (kWalkRadius / rl);
+            if (rl > kSeedMaxRadius) {
+                xz *= (kSeedMaxRadius / rl);
             }
 
             /* Push outside 18 m player safety bubble. */
@@ -663,20 +680,44 @@ inline void horde_seed_one_enemy(
             dl = length(dp);
             final_h = ts.x;
 
+            /* Reject steep outer cliffs & high peaks (r <= 112 m, ground_h <= 20 m). */
+            const float se = 1.5f;
+            float hx = terrain_sdf.sample(linear_clamp, horde_world_to_uv(xz + float2(se, 0.0f)), level(0.0f)).x
+                     - terrain_sdf.sample(linear_clamp, horde_world_to_uv(xz - float2(se, 0.0f)), level(0.0f)).x;
+            float hz = terrain_sdf.sample(linear_clamp, horde_world_to_uv(xz + float2(0.0f, se)), level(0.0f)).x
+                     - terrain_sdf.sample(linear_clamp, horde_world_to_uv(xz - float2(0.0f, se)), level(0.0f)).x;
+            float slope = length(float2(hx, hz)) * (0.5f / se);
+
             bool ok_sdf   = (ts.y >= need_sdf);
             bool ok_water = (ts.x >= frame.water_y - 0.05f);
             bool ok_play  = (dl >= kSpawnMinDist + r);
-            if (ok_sdf && ok_water && ok_play) {
+            bool ok_elev  = (ts.x <= kSeedMaxHeight) && (slope <= kSeedMaxSlope) && (length(xz) <= kSeedMaxRadius);
+            if (ok_sdf && ok_water && ok_play && ok_elev) {
                 break;
             }
         }
 
-        /* Final hard clamp against player bubble, platform/obstacle SDF, and arena boundary. */
+        /* Pull any stubborn cliff/rim fallback inward toward the walkable valley floor. */
+        {
+            const float2 valley_c = float2(0.0f, -24.0f);
+            float rl_f = length(xz);
+            if (rl_f > kSeedMaxRadius) {
+                xz *= (kSeedMaxRadius / rl_f);
+            }
+            float4 ts_e = terrain_sdf.sample(linear_clamp, horde_world_to_uv(xz), level(0.0f));
+            for (uint it = 0u; it < 5u && (ts_e.x > kSeedMaxHeight || length(xz) > kSeedMaxRadius); ++it) {
+                xz = mix(valley_c, xz, 0.78f);
+                ts_e = terrain_sdf.sample(linear_clamp, horde_world_to_uv(xz), level(0.0f));
+            }
+        }
+
+        /* Final hard clamp against player bubble, platform/obstacle SDF, and valley boundary. */
         float2 dp = xz - player_xz;
         float  dl = length(dp);
         if (dl < kSpawnMinDist + r) {
             xz = player_xz + horde_safe_norm2(dp, float2(0.0f, -1.0f)) * (kSpawnMinDist + r + 0.5f);
-            xz = clamp(xz, float2(-120.0f), float2(120.0f));
+            float rl_p = length(xz);
+            if (rl_p > kSeedMaxRadius) xz *= (kSeedMaxRadius / rl_p);
         }
         {
             float  need_sdf = r + 0.8f;
@@ -687,13 +728,14 @@ inline void horde_seed_one_enemy(
                           ? normalize(g)
                           : horde_safe_norm2(xz - player_xz, float2(1.0f, 0.0f));
                 xz += gn * (need_sdf - ts_f.y + 0.20f);
-                xz = clamp(xz, float2(-120.0f), float2(120.0f));
+                float rl_s = length(xz);
+                if (rl_s > kSeedMaxRadius) xz *= (kSeedMaxRadius / rl_s);
                 ts_f = terrain_sdf.sample(linear_clamp, horde_world_to_uv(xz), level(0.0f));
             }
             final_h = ts_f.x;
         }
 
-        y = final_h + spec.hover_y;
+        y = final_h + horde_effective_hover_y(arch, spec);
         if (init_state == AI_STATE_SPAWN_DROP) {
             y = final_h + 14.0f + u_b * 14.0f;
             init_vel = float3(0.0f, -2.0f, 0.0f);
@@ -820,7 +862,7 @@ kernel void horde_apply_deltas(
                     if (py < -999.0f) {
                         float4 ts = terrain_sdf.sample(
                             linear_clamp, horde_world_to_uv(float2(cmd.px, cmd.pz)), level(0.0f));
-                        py = ts.x + spec.hover_y;
+                        py = ts.x + horde_effective_hover_y(arch, spec);
                     }
 
                     cull[slot].pos_r = float4(cmd.px, py, cmd.pz, spec.radius * scale);
@@ -983,7 +1025,7 @@ kernel void horde_apply_deltas(
                     if (py < -999.0f) {
                         float4 ts = terrain_sdf.sample(
                             linear_clamp, horde_world_to_uv(float2(cmd.px, cmd.pz)), level(0.0f));
-                        py = ts.x + arch_specs[u.arch].hover_y;
+                        py = ts.x + horde_effective_hover_y(u.arch, arch_specs[u.arch]);
                     }
                     cull[slot].pos_r.xyz = float3(cmd.px, py, cmd.pz);
                     u.yaw = cmd.pw;
@@ -1615,7 +1657,7 @@ kernel void horde_step(
                 if (in_vortex && !doomed) ev_mask |= (1u << kEvVortex);
                 if (!in_vortex && u.state == AI_STATE_VORTEX_PULL) ev_mask |= (1u << kEvVortexEnd);
                 if (!is_flying && (u.state == AI_STATE_SPAWN_DROP || u.state == AI_STATE_AIRBORNE) &&
-                    pos.y <= ground_h + spec.hover_y + 0.15f && v3.y <= 0.5f) {
+                    pos.y <= ground_h + horde_effective_hover_y(arch, spec) + 0.15f && v3.y <= 0.5f) {
                     ev_mask |= (1u << kEvLanded);
                 }
                 if (is_flying && u.state == AI_STATE_SPAWN_DROP &&
@@ -1897,10 +1939,11 @@ kernel void horde_step(
                         ts2 = terrain_sdf.sample(linear_clamp, horde_world_to_uv(pos.xz), level(0.0f));
                     }
 
-                    float hover_bob = (spec.hover_y > 0.05f)
+                    float eff_hover = horde_effective_hover_y(arch, spec);
+                    float hover_bob = (eff_hover > 0.05f)
                                     ? (sin(batch_hdr.sim_time * 2.4f + seed_ang) * 0.22f)
                                     : 0.0f;
-                    float floor_y = ts2.x + spec.hover_y + hover_bob;
+                    float floor_y = ts2.x + eff_hover + hover_bob;
                     if (ballistic) {
                         if (pos.y < floor_y) {
                             pos.y = floor_y;

@@ -901,24 +901,25 @@ static inline MatSample eval_moss(float2 uv) {
     float swell = pbr_fbm_p(w2, 7, 3, 2069u, 0.55f);
 
     /* 2. Three overlapping scales of soft rounded puffy mounds (NO Voronoi borders!). */
-    float2 m1 = moss_mounds_p(w1, 4,  2081u, 0.62f, 1.02f, 0.52f, 1.00f, 0.18f, 0.90f);
-    float2 m2 = moss_mounds_p(w2, 9,  2113u, 0.55f, 0.96f, 0.45f, 0.96f, 0.15f, 0.92f);
-    float2 m3 = moss_mounds_p(w3, 20, 2153u, 0.50f, 0.90f, 0.40f, 0.92f, 0.12f, 0.94f);
+    float2 m1 = moss_mounds_p(w1, 4,  2081u, 0.58f, 0.98f, 0.50f, 1.00f, 0.14f, 0.88f);
+    float2 m2 = moss_mounds_p(w2, 9,  2113u, 0.52f, 0.92f, 0.45f, 0.98f, 0.12f, 0.90f);
+    float2 m3 = moss_mounds_p(w3, 19, 2153u, 0.48f, 0.88f, 0.40f, 0.94f, 0.10f, 0.92f);
 
     /* Coalesce broad hummocks & fluffy sub-cushions, leaving soft irregular hollows. */
-    float bed = 0.24f * macro
-              + 0.14f * swell
-              + 0.42f * m1.x
-              + 0.28f * m2.x * (0.42f + 0.58f * m1.x)
-              + 0.18f * m3.x * (0.35f + 0.65f * max(m1.x, m2.x));
+    float bed = 0.18f * macro
+              + 0.10f * swell
+              + 0.46f * m1.x
+              + 0.32f * m2.x * (0.38f + 0.62f * m1.x)
+              + 0.20f * m3.x * (0.32f + 0.68f * max(m1.x, m2.x));
     bed = clamp(bed, 0.0f, 1.0f);
 
-    /* 3. Dense fine velvety micro-tuft & gametophyte pile noise. */
-    PbrVoronoi t1 = pbr_voronoi_fast_p(w3, 44, 2203u, 0.90f);
+    /* 3. Dense fine velvety micro-tuft & gametophyte pile noise (gentle warp so tufts stay plush, not streaked). */
+    float2 wt = pbr_warp2_p(uv, 12, 2179u, 0.014f, 2);
+    PbrVoronoi t1 = pbr_voronoi_fast_p(wt, 46, 2203u, 0.90f);
     float tuft1   = 1.0f - smoothstep(0.0f, 0.78f, t1.f1);
-    tuft1         = powr(max(tuft1, 0.0f), 0.65f);
+    tuft1         = powr(max(tuft1, 0.0f), 0.62f);
 
-    PbrVoronoi t2 = pbr_voronoi_fast_p(w3, 92, 2243u, 0.90f);
+    PbrVoronoi t2 = pbr_voronoi_fast_p(wt, 96, 2243u, 0.90f);
     float tuft2   = 1.0f - smoothstep(0.0f, 0.80f, t2.f1);
 
     float fuzz1 = pbr_vnoise_p(uv, 160, 2293u);

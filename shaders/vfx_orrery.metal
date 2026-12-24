@@ -6,9 +6,9 @@
  *   - L1 opaque: 3 counter-rotating gimbal rings (R = 6.5, 4.9, 3.4 m,
  *     tilts +28° / -52° / +74°), 24 orbiting shards, 2 polar spires,
  *     R_eh = 1.55 m parallax-void singularity sphere with razor-bright photon
- *     ring Fresnel, engraved glowing gold/cyan rune seams. Writes a = 0.0h.
+ *     ring Fresnel, engraved glowing crimson/amber rune seams. Writes a = 0.0h.
  *   - L1/L6 shell: photon-ring Fresnel corona (R_ph = 1.68 m) and eclipse-veil
- *     sky darkening shell (flags & 1, T ≈ 0.35; draw with cullMode = Front so
+ *     sky darkening shell (flags & 1, T ≈ 0.16; draw with cullMode = Front so
  *     only the sky behind the Orrery is darkened).
  *   - L8 god rays: 540p scissor-bounded 12-tap IGN-jittered radial march gated
  *     by _depthTex >= z_core so the rotating rings carve live shafts.
@@ -19,17 +19,17 @@
 #include "vfx_common.h"
 
 constant float3 kOrrSunColor = float3(3.25f, 1.98f, 0.92f);
-constant float3 kOrrSkyColor = float3(0.18f, 0.25f, 0.48f);
-constant float3 kOrrGndColor = float3(0.20f, 0.14f, 0.085f);
+constant float3 kOrrSkyColor = float3(0.22f, 0.13f, 0.20f);
+constant float3 kOrrGndColor = float3(0.18f, 0.10f, 0.06f);
 
-/* SYNTHESIS.md §7 split-complementary pre-AgX linear HDR palette */
-constant float3 kOrrVoid     = float3(0.002f, 0.001f, 0.006f);
-constant float3 kOrrObsidian = float3(0.022f, 0.024f, 0.036f);
-constant float3 kOrrGold     = float3(0.86f,  0.58f,  0.16f);
-constant float3 kOrrPhoton   = float3(6.5f,   5.2f,   3.6f);
-constant float3 kOrrAmber    = float3(3.4f,   1.15f,  0.18f);
-constant float3 kOrrCyan     = float3(0.15f,  2.2f,   3.6f);
-constant float3 kOrrViolet   = float3(0.35f,  0.12f,  1.8f);
+/* Dark-fantasy eclipse pre-AgX linear HDR palette (obsidian / antique-gold / blood-crimson) */
+constant float3 kOrrVoid     = float3(0.0004f, 0.0001f, 0.0006f);
+constant float3 kOrrObsidian = float3(0.014f,  0.011f,  0.013f);
+constant float3 kOrrGold     = float3(0.68f,   0.43f,   0.13f);
+constant float3 kOrrPhoton   = float3(8.5f,    4.8f,    1.9f);
+constant float3 kOrrAmber    = float3(3.4f,    0.92f,   0.10f);
+constant float3 kOrrCrimson  = float3(3.2f,    0.14f,   0.035f);
+constant float3 kOrrViolet   = float3(0.75f,   0.06f,   0.24f);
 
 inline float3x3 orr_rot_x(float a) {
     float c = cos(a), s = sin(a);
@@ -173,7 +173,7 @@ inline float4 orr_eval_fog(float3 wp, float3 cam_pos, float3 sun_dir) {
     float d_fog = 1.0f - exp(-pow(max(dist - 20.0f, 0.0f) * 0.0038f, 1.35f));
     float fog = clamp(d_fog * 0.65f, 0.0f, 0.72f);
     float sun_amt = max(dot(rd, sun_dir), 0.0f);
-    float3 fog_col = mix(float3(0.32f, 0.28f, 0.44f), float3(1.18f, 0.66f, 0.30f),
+    float3 fog_col = mix(float3(0.26f, 0.16f, 0.22f), float3(1.18f, 0.60f, 0.24f),
                          pow(sun_amt, 2.2f) * 0.78f + 0.14f);
     return float4(fog_col, fog);
 }
@@ -256,9 +256,9 @@ fragment half4 vfx_orrery_opaque_fs(
     float flash = max(o.flash_env, 0.0f);
     float pulse = 0.85f + 0.15f * sin(t * (2.0f * M_PI_F * 0.42f)); /* 0.42 Hz heartbeat */
 
-    float3 flash_col = mix(float3(24.0f, 20.0f, 15.0f), float3(18.0f, 22.0f, 30.0f),
-                           (tier >= 3u) ? 1.0f : tier_f * 0.45f);
-    float3 energy_col = mix(kOrrAmber, kOrrCyan, tier_f);
+    float3 flash_col = mix(float3(26.0f, 12.5f, 3.8f), float3(34.0f, 11.5f, 4.8f),
+                           (tier >= 3u) ? 1.0f : tier_f * 0.55f);
+    float3 energy_col = mix(kOrrAmber, kOrrCrimson, 0.35f + 0.65f * tier_f);
 
     uint mat = in.mat_sub & 0xFFu;
     uint sub = (in.mat_sub >> 8u) & 0xFFu;
@@ -275,25 +275,28 @@ fragment half4 vfx_orrery_opaque_fs(
         float glint = pow(saturate(1.0f - n1 * 3.8f), 3.0f) * 0.35f;
 
         float3 void_col = kOrrVoid
-            + kOrrViolet * (swirl * 0.045f)
-            + kOrrCyan   * (glint * 0.06f * (0.5f + tier_f));
+            + kOrrViolet  * (swirl * 0.012f)
+            + kOrrCrimson * (glint * 0.018f * (0.4f + tier_f));
 
         /* Razor-bright photon-ring Fresnel + subtle relativistic Doppler asymmetry */
         float f = 1.0f - ndv;
-        float rim_soft  = pow(f, 5.2f);
-        float rim_razor = pow(f, 13.5f);
+        float rim_soft  = pow(f, 5.8f);
+        float rim_razor = pow(f, 14.0f);
         float3 eq_vel = normalize(cross(float3(0.0f, 1.0f, 0.0f), r_dir) + float3(1e-5f));
         float doppler = clamp(1.0f + 0.38f * dot(eq_vel, v), 0.62f, 1.45f);
-        float3 ph_col = mix(kOrrPhoton, float3(5.2f, 7.2f, 10.5f), tier_f * 0.65f);
+        float3 ph_col = mix(kOrrPhoton, float3(11.5f, 4.2f, 1.45f), tier_f * 0.55f);
+        float3 rim_flash = (tier >= 3u)
+            ? mix(float3(30.0f, 2.8f, 0.7f), float3(36.0f, 26.0f, 15.0f), rim_razor)
+            : flash_col;
 
         float3 col = void_col
-            + mix(kOrrViolet, energy_col, 0.65f) * (rim_soft * 0.85f * pulse)
-            + ph_col * (rim_razor * 2.6f * doppler * (1.0f + 0.4f * tier_f))
-            + flash_col * (flash * (0.015f + 0.95f * pow(f, 4.2f)));
+            + mix(kOrrCrimson, energy_col, 0.45f) * (rim_soft * 1.15f * pulse)
+            + ph_col * (rim_razor * 2.9f * doppler * (1.0f + 0.45f * tier_f))
+            + rim_flash * (flash * (0.003f + 0.98f * pow(f, 4.8f)));
 
-        /* Minimal fog so the black hole cuts starkly through the sunset sky */
+        /* Minimal fog so the abyssal eclipse hole cuts starkly through the sunset sky */
         float4 fog = orr_eval_fog(in.wp, cam_pos, sun_dir);
-        col = mix(col, fog.rgb, fog.a * 0.14f);
+        col = mix(col, fog.rgb, fog.a * 0.05f);
         return half4(half3(clamp(col, 0.0f, 48.0f)), 0.0h);
     }
 
@@ -320,7 +323,7 @@ fragment half4 vfx_orrery_opaque_fs(
     float core_d2 = max(dot(to_core, to_core), 1.0f);
     float3 l_core = to_core * rsqrt(core_d2);
     float core_att = 22.0f / (core_d2 + 4.0f);
-    float3 core_irr = mix(float3(3.8f, 2.2f, 0.85f), float3(1.8f, 3.6f, 5.8f), tier_f * 0.7f)
+    float3 core_irr = mix(float3(4.2f, 1.45f, 0.32f), float3(5.8f, 0.65f, 0.16f), tier_f * 0.78f)
                     * (core_att * pulse * (1.0f + 2.8f * flash));
 
     float3 albedo = kOrrObsidian;
@@ -333,37 +336,39 @@ fragment half4 vfx_orrery_opaque_fs(
     float hit_boost = is_hit_ring ? (1.0f + 1.8f * exp(-max(o.hit_age, 0.0f) * 3.5f)) : 1.0f;
 
     if (mat == VFX_VERT_MAT_GOLD) {
-        albedo = kOrrGold * (0.86f + 0.28f * fbm);
+        /* Tarnished antique-gold bevels with darkened patina in crevices */
+        albedo = kOrrGold * (0.70f + 0.38f * fbm) * mix(0.55f, 1.0f, in.ao);
         f0 = albedo;
-        metallic = 0.92f;
-        rough = clamp(0.24f + 0.20f * wor, 0.20f, 0.48f);
-        /* Faint warm edge glow during detonation */
-        emit = energy_col * (flash * 0.65f * (1.0f - in.ao * 0.5f));
+        metallic = 0.88f;
+        rough = clamp(0.28f + 0.24f * wor, 0.24f, 0.54f);
+        /* Smoldering crimson-amber edge glow during detonation */
+        emit = energy_col * (flash * 0.72f * (1.0f - in.ao * 0.5f));
     } else if (mat == VFX_VERT_MAT_RUNE) {
-        albedo = kOrrObsidian * 1.4f;
-        f0 = kOrrGold * 0.5f;
-        metallic = 0.35f;
-        rough = 0.30f;
-        /* Engraved geometric rune cadence + traveling energy wave */
+        albedo = kOrrObsidian * 1.25f;
+        f0 = kOrrGold * 0.45f;
+        metallic = 0.38f;
+        rough = 0.32f;
+        /* Engraved geometric rune cadence + traveling blood-crimson / molten-amber wave */
         float wave = 0.5f + 0.5f * sin(in.uv.x * 37.699f - t * (2.6f + 1.5f * tier_f) + float(params.part_id) * 2.1f);
         float glyph = smoothstep(0.22f, 0.62f, sin(in.uv.x * 94.247f) * 0.5f + 0.5f * fbm);
         float r_u = saturate(0.45f + 0.55f * wave);
-        uint r_row = (tier >= 2u) ? VFX_RAMP_VIOLET_CYAN : VFX_RAMP_GOLD_EMBER;
+        uint r_row = (tier >= 2u) ? VFX_RAMP_CRIMSON : VFX_RAMP_GOLD_EMBER;
         float3 rc = float3(ramp_tex.sample(lin_clamp, float2(r_u, (float(r_row) + 0.5f) * 0.25f)).rgb);
-        float3 rune_col = mix(float3(3.6f, 2.0f, 0.48f), float3(0.45f, 3.6f, 6.2f),
-                              saturate(tier_f * 0.85f + 0.25f * float(params.part_id == VFX_ORRERY_PART_RING2)));
+        float3 rune_col = mix(float3(3.8f, 1.15f, 0.14f), float3(5.4f, 0.24f, 0.05f),
+                              saturate(0.22f + tier_f * 0.72f + 0.35f * float(params.part_id == VFX_ORRERY_PART_RING2)));
         rune_col = mix(rune_col, rune_col * (0.6f + 0.9f * rc), 0.35f);
         emit = rune_col * ((0.55f + 0.95f * wave) * (0.55f + 0.65f * glyph) * pulse * hit_boost * (1.0f + 2.5f * flash));
     } else {
-        /* VFX_VERT_MAT_OBSIDIAN (default) */
-        albedo = kOrrObsidian * (0.80f + 0.40f * fbm);
-        f0 = float3(0.06f, 0.065f, 0.085f);
-        metallic = 0.08f;
-        rough = clamp(0.18f + 0.14f * fbm, 0.16f, 0.36f);
-        /* Subtle glowing fracture seams embedded in the obsidian */
+        /* VFX_VERT_MAT_OBSIDIAN (default): scorched blackened obsidian/iron */
+        albedo = kOrrObsidian * (0.72f + 0.42f * fbm);
+        f0 = float3(0.055f, 0.046f, 0.044f);
+        metallic = 0.18f;
+        rough = clamp(0.22f + 0.16f * fbm, 0.18f, 0.42f);
+        /* Smoldering blood-crimson / molten-amber fracture seams embedded in the obsidian */
         float seam = 1.0f - smoothstep(0.03f, 0.13f, wor);
         float seam_wave = 0.45f + 0.55f * sin(in.lp.x * 1.4f + in.lp.z * 1.4f - t * 1.8f);
-        emit = energy_col * (seam * seam_wave * (0.28f + 0.65f * tier_f + 2.4f * flash) * hit_boost);
+        float3 seam_col = mix(kOrrCrimson, kOrrAmber, seam_wave * (0.55f - 0.30f * tier_f));
+        emit = seam_col * (seam * seam_wave * (0.38f + 0.75f * tier_f + 2.5f * flash) * hit_boost);
     }
 
     float ndv_b = max(dot(nb, v), 1e-3f);
@@ -392,7 +397,7 @@ fragment half4 vfx_orrery_opaque_fs(
     /* Hemisphere ambient + metallic sky reflection */
     float3 hemi = mix(kOrrGndColor, kOrrSkyColor, saturate(nb.y * 0.5f + 0.5f));
     float3 r_vec = reflect(-v, nb);
-    float3 env_col = mix(float3(0.35f, 0.22f, 0.16f), float3(0.55f, 0.52f, 0.78f), saturate(r_vec.y * 0.5f + 0.5f));
+    float3 env_col = mix(float3(0.24f, 0.11f, 0.07f), float3(0.42f, 0.22f, 0.20f), saturate(r_vec.y * 0.5f + 0.5f));
     env_col += kOrrSunColor * (pow(saturate(dot(r_vec, sun_dir)), 10.0f) * 0.45f);
     float3 amb = (kd * albedo * hemi * 1.1f + F_v * env_col * (0.45f + 0.55f * (1.0f - rough))) * in.ao;
 
@@ -429,7 +434,7 @@ vertex OrreryShellOut vfx_orrery_shell_vs(
     float cscale = (o.core_scale > 0.01f) ? o.core_scale : 1.0f;
     float rad = (params.scale > 0.01f)
         ? params.scale
-        : (is_veil ? (VFX_ORRERY_R_RING * 1.55f) : VFX_ORRERY_R_PH);
+        : (is_veil ? (VFX_ORRERY_R_RING * 1.75f) : VFX_ORRERY_R_PH);
     if (!is_veil) rad *= cscale;
 
     float3 lp = float3(v.px, v.py, v.pz);
@@ -461,13 +466,13 @@ fragment half4 vfx_orrery_shell_fs(
     float ndv = saturate(fabs(dot(n, v)));
     float t = frame.time;
 
-    /* Eclipse-veil sky darkening pass (T ≈ 0.35 behind the core) */
+    /* Deep eclipse-veil sky darkening pass (T ≈ 0.16 behind the core) */
     if ((params.flags & 1u) != 0u) {
-        float veil = pow(ndv, 1.75f) * 0.65f; /* 1 - 0.65 = 0.35 transmittance */
+        float veil = pow(ndv, 1.45f) * 0.84f; /* 1 - 0.84 = 0.16 transmittance */
         float n_soft = float(detail_tex.sample(lin_repeat, in.lp.xy * 0.75f + float2(t * 0.02f, 0.0f)).r);
         veil *= (0.90f + 0.16f * n_soft);
-        veil = clamp(veil, 0.0f, 0.68f);
-        float3 tint = float3(0.010f, 0.006f, 0.028f) * veil;
+        veil = clamp(veil, 0.0f, 0.88f);
+        float3 tint = mix(float3(0.024f, 0.002f, 0.006f), float3(0.002f, 0.0004f, 0.0015f), ndv) * veil;
         return half4(half3(tint), half(veil));
     }
 
@@ -488,12 +493,12 @@ fragment half4 vfx_orrery_shell_fs(
     float3 eq_vel = normalize(cross(float3(0.0f, 1.0f, 0.0f), n) + float3(1e-5f));
     float doppler = clamp(1.0f + 0.42f * dot(eq_vel, v), 0.58f, 1.48f);
 
-    uint r_row = (tier >= 2u) ? VFX_RAMP_VIOLET_CYAN : VFX_RAMP_GOLD_EMBER;
+    uint r_row = (tier >= 2u) ? VFX_RAMP_CRIMSON : VFX_RAMP_GOLD_EMBER;
     float3 rc = float3(ramp_tex.sample(lin_clamp, float2(saturate(0.35f + 0.65f * f), (float(r_row) + 0.5f) * 0.25f)).rgb);
-    float3 ph_col = mix(kOrrPhoton, float3(5.0f, 7.6f, 11.0f), tier_f * 0.65f);
-    float3 halo_col = mix(kOrrAmber, kOrrCyan, tier_f) * (0.65f + 0.65f * rc);
+    float3 ph_col = mix(kOrrPhoton, float3(12.0f, 4.4f, 1.5f), tier_f * 0.60f);
+    float3 halo_col = mix(mix(kOrrCrimson, kOrrAmber, 0.45f), kOrrCrimson * 1.35f, tier_f) * (0.65f + 0.65f * rc);
 
-    float3 rgb = (ph_col * (ring * 1.15f) + halo_col * (corona * 0.75f))
+    float3 rgb = (ph_col * (ring * 1.25f) + halo_col * (corona * 0.90f))
                * (doppler * pulse * (1.0f + 2.2f * flash));
     return half4(half3(clamp(rgb, 0.0f, 48.0f)), 0.0h);
 }
@@ -591,13 +596,16 @@ fragment half4 vfx_orrery_godray_fs(
 
     /* Keep the inner event horizon dark; fall off smoothly to scissor edge */
     float r_eh_scr = VFX_ORRERY_R_EH * 0.5f * proj_y / max(z_core_lin, 1.0f);
-    float inner_mask = smoothstep(r_eh_scr * 0.85f, r_eh_scr * 1.45f, r_scr);
+    float inner_mask = smoothstep(r_eh_scr * 0.95f, r_eh_scr * 1.55f, r_scr);
     float outer_fall = pow(1.0f - r_scr / r_max, 2.1f);
 
     uint tier = min(vfx_orrery_tier(o.tier_seed), 3u);
     float tier_f = float(tier) * (1.0f / 3.0f);
     float pulse = 0.88f + 0.12f * sin(frame.time * (2.0f * M_PI_F * 0.42f));
-    float3 ray_col = mix(float3(1.85f, 1.08f, 0.40f), float3(0.55f, 1.45f, 2.55f), tier_f * 0.72f);
+    float core_prox = 1.0f - saturate(r_scr / max(r_max * 0.55f, 1e-4f));
+    float3 ray_base = mix(float3(2.25f, 0.86f, 0.18f), float3(2.95f, 0.24f, 0.06f), tier_f * 0.78f);
+    float3 ray_hot  = (tier >= 3u) ? float3(4.2f, 2.55f, 1.35f) : float3(3.4f, 2.15f, 1.05f);
+    float3 ray_col  = mix(ray_base, ray_hot, saturate(core_prox * 0.35f + min(flash, 1.0f) * 0.45f));
 
     float intensity = 0.34f * pulse * (1.0f + 2.4f * min(flash, 2.0f));
     float3 rgb = ray_col * (vis * hg * inner_mask * outer_fall * fg_fade * intensity);

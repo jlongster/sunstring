@@ -1,0 +1,971 @@
+/// SUNSTRING — Five-State Dynamic Atmosphere (`BowMood` presets, Oklab/EV staggered
+/// interpolation, spatial Storm-Twilight proximity, Starlit Night veil, and transient
+/// double-peak sheet lightning).
+///
+/// Art direction (MANDATORY):
+///   Menacing dark-mythic palette — NO bright blue or pastel cyan!
+///   - Corrupted / Storm / Eclipse: charred obsidian, stained bone, blood-crimson,
+///     molten magma-ember, deep obsidian-blood-violet sky + blazing crimson-gold corona.
+///   - Purified / Radiant Dawn: alabaster-ivory, burnished bronze, radiant sunlight-gold.
+///
+/// Zero `std.Unsafe`, zero heap allocations, strictly deterministic `f32`/`u32`.
+namespace bow_core;
+
+// ============================================================================
+// Constants
+// ============================================================================
+
+pub const MOOD_BLEND_MIN_S: f32        = 0.05f32
+pub const MOOD_BLEND_GOLDEN_S: f32     = 3.5f32
+pub const MOOD_BLEND_DUSK_S: f32       = 5.0f32
+pub const MOOD_BLEND_STORM_S: f32      = 4.5f32
+pub const MOOD_BLEND_ECLIPSE_S: f32    = 6.0f32
+pub const MOOD_BLEND_DAWN_S: f32       = 5.5f32
+
+pub const MOOD_SUN_MIN_Y: f32          = 0.14f32
+
+// Spatial Storm-Twilight proximity around S3 Tarn-Cleat (-11, -20) before 3/4 shrines.
+pub const MOOD_STORM_S3_X: f32         = -11.0f32
+pub const MOOD_STORM_S3_Z: f32         = -20.0f32
+pub const MOOD_STORM_INNER_R: f32      = 28.0f32
+pub const MOOD_STORM_OUTER_R: f32      = 48.0f32
+pub const MOOD_STORM_MAX_W: f32        = 0.85f32
+pub const MOOD_STORM_TAU_S: f32        = 1.2f32
+
+// Transient Storm sheet lightning (double-peak 0.06 / 0.09 / 0.18 s = 0.33 s total).
+pub const MOOD_LIGHTNING_RAIN_THR: f32 = 0.35f32
+pub const MOOD_LIGHTNING_MIN_CD: f32   = 6.0f32
+pub const MOOD_LIGHTNING_MAX_CD: f32   = 14.0f32
+pub const MOOD_LIGHTNING_DUR_S: f32    = 0.33f32
+
+pub const MOOD_OVERRIDE_NONE: u32      = 0xFFFF_FFFFu32
+pub const MOOD_IBL_FACES: u32          = 6u32
+
+// ============================================================================
+// Deterministic Zero-Alloc Scalar Math Helpers
+// ============================================================================
+
+priv fn mood_clamp01(x: f32) -> f32 {
+    x.clamp(0.0f32, 1.0f32)
+}
+
+priv fn mood_max0(x: f32) -> f32 {
+    if x > 0.0f32 { x } else { 0.0f32 }
+}
+
+/// Deterministic cube root for x >= 0 (4 Newton steps after power-of-8 reduction, err < 1e-6).
+priv fn mood_cbrt(x_in: f32) -> f32 {
+    if x_in <= 0.0f32 { return 0.0f32 }
+    let m: f32 = x_in
+    let scale: f32 = 1.0f32
+    let guard: u32 = 0u32
+    while m >= 8.0f32 && guard < 32u32 {
+        m = m * 0.125f32
+        scale = scale * 2.0f32
+        guard += 1u32
+    }
+    while m < 0.125f32 && guard < 64u32 {
+        m = m * 8.0f32
+        scale = scale * 0.5f32
+        guard += 1u32
+    }
+    let y: f32 = if m >= 1.0f32 { 0.85f32 + 0.15f32 * m } else { 0.45f32 + 0.55f32 * m }
+    let i: u32 = 0u32
+    while i < 4u32 {
+        y = (2.0f32 * y + m / (y * y)) * 0.33333334f32
+        i += 1u32
+    }
+    y * scale
+}
+
+/// Deterministic log2(x) for x > 0 (clamped at 1e-6; err < 1e-6).
+priv fn mood_log2(x_in: f32) -> f32 {
+    let m: f32 = if x_in < 0.000001f32 { 0.000001f32 } else { x_in }
+    let k: f32 = 0.0f32
+    let guard: u32 = 0u32
+    while m >= 2.0f32 && guard < 40u32 {
+        m = m * 0.5f32
+        k = k + 1.0f32
+        guard += 1u32
+    }
+    while m < 1.0f32 && guard < 80u32 {
+        m = m * 2.0f32
+        k = k - 1.0f32
+        guard += 1u32
+    }
+    let u: f32 = (m - 1.0f32) / (m + 1.0f32)
+    let u2: f32 = u * u
+    let ln_m: f32 = 2.0f32 * u * (
+        1.0f32 + u2 * (0.33333334f32 + u2 * (0.2f32 + u2 * (0.14285715f32 + u2 * 0.11111111f32)))
+    )
+    k + ln_m * 1.44269504f32
+}
+
+/// Deterministic exp2(x) clamped to [-24, 24] (err < 1e-6).
+priv fn mood_exp2(x_in: f32) -> f32 {
+    let x: f32 = x_in.clamp(-24.0f32, 24.0f32)
+    let kf: f32 = x.floor()
+    let f: f32 = x - kf
+    let z: f32 = f * 0.69314718f32
+    let poly: f32 = 1.0f32 + z * (
+        1.0f32 + z * (0.5f32 + z * (0.16666667f32 + z * (0.041666668f32 + z * (0.008333334f32 + z * 0.001388889f32))))
+    )
+    let out: f32 = poly
+    if kf >= 0.0f32 {
+        let n: u32 = kf.to_u32()
+        let i: u32 = 0u32
+        while i < n {
+            out = out * 2.0f32
+            i += 1u32
+        }
+    } else {
+        let n: u32 = (-kf).to_u32()
+        let i: u32 = 0u32
+        while i < n {
+            out = out * 0.5f32
+            i += 1u32
+        }
+    }
+    out
+}
+
+/// Deterministic acos(x) on [-1, 1] (Abramowitz & Stegun 4.4.45, max err < 7e-5 rad).
+priv fn mood_acos(x_in: f32) -> f32 {
+    let x: f32 = x_in.clamp(-1.0f32, 1.0f32)
+    let ax: f32 = x.abs()
+    let p: f32 = ((-0.0187293f32 * ax + 0.0742610f32) * ax - 0.2121144f32) * ax + 1.5707288f32
+    let r: f32 = p * mood_max0(1.0f32 - ax).sqrt()
+    if x < 0.0f32 { PI - r } else { r }
+}
+
+priv fn mood_luma(r: f32, g: f32, b: f32) -> f32 {
+    0.2126f32 * r + 0.7152f32 * g + 0.0722f32 * b
+}
+
+priv fn mood_rgb_to_oklab(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let l: f32 = mood_cbrt(mood_max0(0.41222147f32 * r + 0.53633254f32 * g + 0.05144599f32 * b))
+    let m: f32 = mood_cbrt(mood_max0(0.21190350f32 * r + 0.68069955f32 * g + 0.10739696f32 * b))
+    let s: f32 = mood_cbrt(mood_max0(0.08830246f32 * r + 0.28171884f32 * g + 0.62997870f32 * b))
+    let ok_l: f32 = 0.21045426f32 * l + 0.79361779f32 * m - 0.00407205f32 * s
+    let ok_a: f32 = 1.97799850f32 * l - 2.42859221f32 * m + 0.45059371f32 * s
+    let ok_b: f32 = 0.02590404f32 * l + 0.78277177f32 * m - 0.80867577f32 * s
+    (ok_l, ok_a, ok_b)
+}
+
+priv fn mood_oklab_to_rgb(ok_l: f32, ok_a: f32, ok_b: f32) -> (f32, f32, f32) {
+    let l_: f32 = mood_max0(ok_l + 0.39633778f32 * ok_a + 0.21580376f32 * ok_b)
+    let m_: f32 = mood_max0(ok_l - 0.10556135f32 * ok_a - 0.06385417f32 * ok_b)
+    let s_: f32 = mood_max0(ok_l - 0.08948418f32 * ok_a - 1.29148555f32 * ok_b)
+    let l: f32 = l_ * l_ * l_
+    let m: f32 = m_ * m_ * m_
+    let s: f32 = s_ * s_ * s_
+    let r: f32 = mood_max0( 4.07674166f32 * l - 3.30771159f32 * m + 0.23096993f32 * s)
+    let g: f32 = mood_max0(-1.26843800f32 * l + 2.60975740f32 * m - 0.34131940f32 * s)
+    let b: f32 = mood_max0(-0.00419609f32 * l - 0.70341861f32 * m + 1.70761470f32 * s)
+    (r, g, b)
+}
+
+/// Blends linear HDR RGB in Oklab chromaticity + log2 luminance (no muddy gray midpoints).
+/// Exact 0-ULP endpoints at t <= 0 and t >= 1.
+pub fn mood_blend_hdr_rgb(
+    ar: f32, ag: f32, ab: f32,
+    br: f32, bg: f32, bb: f32,
+    t: f32,
+) -> (f32, f32, f32) {
+    if t <= 0.0f32 { return (ar, ag, ab) }
+    if t >= 1.0f32 { return (br, bg, bb) }
+    let r0: f32 = mood_max0(ar)
+    let g0: f32 = mood_max0(ag)
+    let b0: f32 = mood_max0(ab)
+    let r1: f32 = mood_max0(br)
+    let g1: f32 = mood_max0(bg)
+    let b1: f32 = mood_max0(bb)
+    let ya: f32 = mood_luma(r0, g0, b0)
+    let yb: f32 = mood_luma(r1, g1, b1)
+    if ya <= 0.00001f32 || yb <= 0.00001f32 {
+        return (lerp(r0, r1, t), lerp(g0, g1, t), lerp(b0, b1, t))
+    }
+    let inv_a: f32 = 1.0f32 / ya
+    let inv_b: f32 = 1.0f32 / yb
+    let oa: (f32, f32, f32) = mood_rgb_to_oklab(r0 * inv_a, g0 * inv_a, b0 * inv_a)
+    let ob: (f32, f32, f32) = mood_rgb_to_oklab(r1 * inv_b, g1 * inv_b, b1 * inv_b)
+    let rgb: (f32, f32, f32) = mood_oklab_to_rgb(
+        lerp(oa.0, ob.0, t),
+        lerp(oa.1, ob.1, t),
+        lerp(oa.2, ob.2, t),
+    )
+    let yn: f32 = mood_luma(rgb.0, rgb.1, rgb.2)
+    let y_out: f32 = mood_exp2(lerp(mood_log2(ya), mood_log2(yb), t))
+    if yn <= 0.00001f32 {
+        (lerp(r0, r1, t), lerp(g0, g1, t), lerp(b0, b1, t))
+    } else {
+        let s: f32 = y_out / yn
+        (rgb.0 * s, rgb.1 * s, rgb.2 * s)
+    }
+}
+
+priv fn mood_blend_rgb_w(a: [f32; 4], b: [f32; 4], t_rgb: f32, t_w: f32) -> [f32; 4] {
+    let c: (f32, f32, f32) = mood_blend_hdr_rgb(
+        a[0u64], a[1u64], a[2u64],
+        b[0u64], b[1u64], b[2u64],
+        t_rgb,
+    )
+    [c.0, c.1, c.2, lerp(a[3u64], b[3u64], t_w)]
+}
+
+priv fn mood_lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [
+        lerp(a[0u64], b[0u64], t),
+        lerp(a[1u64], b[1u64], t),
+        lerp(a[2u64], b[2u64], t),
+        lerp(a[3u64], b[3u64], t),
+    ]
+}
+
+/// Upper-hemisphere spherical linear interpolation of unit sun direction (`y >= 0.14`).
+pub fn mood_slerp_sun_dir(
+    ax: f32, ay: f32, az: f32,
+    bx: f32, by: f32, bz: f32,
+    t: f32,
+) -> (f32, f32, f32) {
+    let tc: f32 = mood_clamp01(t)
+    let dot: f32 = (ax * bx + ay * by + az * bz).clamp(-1.0f32, 1.0f32)
+    let rx: f32 = 0.0f32
+    let ry: f32 = 0.0f32
+    let rz: f32 = 0.0f32
+    if dot > 0.9995f32 {
+        rx = lerp(ax, bx, tc)
+        ry = lerp(ay, by, tc)
+        rz = lerp(az, bz, tc)
+    } else if dot < -0.999f32 {
+        // Antipodal guard: arc cleanly over the zenith.
+        let ang: f32 = PI * tc
+        let ca: f32 = ang.cos()
+        let sa: f32 = ang.sin()
+        rx = ax * ca
+        ry = ay * ca + sa
+        rz = az * ca
+    } else {
+        let omega: f32 = mood_acos(dot)
+        let so: f32 = omega.sin()
+        if so.abs() < 0.0001f32 {
+            rx = lerp(ax, bx, tc)
+            ry = lerp(ay, by, tc)
+            rz = lerp(az, bz, tc)
+        } else {
+            let w0: f32 = ((1.0f32 - tc) * omega).sin() / so
+            let w1: f32 = (tc * omega).sin() / so
+            rx = ax * w0 + bx * w1
+            ry = ay * w0 + by * w1
+            rz = az * w0 + bz * w1
+        }
+    }
+    let len0: f32 = (rx * rx + ry * ry + rz * rz).sqrt()
+    if len0 > 0.00001f32 {
+        rx = rx / len0
+        ry = ry / len0
+        rz = rz / len0
+    } else {
+        return (SUN_X, SUN_Y, SUN_Z)
+    }
+    if ry < MOOD_SUN_MIN_Y {
+        ry = MOOD_SUN_MIN_Y
+        let h_len: f32 = (rx * rx + rz * rz).sqrt()
+        let h_target: f32 = (1.0f32 - MOOD_SUN_MIN_Y * MOOD_SUN_MIN_Y).sqrt()
+        if h_len > 0.00001f32 {
+            let s: f32 = h_target / h_len
+            rx = rx * s
+            rz = rz * s
+        } else {
+            rx = 0.0f32
+            rz = -h_target
+        }
+    }
+    (rx, ry, rz)
+}
+
+/// Blends exposure in EV (log2) space.
+priv fn mood_blend_ev(a: f32, b: f32, t: f32) -> f32 {
+    if t <= 0.0f32 { return a }
+    if t >= 1.0f32 { return b }
+    let ea: f32 = if a < 0.001f32 { 0.001f32 } else { a }
+    let eb: f32 = if b < 0.001f32 { 0.001f32 } else { b }
+    mood_exp2(lerp(mood_log2(ea), mood_log2(eb), t))
+}
+
+priv fn mood_blend_wind(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let wx: f32 = lerp(a[0u64], b[0u64], t)
+    let wz: f32 = lerp(a[1u64], b[1u64], t)
+    let wl: f32 = (wx * wx + wz * wz).sqrt()
+    if wl > 0.0001f32 {
+        wx = wx / wl
+        wz = wz / wl
+    } else {
+        // Opposite directions: rotate smoothly through perpendicular.
+        wx = -a[1u64]
+        wz = a[0u64]
+        let pl: f32 = (wx * wx + wz * wz).sqrt()
+        if pl > 0.0001f32 {
+            wx = wx / pl
+            wz = wz / pl
+        } else {
+            wx = 0.0f32
+            wz = -1.0f32
+        }
+    }
+    [wx, wz, lerp(a[2u64], b[2u64], t), lerp(a[3u64], b[3u64], t)]
+}
+
+// ============================================================================
+// Default Transition Durations & 5 Canonical `BowMood` Presets (384 B each)
+// ============================================================================
+
+/// Default smooth transition duration in seconds (3.5..6.0 s) when entering `mood_id`.
+pub fn mood_default_duration(mood_id: u32) -> f32 {
+    if mood_id == BOW_MOOD_GOLDEN_HOUR { MOOD_BLEND_GOLDEN_S }
+    else if mood_id == BOW_MOOD_AMBER_DUSK { MOOD_BLEND_DUSK_S }
+    else if mood_id == BOW_MOOD_STORM_TWILIGHT { MOOD_BLEND_STORM_S }
+    else if mood_id == BOW_MOOD_BLOOD_ECLIPSE { MOOD_BLEND_ECLIPSE_S }
+    else { MOOD_BLEND_DAWN_S }
+}
+
+/// Returns one of the 5 canonical linear-HDR `BowMood` presets (dark-mythic palette, NO pastel cyan).
+pub fn mood_preset(mood_id: u32) -> BowMood {
+    if mood_id == BOW_MOOD_AMBER_DUSK {
+        // 1 · Amber Dusk — lengthened shadows, molten amber-crimson horizon, waking fireflies.
+        BowMood {
+            sun_dir_disc:       [0.5151378f32, 0.1480396f32, -0.8442259f32, 0.024f32],
+            sun_col_eclipse:    [3.10f32, 1.18f32, 0.36f32, 0.00f32],
+            corona_col_gain:    [1.30f32, 0.44f32, 0.14f32, 3.20f32],
+            sky_zenith_star:    [0.022f32, 0.016f32, 0.088f32, 1.35f32],
+            sky_mid_cool_aur:   [0.11f32, 0.055f32, 0.18f32, 0.00f32],
+            sky_mid_warm_miew:  [0.62f32, 0.16f32, 0.18f32, 1.25f32],
+            sky_hor_cool_miet:  [0.36f32, 0.14f32, 0.22f32, 0.80f32],
+            sky_hor_warm_oz:    [1.68f32, 0.36f32, 0.09f32, 1.15f32],
+            amb_sky_gtao:       [0.16f32, 0.10f32, 0.22f32, 0.88f32],
+            amb_gnd_ibl:        [0.17f32, 0.08f32, 0.052f32, 0.85f32],
+            rim_col_str:        [1.24f32, 0.46f32, 0.16f32, 0.28f32],
+            cloud_dark_lo:      [0.11f32, 0.052f32, 0.13f32, 0.38f32],
+            cloud_lit_hi:       [1.85f32, 0.52f32, 0.16f32, 0.68f32],
+            cloud_rim_spd:      [1.75f32, 0.56f32, 0.15f32, 1.20f32],
+            fog_params:         [0.0044f32, 0.0052f32, 0.42f32, 0.88f32],
+            fog_tint_start:     [0.24f32, 0.11f32, 0.20f32, 18.0f32],
+            vol_params:         [0.0058f32, 0.055f32, 0.78f32, 1.35f32],
+            post_params:        [0.94f32, 0.58f32, 0.25f32, 0.40f32],
+            grade_params:       [0.16f32, 1.08f32, 1.04f32, 1.22f32],
+            wind_params:        [0.9209f32, 0.3898f32, 1.20f32, 0.45f32],
+            world_fx:           [0.85f32, 0.95f32, 0.00f32, 2.60f32],
+            ambient_motes:      [1.00f32, 0.20f32, 0.18f32, 0.00f32],
+            weather_fx:         [0.00f32, 0.00f32, 0.25f32, 0.68f32],
+            foliage_tint_swirl: [1.04f32, 0.86f32, 0.72f32, 0.00f32],
+        }
+    } else if mood_id == BOW_MOOD_STORM_TWILIGHT {
+        // 2 · Storm-Twilight — menacing charred-obsidian & bruised-ash gale with smoldering
+        //     bronze-ember cloud rims and bone-amber veiled sun (ZERO bright blue/cyan!).
+        BowMood {
+            sun_dir_disc:       [-0.4199609f32, 0.3649661f32, -0.8309227f32, 0.020f32],
+            sun_col_eclipse:    [1.28f32, 0.88f32, 0.68f32, 0.00f32],
+            corona_col_gain:    [1.38f32, 0.54f32, 0.22f32, 0.95f32],
+            sky_zenith_star:    [0.018f32, 0.012f32, 0.032f32, 0.15f32],
+            sky_mid_cool_aur:   [0.062f32, 0.042f32, 0.078f32, 0.00f32],
+            sky_mid_warm_miew:  [0.22f32, 0.095f32, 0.092f32, 0.72f32],
+            sky_hor_cool_miet:  [0.13f32, 0.085f32, 0.125f32, 0.58f32],
+            sky_hor_warm_oz:    [0.54f32, 0.22f32, 0.13f32, 0.90f32],
+            amb_sky_gtao:       [0.13f32, 0.095f32, 0.145f32, 0.95f32],
+            amb_gnd_ibl:        [0.078f32, 0.048f32, 0.044f32, 0.70f32],
+            rim_col_str:        [1.22f32, 0.62f32, 0.30f32, 0.42f32],
+            cloud_dark_lo:      [0.028f32, 0.019f32, 0.036f32, 0.18f32],
+            cloud_lit_hi:       [0.28f32, 0.17f32, 0.19f32, 0.48f32],
+            cloud_rim_spd:      [1.28f32, 0.60f32, 0.26f32, 2.80f32],
+            fog_params:         [0.0068f32, 0.0075f32, 0.52f32, 0.90f32],
+            fog_tint_start:     [0.12f32, 0.078f32, 0.105f32, 12.0f32],
+            vol_params:         [0.0072f32, 0.048f32, 0.58f32, 0.78f32],
+            post_params:        [1.08f32, 0.52f32, 0.26f32, 0.45f32],
+            grade_params:       [0.20f32, 0.94f32, 1.08f32, 1.35f32],
+            wind_params:        [-0.7071068f32, 0.7071068f32, 3.10f32, 1.25f32],
+            world_fx:           [2.35f32, 0.62f32, 0.82f32, 3.20f32],
+            ambient_motes:      [0.00f32, 1.00f32, 0.28f32, 0.00f32],
+            weather_fx:         [0.85f32, 0.00f32, 0.50f32, 0.82f32],
+            foliage_tint_swirl: [0.78f32, 0.68f32, 0.62f32, 0.25f32],
+        }
+    } else if mood_id == BOW_MOOD_BLOOD_ECLIPSE {
+        // 3 · Blood / Astral Eclipse — deep velvet obsidian-blood-violet sky,
+        //     smoldering magma-crimson horizon, and a blazing crimson-gold corona!
+        BowMood {
+            sun_dir_disc:       [0.0000000f32, 0.3090182f32, -0.9510561f32, 0.028f32],
+            sun_col_eclipse:    [1.85f32, 0.58f32, 0.24f32, 1.00f32],
+            corona_col_gain:    [2.95f32, 0.92f32, 0.22f32, 7.20f32],
+            sky_zenith_star:    [0.011f32, 0.002f32, 0.016f32, 3.20f32],
+            sky_mid_cool_aur:   [0.044f32, 0.008f32, 0.052f32, 1.00f32],
+            sky_mid_warm_miew:  [0.24f32, 0.032f32, 0.058f32, 1.45f32],
+            sky_hor_cool_miet:  [0.098f32, 0.018f32, 0.072f32, 0.86f32],
+            sky_hor_warm_oz:    [0.92f32, 0.17f32, 0.075f32, 1.30f32],
+            amb_sky_gtao:       [0.115f32, 0.032f32, 0.092f32, 0.92f32],
+            amb_gnd_ibl:        [0.068f32, 0.020f32, 0.028f32, 0.55f32],
+            rim_col_str:        [2.15f32, 0.52f32, 0.22f32, 0.58f32],
+            cloud_dark_lo:      [0.016f32, 0.004f32, 0.020f32, 0.56f32],
+            cloud_lit_hi:       [0.42f32, 0.088f32, 0.12f32, 0.84f32],
+            cloud_rim_spd:      [2.65f32, 0.94f32, 0.26f32, 0.60f32],
+            fog_params:         [0.0032f32, 0.0036f32, 0.28f32, 0.78f32],
+            fog_tint_start:     [0.088f32, 0.018f32, 0.048f32, 24.0f32],
+            vol_params:         [0.0050f32, 0.040f32, 0.82f32, 1.65f32],
+            post_params:        [1.18f32, 0.45f32, 0.34f32, 0.50f32],
+            grade_params:       [0.22f32, 1.14f32, 1.12f32, 1.65f32],
+            wind_params:        [0.0000f32, -1.0000f32, 1.80f32, 0.80f32],
+            world_fx:           [0.55f32, 0.85f32, 0.20f32, 3.80f32],
+            ambient_motes:      [0.18f32, 0.00f32, 1.00f32, 0.00f32],
+            weather_fx:         [0.00f32, 0.00f32, 1.00f32, 0.36f32],
+            foliage_tint_swirl: [0.76f32, 0.46f32, 0.44f32, 0.90f32],
+        }
+    } else if mood_id == BOW_MOOD_RADIANT_DAWN {
+        // 4 · Radiant Dawn — alabaster-ivory, burnished bronze, and radiant sunlight-gold.
+        BowMood {
+            sun_dir_disc:       [-0.4851298f32, 0.2920781f32, -0.8242205f32, 0.022f32],
+            sun_col_eclipse:    [3.55f32, 2.72f32, 1.82f32, 0.00f32],
+            corona_col_gain:    [1.35f32, 1.02f32, 0.62f32, 3.00f32],
+            sky_zenith_star:    [0.095f32, 0.12f32, 0.28f32, 0.10f32],
+            sky_mid_cool_aur:   [0.30f32, 0.28f32, 0.40f32, 0.00f32],
+            sky_mid_warm_miew:  [0.78f32, 0.54f32, 0.40f32, 1.10f32],
+            sky_hor_cool_miet:  [0.72f32, 0.60f32, 0.54f32, 0.72f32],
+            sky_hor_warm_oz:    [1.82f32, 1.18f32, 0.66f32, 0.85f32],
+            amb_sky_gtao:       [0.34f32, 0.30f32, 0.36f32, 0.72f32],
+            amb_gnd_ibl:        [0.26f32, 0.20f32, 0.13f32, 1.15f32],
+            rim_col_str:        [1.28f32, 0.98f32, 0.62f32, 0.24f32],
+            cloud_dark_lo:      [0.36f32, 0.29f32, 0.34f32, 0.52f32],
+            cloud_lit_hi:       [1.88f32, 1.44f32, 0.98f32, 0.80f32],
+            cloud_rim_spd:      [1.68f32, 1.28f32, 0.76f32, 0.70f32],
+            fog_params:         [0.0030f32, 0.0048f32, 0.38f32, 0.80f32],
+            fog_tint_start:     [0.58f32, 0.47f32, 0.42f32, 26.0f32],
+            vol_params:         [0.0042f32, 0.075f32, 0.70f32, 1.15f32],
+            post_params:        [0.84f32, 0.68f32, 0.22f32, 0.42f32],
+            grade_params:       [0.09f32, 1.04f32, 0.98f32, 1.05f32],
+            wind_params:        [-0.8000f32, 0.6000f32, 0.65f32, 0.20f32],
+            world_fx:           [0.28f32, 1.45f32, 0.15f32, 0.70f32],
+            ambient_motes:      [0.14f32, 0.00f32, 0.00f32, 1.00f32],
+            weather_fx:         [0.00f32, 0.00f32, 0.15f32, 0.88f32],
+            foliage_tint_swirl: [1.06f32, 1.02f32, 0.92f32, 0.00f32],
+        }
+    } else {
+        // 0 · Golden Hour — shipped baseline (warm honey-gold sun, ochre valley, deep twilight zenith).
+        BowMood {
+            sun_dir_disc:       [SUN_X, SUN_Y, SUN_Z, 0.022f32],
+            sun_col_eclipse:    [3.25f32, 1.98f32, 0.92f32, 0.00f32],
+            corona_col_gain:    [1.00f32, 0.76f32, 0.42f32, 2.40f32],
+            sky_zenith_star:    [0.032f32, 0.095f32, 0.32f32, 0.55f32],
+            sky_mid_cool_aur:   [0.14f32, 0.21f32, 0.44f32, 0.00f32],
+            sky_mid_warm_miew:  [0.48f32, 0.24f32, 0.34f32, 1.00f32],
+            sky_hor_cool_miet:  [0.46f32, 0.36f32, 0.44f32, 0.76f32],
+            sky_hor_warm_oz:    [1.32f32, 0.56f32, 0.20f32, 1.00f32],
+            amb_sky_gtao:       [0.18f32, 0.25f32, 0.48f32, 0.82f32],
+            amb_gnd_ibl:        [0.20f32, 0.14f32, 0.085f32, 1.00f32],
+            rim_col_str:        [1.00f32, 0.72f32, 0.38f32, 0.18f32],
+            cloud_dark_lo:      [0.20f32, 0.16f32, 0.32f32, 0.43f32],
+            cloud_lit_hi:       [1.65f32, 0.86f32, 0.41f32, 0.72f32],
+            cloud_rim_spd:      [1.35f32, 0.78f32, 0.30f32, 1.00f32],
+            fog_params:         [0.0038f32, 0.0040f32, 0.34f32, 0.86f32],
+            fog_tint_start:     [0.32f32, 0.30f32, 0.48f32, 20.0f32],
+            vol_params:         [0.0045f32, 0.065f32, 0.72f32, 1.00f32],
+            post_params:        [0.88f32, 0.65f32, 0.20f32, 0.35f32],
+            grade_params:       [0.13f32, 1.00f32, 1.00f32, 1.00f32],
+            wind_params:        [0.8412f32, 0.5407f32, 1.00f32, 0.35f32],
+            world_fx:           [1.00f32, 1.00f32, 0.00f32, 1.00f32],
+            ambient_motes:      [0.05f32, 0.10f32, 0.00f32, 0.00f32],
+            weather_fx:         [0.00f32, 0.00f32, 0.00f32, 0.75f32],
+            foliage_tint_swirl: [1.00f32, 1.00f32, 1.00f32, 0.00f32],
+        }
+    }
+}
+
+/// Internal blend with explicit `(t_lead, t_core, t_settle)` weights in `[0, 1]`.
+pub fn mood_blend_weights(a: BowMood, b: BowMood, t_lead: f32, t_core: f32, t_settle: f32) -> BowMood {
+    let sd: (f32, f32, f32) = mood_slerp_sun_dir(
+        a.sun_dir_disc[0u64], a.sun_dir_disc[1u64], a.sun_dir_disc[2u64],
+        b.sun_dir_disc[0u64], b.sun_dir_disc[1u64], b.sun_dir_disc[2u64],
+        t_core,
+    )
+    let exp_v: f32 = mood_blend_ev(a.post_params[0u64], b.post_params[0u64], t_settle)
+    BowMood {
+        sun_dir_disc:       [sd.0, sd.1, sd.2, lerp(a.sun_dir_disc[3u64], b.sun_dir_disc[3u64], t_core)],
+        sun_col_eclipse:    mood_blend_rgb_w(a.sun_col_eclipse, b.sun_col_eclipse, t_core, t_core),
+        corona_col_gain:    mood_blend_rgb_w(a.corona_col_gain, b.corona_col_gain, t_core, t_core),
+        sky_zenith_star:    mood_blend_rgb_w(a.sky_zenith_star, b.sky_zenith_star, t_core, t_settle),
+        sky_mid_cool_aur:   mood_blend_rgb_w(a.sky_mid_cool_aur, b.sky_mid_cool_aur, t_core, t_settle),
+        sky_mid_warm_miew:  mood_blend_rgb_w(a.sky_mid_warm_miew, b.sky_mid_warm_miew, t_core, t_core),
+        sky_hor_cool_miet:  mood_blend_rgb_w(a.sky_hor_cool_miet, b.sky_hor_cool_miet, t_core, t_core),
+        sky_hor_warm_oz:    mood_blend_rgb_w(a.sky_hor_warm_oz, b.sky_hor_warm_oz, t_core, t_core),
+        amb_sky_gtao:       mood_blend_rgb_w(a.amb_sky_gtao, b.amb_sky_gtao, t_core, t_settle),
+        amb_gnd_ibl:        mood_blend_rgb_w(a.amb_gnd_ibl, b.amb_gnd_ibl, t_core, t_settle),
+        rim_col_str:        mood_blend_rgb_w(a.rim_col_str, b.rim_col_str, t_core, t_core),
+        cloud_dark_lo:      mood_blend_rgb_w(a.cloud_dark_lo, b.cloud_dark_lo, t_lead, t_lead),
+        cloud_lit_hi:       mood_blend_rgb_w(a.cloud_lit_hi, b.cloud_lit_hi, t_lead, t_lead),
+        cloud_rim_spd:      mood_blend_rgb_w(a.cloud_rim_spd, b.cloud_rim_spd, t_lead, t_lead),
+        fog_params:         mood_lerp4(a.fog_params, b.fog_params, t_core),
+        fog_tint_start:     mood_blend_rgb_w(a.fog_tint_start, b.fog_tint_start, t_core, t_core),
+        vol_params:         mood_lerp4(a.vol_params, b.vol_params, t_core),
+        post_params:        [
+            exp_v,
+            lerp(a.post_params[1u64], b.post_params[1u64], t_settle),
+            lerp(a.post_params[2u64], b.post_params[2u64], t_settle),
+            lerp(a.post_params[3u64], b.post_params[3u64], t_settle),
+        ],
+        grade_params:       mood_lerp4(a.grade_params, b.grade_params, t_settle),
+        wind_params:        mood_blend_wind(a.wind_params, b.wind_params, t_lead),
+        world_fx:           [
+            lerp(a.world_fx[0u64], b.world_fx[0u64], t_lead),
+            lerp(a.world_fx[1u64], b.world_fx[1u64], t_settle),
+            lerp(a.world_fx[2u64], b.world_fx[2u64], t_lead),
+            lerp(a.world_fx[3u64], b.world_fx[3u64], t_settle),
+        ],
+        ambient_motes:      mood_lerp4(a.ambient_motes, b.ambient_motes, t_settle),
+        weather_fx:         [
+            lerp(a.weather_fx[0u64], b.weather_fx[0u64], t_lead),
+            lerp(a.weather_fx[1u64], b.weather_fx[1u64], t_lead),
+            lerp(a.weather_fx[2u64], b.weather_fx[2u64], t_core),
+            lerp(a.weather_fx[3u64], b.weather_fx[3u64], t_core),
+        ],
+        foliage_tint_swirl: mood_blend_rgb_w(a.foliage_tint_swirl, b.foliage_tint_swirl, t_core, t_lead),
+    }
+}
+
+/// Staggered §6 envelope blend:
+///   Lead   S(0.00, 0.55) -> clouds, wind, rain, water chop/wetness, swirl
+///   Core   S(0.12, 0.88) -> sun, sky, ambient, rim, fog, vol, eclipse, umbra, beam
+///   Settle S(0.30, 1.00) -> EV exposure, bloom, grade, motes, stars, aurora, braziers
+pub fn mood_blend(a: BowMood, b: BowMood, u_in: f32) -> BowMood {
+    if u_in <= 0.0f32 { return a }
+    if u_in >= 1.0f32 { return b }
+    let t_lead: f32 = smoothstep(0.0f32, 0.55f32, u_in)
+    let t_core: f32 = smoothstep(0.12f32, 0.88f32, u_in)
+    let t_settle: f32 = smoothstep(0.30f32, 1.0f32, u_in)
+    mood_blend_weights(a, b, t_lead, t_core, t_settle)
+}
+
+/// Quiet 5-second Starlit Night veil applied between the Final Shot and Radiant Dawn.
+pub fn mood_apply_night_veil(m: BowMood, veil_in: f32) -> BowMood {
+    let v: f32 = mood_clamp01(veil_in)
+    if v <= 0.0001f32 { return m }
+    let keep: f32 = 1.0f32 - v * 0.90f32
+    let keep_sky: f32 = 1.0f32 - v * 0.86f32
+    let out: BowMood = m
+    out.sun_col_eclipse = [
+        m.sun_col_eclipse[0u64] * keep,
+        m.sun_col_eclipse[1u64] * keep,
+        m.sun_col_eclipse[2u64] * keep,
+        lerp(m.sun_col_eclipse[3u64], 0.0f32, v),
+    ]
+    out.corona_col_gain = [
+        m.corona_col_gain[0u64] * keep,
+        m.corona_col_gain[1u64] * keep,
+        m.corona_col_gain[2u64] * keep,
+        m.corona_col_gain[3u64] * (1.0f32 - v * 0.85f32),
+    ]
+    out.sky_zenith_star = [
+        lerp(m.sky_zenith_star[0u64], 0.006f32, v),
+        lerp(m.sky_zenith_star[1u64], 0.004f32, v),
+        lerp(m.sky_zenith_star[2u64], 0.018f32, v),
+        lerp(m.sky_zenith_star[3u64], 4.20f32, v),
+    ]
+    out.sky_mid_cool_aur = [
+        m.sky_mid_cool_aur[0u64] * keep_sky,
+        m.sky_mid_cool_aur[1u64] * keep_sky,
+        m.sky_mid_cool_aur[2u64] * keep_sky,
+        lerp(m.sky_mid_cool_aur[3u64], 0.35f32, v),
+    ]
+    out.sky_mid_warm_miew = [
+        m.sky_mid_warm_miew[0u64] * keep_sky,
+        m.sky_mid_warm_miew[1u64] * keep_sky,
+        m.sky_mid_warm_miew[2u64] * keep_sky,
+        m.sky_mid_warm_miew[3u64] * keep_sky,
+    ]
+    out.sky_hor_warm_oz = [
+        lerp(m.sky_hor_warm_oz[0u64], 0.08f32, v),
+        lerp(m.sky_hor_warm_oz[1u64], 0.045f32, v),
+        lerp(m.sky_hor_warm_oz[2u64], 0.075f32, v),
+        m.sky_hor_warm_oz[3u64],
+    ]
+    out.ambient_motes = [
+        lerp(m.ambient_motes[0u64], 0.85f32, v),
+        m.ambient_motes[1u64] * (1.0f32 - v),
+        lerp(m.ambient_motes[2u64], 1.00f32, v),
+        m.ambient_motes[3u64],
+    ]
+    out
+}
+
+/// Evaluates the double-peak sheet-lightning envelope (0.06 / 0.09 / 0.18 s).
+pub fn mood_lightning_envelope(age_s: f32) -> f32 {
+    if age_s < 0.0f32 || age_s >= MOOD_LIGHTNING_DUR_S { return 0.0f32 }
+    if age_s < 0.06f32 {
+        // First crisp peak (0.00 -> 0.02 rise to 0.72, 0.02 -> 0.06 dip to 0.18).
+        if age_s < 0.02f32 {
+            (age_s / 0.02f32) * 0.72f32
+        } else {
+            lerp(0.72f32, 0.18f32, (age_s - 0.02f32) / 0.04f32)
+        }
+    } else if age_s < 0.15f32 {
+        // Second primary peak (0.06 -> 0.09 surge to 1.0, 0.09 -> 0.15 hold/fall to 0.55).
+        let t: f32 = age_s - 0.06f32
+        if t < 0.03f32 {
+            lerp(0.18f32, 1.0f32, t / 0.03f32)
+        } else {
+            lerp(1.0f32, 0.55f32, (t - 0.03f32) / 0.06f32)
+        }
+    } else {
+        // 0.18 s tail decay (0.15 -> 0.33).
+        let u: f32 = (age_s - 0.15f32) / 0.18f32
+        0.55f32 * (1.0f32 - u) * (1.0f32 - u)
+    }
+}
+
+/// Target spatial Storm-Twilight weight near S3 Tarn-Cleat (-11, -20) before 3/4 shrines.
+pub fn mood_storm_proximity_target(px: f32, pz: f32, shrines_lit_count: u32) -> f32 {
+    if shrines_lit_count >= 3u32 { return 0.0f32 }
+    let dx: f32 = px - MOOD_STORM_S3_X
+    let dz: f32 = pz - MOOD_STORM_S3_Z
+    let d: f32 = (dx * dx + dz * dz).sqrt()
+    MOOD_STORM_MAX_W * (1.0f32 - smoothstep(MOOD_STORM_INNER_R, MOOD_STORM_OUTER_R, d))
+}
+
+// ============================================================================
+// Stateful MoodController (zero-alloc, @repr(C, nopad), sizeof % 16 == 0)
+// ============================================================================
+
+/// 48 B header + 3 x 384 B BowMood = 1,200 B (exact multiple of 16 B, align == 4).
+@repr(C, nopad) @derive(Copy)
+pub struct MoodController {
+    pub from_id: u32,
+    pub target_id: u32,
+    pub override_id: u32,      // MOOD_OVERRIDE_NONE or 0..4 (Editor / --mood)
+    pub ibl_dirty: u32,        // 1 while skyIbl needs 1-face/frame re-bake
+    pub ibl_faces_rem: u32,    // 0..6 faces left to bake
+    pub rng_state: u32,
+    pub blend_t: f32,          // normalized [0, 1]
+    pub blend_dur: f32,        // seconds (3.5..6.0 default)
+    pub storm_w: f32,          // smoothed spatial Storm-Twilight weight [0, 0.85]
+    pub lightning_cd: f32,     // seconds until next sheet-lightning strike
+    pub lightning_age: f32,    // >= MOOD_LIGHTNING_DUR_S when idle
+    pub last_night_veil: f32,
+    pub from_mood: BowMood,
+    pub base_mood: BowMood,    // blended mood before spatial storm / night veil / flash
+    pub current: BowMood,      // final upload-ready 384 B BowMood
+}
+
+pub fn MoodController.init(seed: u32, initial_mood: u32) -> MoodController {
+    let id: u32 = if initial_mood < BOW_MOOD_COUNT { initial_mood } else { BOW_MOOD_GOLDEN_HOUR }
+    let m: BowMood = mood_preset(id)
+    MoodController {
+        from_id: id,
+        target_id: id,
+        override_id: MOOD_OVERRIDE_NONE,
+        ibl_dirty: 1u32,
+        ibl_faces_rem: MOOD_IBL_FACES,
+        rng_state: hash_u32(seed ^ 0x51A7_E00Du32),
+        blend_t: 1.0f32,
+        blend_dur: mood_default_duration(id),
+        storm_w: 0.0f32,
+        lightning_cd: 8.0f32,
+        lightning_age: MOOD_LIGHTNING_DUR_S + 1.0f32,
+        last_night_veil: 0.0f32,
+        from_mood: m,
+        base_mood: m,
+        current: m,
+    }
+}
+
+/// Immediately snaps to `mood_id` with zero blend (used on init, CLI `--mood`, or reset).
+pub fn MoodController.snap(mut mc: MoodController, mood_id: u32) {
+    let id: u32 = if mood_id < BOW_MOOD_COUNT { mood_id } else { BOW_MOOD_GOLDEN_HOUR }
+    let m: BowMood = mood_preset(id)
+    mc.from_id = id
+    mc.target_id = id
+    mc.blend_t = 1.0f32
+    mc.blend_dur = mood_default_duration(id)
+    mc.from_mood = m
+    mc.base_mood = m
+    mc.current = m
+    mc.storm_w = 0.0f32
+    mc.lightning_age = MOOD_LIGHTNING_DUR_S + 1.0f32
+    mc.ibl_dirty = 1u32
+    mc.ibl_faces_rem = MOOD_IBL_FACES
+}
+
+/// Begins a smooth staggered transition from the current `base_mood` to `mood_id`.
+pub fn MoodController.set_target_dur(mut mc: MoodController, mood_id: u32, duration_s: f32) {
+    let id: u32 = if mood_id < BOW_MOOD_COUNT { mood_id } else { BOW_MOOD_GOLDEN_HOUR }
+    if id == mc.target_id { return }
+    mc.from_id = mc.target_id
+    mc.from_mood = mc.base_mood
+    mc.target_id = id
+    mc.blend_t = 0.0f32
+    mc.blend_dur = if duration_s < MOOD_BLEND_MIN_S { MOOD_BLEND_MIN_S } else { duration_s }
+    mc.ibl_dirty = 1u32
+    mc.ibl_faces_rem = MOOD_IBL_FACES
+}
+
+/// Begins a smooth transition using the preset's canonical 3.5–6.0 s duration.
+pub fn MoodController.set_target(mut mc: MoodController, mood_id: u32) {
+    MoodController.set_target_dur(mut mc, mood_id, mood_default_duration(mood_id))
+}
+
+/// Sets an Editor / Sandbox manual mood override (pass `duration_s <= 0` to snap).
+pub fn MoodController.set_override(mut mc: MoodController, mood_id: u32, duration_s: f32) {
+    let id: u32 = if mood_id < BOW_MOOD_COUNT { mood_id } else { BOW_MOOD_GOLDEN_HOUR }
+    mc.override_id = id
+    if duration_s <= 0.0f32 {
+        MoodController.snap(mut mc, id)
+    } else {
+        MoodController.set_target_dur(mut mc, id, duration_s)
+    }
+}
+
+pub fn MoodController.clear_override(mut mc: MoodController) {
+    mc.override_id = MOOD_OVERRIDE_NONE
+}
+
+/// Consumes one queued `skyIbl` cubemap face bake (returns true if a face should be baked).
+pub fn MoodController.consume_ibl_face(mut mc: MoodController) -> bool {
+    if mc.ibl_faces_rem == 0u32 {
+        mc.ibl_dirty = 0u32
+        return false
+    }
+    mc.ibl_faces_rem -= 1u32
+    if mc.ibl_faces_rem == 0u32 {
+        mc.ibl_dirty = 0u32
+    }
+    true
+}
+
+/// Advances the atmosphere controller by `dt` seconds and updates `mc.current`.
+/// `allow_spatial_storm` should be `true` during active `STORY` play (false on TITLE/VICTORY/override).
+pub fn MoodController.step(
+    mut mc: MoodController,
+    dt_in: f32,
+    story_mood_id: u32,
+    px: f32,
+    pz: f32,
+    shrines_lit_count: u32,
+    allow_spatial_storm: bool,
+    night_veil: f32,
+) {
+    let dt: f32 = dt_in.clamp(0.0f32, 0.25f32)
+    let desired: u32 = if mc.override_id < BOW_MOOD_COUNT { mc.override_id } else { story_mood_id }
+    if desired != mc.target_id {
+        MoodController.set_target(mut mc, desired)
+    }
+
+    let prev_storm: f32 = mc.storm_w
+    let was_blending: bool = mc.blend_t < 1.0f32
+
+    if mc.blend_t < 1.0f32 {
+        mc.blend_t = mood_clamp01(mc.blend_t + dt / mc.blend_dur)
+        let dst: BowMood = mood_preset(mc.target_id)
+        mc.base_mood = mood_blend(mc.from_mood, dst, mc.blend_t)
+        if mc.blend_t >= 1.0f32 {
+            mc.from_id = mc.target_id
+            mc.from_mood = dst
+            mc.base_mood = dst
+        }
+    }
+
+    // Spatial Storm-Twilight proximity blend around S3 (-11, -20) before 3/4 shrines.
+    let storm_tgt: f32 = if allow_spatial_storm && mc.override_id >= BOW_MOOD_COUNT {
+        mood_storm_proximity_target(px, pz, shrines_lit_count)
+    } else {
+        0.0f32
+    }
+    if dt > 0.0f32 {
+        let alpha: f32 = 1.0f32 - exp_neg(dt / MOOD_STORM_TAU_S)
+        mc.storm_w = lerp(mc.storm_w, storm_tgt, alpha)
+        if (mc.storm_w - storm_tgt).abs() < 0.0005f32 {
+            mc.storm_w = storm_tgt
+        }
+    }
+
+    let out: BowMood = if mc.storm_w > 0.001f32 && mc.target_id != BOW_MOOD_STORM_TWILIGHT {
+        let storm_m: BowMood = mood_preset(BOW_MOOD_STORM_TWILIGHT)
+        mood_blend_weights(mc.base_mood, storm_m, mc.storm_w, mc.storm_w, mc.storm_w)
+    } else {
+        mc.base_mood
+    }
+
+    let nv: f32 = mood_clamp01(night_veil)
+    if nv > 0.0001f32 {
+        out = mood_apply_night_veil(out, nv)
+    }
+
+    // Transient double-peak sheet lightning when rain_w > 0.35.
+    let rain_w: f32 = out.weather_fx[0u64]
+    let flash: f32 = 0.0f32
+    if rain_w > MOOD_LIGHTNING_RAIN_THR && dt > 0.0f32 {
+        if mc.lightning_age < MOOD_LIGHTNING_DUR_S {
+            mc.lightning_age = mc.lightning_age + dt
+            flash = mood_lightning_envelope(mc.lightning_age) * rain_w
+        } else {
+            mc.lightning_cd = mc.lightning_cd - dt
+            if mc.lightning_cd <= 0.0f32 {
+                mc.lightning_age = 0.0f32
+                let r: f32 = rng_next(mut mc.rng_state)
+                mc.lightning_cd = lerp(MOOD_LIGHTNING_MIN_CD, MOOD_LIGHTNING_MAX_CD, r)
+                flash = mood_lightning_envelope(0.01f32) * rain_w
+            }
+        }
+    } else if rain_w <= MOOD_LIGHTNING_RAIN_THR {
+        mc.lightning_age = MOOD_LIGHTNING_DUR_S + 1.0f32
+    } else if mc.lightning_age < MOOD_LIGHTNING_DUR_S {
+        flash = mood_lightning_envelope(mc.lightning_age) * rain_w
+    }
+    out.weather_fx = [out.weather_fx[0u64], flash, out.weather_fx[2u64], out.weather_fx[3u64]]
+
+    if was_blending || (mc.storm_w - prev_storm).abs() > 0.002f32 || (nv - mc.last_night_veil).abs() > 0.002f32 {
+        mc.ibl_dirty = 1u32
+        mc.ibl_faces_rem = MOOD_IBL_FACES
+    }
+    mc.last_night_veil = nv
+    mc.current = out
+}
+
+// ============================================================================
+// Unit Tests
+// ============================================================================
+
+priv fn mood_is_cyan(c: [f32; 4]) -> bool {
+    // Reject bright/pastel cyan-blue tints (both green and blue dominating red).
+    c[1u64] > c[0u64] * 1.05f32 && c[2u64] > c[0u64] * 1.05f32
+}
+
+priv fn mood_is_finite4(c: [f32; 4]) -> bool {
+    let a: f32 = c[0u64]
+    let b: f32 = c[1u64]
+    let d: f32 = c[2u64]
+    let e: f32 = c[3u64]
+    a == a && b == b && d == d && e == e
+        && a.abs() < 1000.0f32 && b.abs() < 1000.0f32
+        && d.abs() < 1000.0f32 && e.abs() < 1000.0f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mood_test_zero_alloc_run() -> bool {
+    let mc: MoodController = MoodController.init(0xB017u32, BOW_MOOD_GOLDEN_HOUR)
+    let ok: bool = true
+    let target: u32 = 1u32
+    while target < BOW_MOOD_COUNT {
+        let i: u32 = 0u32
+        while i < 120u32 {
+            MoodController.step(mut mc, 0.05f32, target, -11.0f32, -20.0f32, target - 1u32, true, 0.0f32)
+            let sd: [f32; 4] = mc.current.sun_dir_disc
+            let len: f32 = (sd[0u64] * sd[0u64] + sd[1u64] * sd[1u64] + sd[2u64] * sd[2u64]).sqrt()
+            if (len - 1.0f32).abs() > 0.002f32 || sd[1u64] < MOOD_SUN_MIN_Y - 0.0001f32 {
+                ok = false
+            }
+            if !mood_is_finite4(mc.current.sun_col_eclipse)
+                || !mood_is_finite4(mc.current.corona_col_gain)
+                || !mood_is_finite4(mc.current.sky_zenith_star)
+                || !mood_is_finite4(mc.current.post_params)
+            {
+                ok = false
+            }
+            i += 1u32
+        }
+        target += 1u32
+    }
+    ok
+}
+
+test "mood 5 presets dark-mythic palette (no pastel cyan), unit sun_dir, and eclipse corona" {
+    let id: u32 = 0u32
+    while id < BOW_MOOD_COUNT {
+        let m: BowMood = mood_preset(id)
+        let dur: f32 = mood_default_duration(id)
+        assert dur >= 3.0f32 && dur <= 6.0f32
+
+        let sd: [f32; 4] = m.sun_dir_disc
+        let len: f32 = (sd[0u64] * sd[0u64] + sd[1u64] * sd[1u64] + sd[2u64] * sd[2u64]).sqrt()
+        assert (len - 1.0f32).abs() < 0.0005f32
+        assert sd[1u64] >= MOOD_SUN_MIN_Y
+
+        // Mandatory art direction: zero cyan key/corona/rim/cloud-rim/warm-horizon!
+        assert !mood_is_cyan(m.sun_col_eclipse)
+        assert !mood_is_cyan(m.corona_col_gain)
+        assert !mood_is_cyan(m.rim_col_str)
+        assert !mood_is_cyan(m.cloud_rim_spd)
+        assert !mood_is_cyan(m.sky_hor_warm_oz)
+        id += 1u32
+    }
+
+    // Eclipse (3): deep obsidian-blood-violet sky + blazing crimson-gold corona.
+    let ecl: BowMood = mood_preset(BOW_MOOD_BLOOD_ECLIPSE)
+    assert ecl.sun_col_eclipse[3u64] == 1.0f32
+    assert ecl.corona_col_gain[0u64] > ecl.corona_col_gain[1u64]
+        && ecl.corona_col_gain[1u64] > ecl.corona_col_gain[2u64]
+        && ecl.corona_col_gain[3u64] >= 6.0f32
+    assert ecl.sky_zenith_star[0u64] < 0.03f32
+        && ecl.sky_zenith_star[1u64] < ecl.sky_zenith_star[0u64]
+        && ecl.sky_zenith_star[2u64] < 0.03f32
+        && ecl.sky_zenith_star[3u64] >= 3.0f32
+    assert ecl.sky_hor_warm_oz[0u64] > ecl.sky_hor_warm_oz[1u64] * 3.0f32
+
+    // Storm-Twilight (2): NO cyan even on mid/hor/fog!
+    let st: BowMood = mood_preset(BOW_MOOD_STORM_TWILIGHT)
+    assert !mood_is_cyan(st.sky_mid_cool_aur)
+    assert !mood_is_cyan(st.sky_hor_cool_miet)
+    assert !mood_is_cyan(st.fog_tint_start)
+    assert st.weather_fx[0u64] > 0.5f32
+}
+
+test "mood staggered Oklab/EV blend, spatial storm, lightning, night veil, and zero-alloc" {
+    let a: BowMood = mood_preset(BOW_MOOD_GOLDEN_HOUR)
+    let b: BowMood = mood_preset(BOW_MOOD_BLOOD_ECLIPSE)
+
+    // Exact endpoints.
+    let m0: BowMood = mood_blend(a, b, 0.0f32)
+    let m1: BowMood = mood_blend(a, b, 1.0f32)
+    assert m0.sun_col_eclipse[0u64] == a.sun_col_eclipse[0u64]
+    assert m1.sun_col_eclipse[3u64] == 1.0f32
+
+    // Staggered envelope: at u = 0.10, Lead (wind/clouds) moved while Core (eclipse) & Settle (exposure) haven't.
+    let m_early: BowMood = mood_blend(a, b, 0.10f32)
+    assert m_early.cloud_dark_lo[3u64] > a.cloud_dark_lo[3u64]
+    assert m_early.sun_col_eclipse[3u64] == 0.0f32
+    assert m_early.post_params[0u64] == a.post_params[0u64]
+
+    // At u = 0.90, Core is finished (eclipse == 1.0) while Settle is still completing.
+    let m_late: BowMood = mood_blend(a, b, 0.90f32)
+    assert m_late.sun_col_eclipse[3u64] == 1.0f32
+    assert m_late.post_params[0u64] < b.post_params[0u64]
+
+    // Spatial Storm proximity near S3 (-11, -20) shuts off at >= 3 shrines.
+    assert (mood_storm_proximity_target(-11.0f32, -20.0f32, 0u32) - 0.85f32).abs() < 0.001f32
+    assert mood_storm_proximity_target(0.0f32, 34.0f32, 0u32) == 0.0f32
+    assert mood_storm_proximity_target(-11.0f32, -20.0f32, 3u32) == 0.0f32
+
+    // Double-peak sheet lightning fires inside 15 s of Storm-Twilight and stays quiet in Golden Hour.
+    let mc: MoodController = MoodController.init(77u32, BOW_MOOD_STORM_TWILIGHT)
+    let saw_flash: bool = false
+    let k: u32 = 0u32
+    while k < 300u32 {
+        MoodController.step(mut mc, 0.05f32, BOW_MOOD_STORM_TWILIGHT, 0.0f32, 34.0f32, 2u32, true, 0.0f32)
+        if mc.current.weather_fx[1u64] > 0.1f32 { saw_flash = true }
+        k += 1u32
+    }
+    assert saw_flash
+    assert mood_lightning_envelope(0.02f32) > mood_lightning_envelope(0.055f32)
+    assert mood_lightning_envelope(0.09f32) > mood_lightning_envelope(0.02f32)
+    assert mood_lightning_envelope(0.40f32) == 0.0f32
+
+    // Night veil lifts stars and dims sun/corona.
+    let nv: BowMood = mood_apply_night_veil(b, 1.0f32)
+    assert nv.sky_zenith_star[3u64] > b.sky_zenith_star[3u64]
+    assert nv.sun_col_eclipse[0u64] < b.sun_col_eclipse[0u64] * 0.2f32
+
+    // Editor override & IBL face drain.
+    MoodController.set_override(mut mc, BOW_MOOD_RADIANT_DAWN, 0.0f32)
+    assert mc.target_id == BOW_MOOD_RADIANT_DAWN && mc.ibl_dirty == 1u32
+    let faces: u32 = 0u32
+    while MoodController.consume_ibl_face(mut mc) { faces += 1u32 }
+    assert faces == 6u32 && mc.ibl_dirty == 0u32
+    MoodController.clear_override(mut mc)
+    assert mc.override_id == MOOD_OVERRIDE_NONE
+
+    // Zero-alloc multi-mood sweep.
+    assert mood_test_zero_alloc_run()
+}

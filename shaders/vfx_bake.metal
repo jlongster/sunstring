@@ -529,8 +529,8 @@ kernel void vfx_bake_haze_noise(
 
 /* ============================================================================
  * 6. Kernel: vfx_bake_ramp_lut (256x4 RGBA16Float, linear pre-AgX HDR)
- *    Row 0: Planckian 800-6500 K | Row 1: Gold ember
- *    Row 2: Violet-cyan          | Row 3: Crimson
+ *    Row 0: Planckian 800-6500 K    | Row 1: Gold ember
+ *    Row 2: Eclipse violet-crimson   | Row 3: Blood crimson
  * ============================================================================ */
 
 /* Wyman, Sloan & Shirley (2013) analytic fit to CIE 1931 2-deg XYZ color matching functions. */
@@ -602,26 +602,27 @@ kernel void vfx_bake_ramp_lut(
         rgb = chrom * gain;
     } else if (gid.y == VFX_RAMP_GOLD_EMBER) {
         rgb = bake_ramp5(t,
-            float3(0.015f, 0.002f, 0.000f),
-            float3(0.650f, 0.120f, 0.010f),
-            float3(1.100f, 0.420f, 0.055f),
-            float3(1.450f, 0.960f, 0.320f),
-            float3(1.850f, 1.660f, 1.320f));
+            float3(0.012f, 0.001f, 0.000f),
+            float3(0.620f, 0.075f, 0.006f),
+            float3(1.180f, 0.340f, 0.032f),
+            float3(1.500f, 0.880f, 0.240f),
+            float3(1.900f, 1.620f, 1.180f));
     } else if (gid.y == VFX_RAMP_VIOLET_CYAN) {
+        /* Frozen ABI slot -> deep eclipse violet-crimson -> blood-crimson -> molten-scarlet -> white-gold */
         rgb = bake_ramp5(t,
-            float3(0.010f, 0.005f, 0.040f),
-            float3(0.240f, 0.070f, 0.950f),
-            float3(0.160f, 0.480f, 1.350f),
-            float3(0.150f, 1.150f, 1.650f),
-            float3(1.350f, 1.750f, 2.000f));
+            float3(0.008f, 0.001f, 0.010f),
+            float3(0.340f, 0.022f, 0.130f),
+            float3(0.980f, 0.055f, 0.095f),
+            float3(1.520f, 0.260f, 0.055f),
+            float3(1.950f, 1.380f, 0.860f));
     } else {
-        /* VFX_RAMP_CRIMSON */
+        /* VFX_RAMP_CRIMSON: charred-ember -> blood-crimson -> molten-magma -> white-gold */
         rgb = bake_ramp5(t,
-            float3(0.015f, 0.000f, 0.003f),
-            float3(0.480f, 0.015f, 0.030f),
-            float3(1.100f, 0.080f, 0.040f),
-            float3(1.450f, 0.420f, 0.120f),
-            float3(1.850f, 1.350f, 0.950f));
+            float3(0.012f, 0.000f, 0.002f),
+            float3(0.520f, 0.012f, 0.018f),
+            float3(1.220f, 0.065f, 0.022f),
+            float3(1.600f, 0.380f, 0.065f),
+            float3(1.950f, 1.420f, 0.880f));
     }
 
     float a = smoothstep(0.0f, 0.12f, t);

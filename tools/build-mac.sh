@@ -22,9 +22,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p build
-AIR_DIR="build/.air.$$"
 cleanup() {
-    rm -rf "$AIR_DIR" build/bow.metallib.new build/vfx.metallib.new build/horde.metallib.new build/bow_mac.new build/creatures.bcr.new
+    rm -f build/bow_mac.new build/creatures.bcr.new
 }
 trap cleanup EXIT
 
@@ -34,62 +33,27 @@ if ! xcrun -sdk macosx --find metal >/dev/null 2>&1; then
     fi
 fi
 
-MSL_COMMON=(-std=metal3.2 -O3 -Wall -Wextra -Werror -I bow_mac/mac -I shaders)
-HAVE_METAL=0
+if ! xcrun -sdk macosx --find metal >/dev/null 2>&1 || ! xcrun -sdk macosx --find metallib >/dev/null 2>&1; then
+    echo "error: xcrun metal/metallib unavailable (required for ShaderForge)" >&2
+    exit 1
+fi
+
 PIDS=()
 NAMES=()
 
-if xcrun -sdk macosx --find metal >/dev/null 2>&1 && xcrun -sdk macosx --find metallib >/dev/null 2>&1; then
-    HAVE_METAL=1
-    mkdir -p "$AIR_DIR"
-
-    echo "==> MSL 3.2 (parallel) -> build/{bow,vfx,horde}.metallib"
-
-    (
-        set -euo pipefail
-        xcrun -sdk macosx metal "${MSL_COMMON[@]}" -ffast-math -c shaders/bow.metal -o "$AIR_DIR/bow.air"
-        xcrun -sdk macosx metallib "$AIR_DIR/bow.air" -o build/bow.metallib.new
-    ) &
-    PIDS+=("$!"); NAMES+=("bow.metallib")
-
-    (
-        set -euo pipefail
-        VFX_SRCS=(vfx_bake vfx_orrery vfx_post vfx_render vfx_sim vfx_splat)
-        VFX_PIDS=()
-        VFX_AIRS=()
-        for name in "${VFX_SRCS[@]}"; do
-            air="$AIR_DIR/${name}.air"
-            VFX_AIRS+=("$air")
-            xcrun -sdk macosx metal "${MSL_COMMON[@]}" -ffast-math -c "shaders/${name}.metal" -o "$air" &
-            VFX_PIDS+=("$!")
-        done
-        for pid in "${VFX_PIDS[@]}"; do wait "$pid"; done
-        xcrun -sdk macosx metallib "${VFX_AIRS[@]}" -o build/vfx.metallib.new
-    ) &
-    PIDS+=("$!"); NAMES+=("vfx.metallib")
-
-    (
-        set -euo pipefail
-        xcrun -sdk macosx metal "${MSL_COMMON[@]}" -fno-fast-math -c shaders/horde_sim.metal -o "$AIR_DIR/horde_sim.air" &
-        p_sim=$!
-        xcrun -sdk macosx metal "${MSL_COMMON[@]}" -ffast-math -c shaders/horde_render.metal -o "$AIR_DIR/horde_render.air" &
-        p_ren=$!
-        xcrun -sdk macosx metal "${MSL_COMMON[@]}" -ffast-math -c shaders/impostor_bake.metal -o "$AIR_DIR/impostor_bake.air" &
-        p_imp=$!
-        wait "$p_sim"
-        wait "$p_ren"
-        wait "$p_imp"
-        xcrun -sdk macosx metallib \
-            "$AIR_DIR/horde_sim.air" \
-            "$AIR_DIR/horde_render.air" \
-            "$AIR_DIR/impostor_bake.air" \
-            -o build/horde.metallib.new
-    ) &
-    PIDS+=("$!"); NAMES+=("horde.metallib")
-else
-    echo "error: xcrun metal/metallib unavailable (required for bow/vfx/horde.metallib)" >&2
-    exit 1
-fi
+echo "==> ShaderForge (ABI check + MSL 3.2) -> build/{bow,vfx,horde,pbr}.metallib + shaders.manifest.json"
+(
+    set -euo pipefail
+    python3 tools/shader_abi_check.py
+    python3 tools/shader_build.py --out build --skip-abi-check
+    for req in build/bow.metallib build/vfx.metallib build/horde.metallib build/pbr.metallib build/shaders.manifest.json; do
+        if [[ ! -f "$req" ]]; then
+            echo "error: ShaderForge did not produce $req" >&2
+            exit 1
+        fi
+    done
+) &
+PIDS+=("$!"); NAMES+=("ShaderForge")
 
 echo "==> blood build bow_mac --release"
 (
@@ -109,15 +73,9 @@ if (( FAIL )); then
     exit 1
 fi
 
-if (( HAVE_METAL )); then
-    mv -f build/bow.metallib.new build/bow.metallib
-    mv -f build/vfx.metallib.new build/vfx.metallib
-    mv -f build/horde.metallib.new build/horde.metallib
-fi
 mv -f build/bow_mac.new build/bow_mac
-rm -rf "$AIR_DIR"
 
-if [[ -d assets/creatures ]] && compgen -G "assets/creatures/*.cjson" >/dev/null && [[ -f tools/pack_creatures.py ]]; then
+if [[ -d assets/creatures ]] && { compgen -G "assets/creatures/*.cjson" >/dev/null || compgen -G "assets/creatures/*/*.cjson" >/dev/null; } && [[ -f tools/pack_creatures.py ]]; then
     echo "==> pack_creatures.py -> build/creatures.bcr"
     python3 tools/pack_creatures.py --in assets/creatures --out build/creatures.bcr.new
     mv -f build/creatures.bcr.new build/creatures.bcr
@@ -127,7 +85,7 @@ elif [[ -f assets/creatures.bcr ]]; then
     mv -f build/creatures.bcr.new build/creatures.bcr
 fi
 
-echo "==> built build/{bow,vfx,horde}.metallib and build/bow_mac"
+echo "==> built build/{bow,vfx,horde,pbr}.metallib, build/shaders.manifest.json, and build/bow_mac"
 
 if (( RUN || BENCH )) || [[ -n "$SHOT" ]] || (( ${#EXTRA_ARGS[@]} > 0 )); then
     ARGS=()

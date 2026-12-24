@@ -12,7 +12,7 @@
  *   - Detached parts (`part_mask` bit == 0) collapse to (0, 0, 0), NEVER NaN.
  *   - `horde_mesh_opaque_fs` has ZERO `discard_fragment()`, ZERO `[[sample_mask]]`,
  *     and ZERO `[[depth]]` writes to preserve full-speed 4x MSAA TBDR HSR.
- *   - `_hdrTex.a` signed mask: -0.7h body, -1.0h Rift Cyan weakpoint.
+ *   - `_hdrTex.a` signed mask: -0.7h body, -1.0h blood-crimson/magma weakpoint.
  *   - Split-viewport depth: viewmodel z < 0.04, world z_win = 0.04 + 0.96 * z_ndc.
  */
 
@@ -915,36 +915,40 @@ inline float3 horde_eval_palette(
     float v_ao = mix(0.45f, 1.0f, clamp(ao, 0.0f, 1.0f));
     float tint_mul = mix(0.88f, 1.14f, tint);
 
-    /* Hemisphere ambient (cool twilight zenith, warm golden-earth bounce). */
-    float3 amb = mix(float3(0.22f, 0.14f, 0.11f), float3(0.18f, 0.28f, 0.54f),
+    /* Grim dark-fantasy hemisphere ambient (ashen-slate zenith, scorched umber bounce). */
+    float3 amb = mix(float3(0.16f, 0.09f, 0.06f), float3(0.18f, 0.17f, 0.20f),
                      N.y * 0.5f + 0.5f) * v_ao;
 
     out_alpha = half(HORDE_HDR_ALPHA_BODY);
     out_fog_scale = 1.0f;
 
     if (mat_id == ENEMY_MAT_CYAN_CORE) {
-        /* Blazing CVD-safe Rift Cyan weakpoint — pops cleanly at >100 m. */
-        out_albedo = float3(0.05f, 0.35f, 0.55f);
-        out_spec_pow = 48.0f;
+        /* Dark-crusted smoldering blood-crimson & molten magma-ember weakpoint. */
+        out_albedo = float3(0.04f, 0.01f, 0.008f);
+        out_spec_pow = 42.0f;
         out_spec_str = 0.0f;
         out_alpha = half(HORDE_HDR_ALPHA_WEAKPOINT);
         out_fog_scale = 0.35f;
 
-        float pulse = max(emiss, 0.85f) * (1.0f + 0.65f * tell);
-        float core_hot = pow(ndv, 1.6f);
-        float3 cyan = float3(0.30f, 3.60f, 5.40f) * pulse;
-        cyan += float3(1.10f, 1.80f, 2.00f) * core_hot * 0.45f;
-        return cyan;
+        float pulse = max(emiss, 0.70f) * (1.0f + 0.75f * tell);
+        float core_mid = smoothstep(0.18f, 0.72f, ndv);
+        float core_hot = pow(ndv, 2.4f);
+        float3 crust   = float3(0.025f, 0.008f, 0.007f);
+        float3 crimson = float3(1.55f, 0.055f, 0.015f);
+        float3 magma   = float3(4.20f, 0.72f, 0.06f);
+        float3 col_w = mix(crust, crimson, core_mid);
+        col_w = mix(col_w, magma, core_hot * 0.85f) * pulse;
+        return col_w;
     }
 
     if (mat_id == ENEMY_MAT_BASALT) {
-        /* Basalt armor (0.25x dmg, ricochet). */
-        out_albedo = float3(0.045f, 0.048f, 0.068f) * tint_mul;
+        /* Charred basalt armor (0.25x dmg, ricochet). */
+        out_albedo = float3(0.042f, 0.036f, 0.034f) * tint_mul;
         out_spec_pow = 22.0f;
         out_spec_str = 0.18f;
     } else {
-        /* Obsidian shell (rough 0.28) & ember-seam base. */
-        out_albedo = float3(0.018f, 0.020f, 0.032f) * tint_mul;
+        /* Soot-black obsidian shell & ember-seam base. */
+        out_albedo = float3(0.018f, 0.014f, 0.014f) * tint_mul;
         out_spec_pow = 44.0f;
         out_spec_str = 0.42f;
     }
@@ -952,13 +956,13 @@ inline float3 horde_eval_palette(
     float3 direct = kHordeSunColor * (ndl * 0.85f + wrap * 0.15f) * mix(0.10f, 1.0f, sh);
     float3 spec   = kHordeSunColor * (pow(ndh, out_spec_pow) * out_spec_str * sh);
 
-    /* Dual Fresnel rim: warm backlit sun + cool zenith so 50k enemies never crush black. */
+    /* Dual Fresnel rim: warm backlit sun + muted smoky-ash zenith so crowds stay readable. */
     float back_sun = pow(max(dot(-V, L), 0.0f), 2.4f);
     float rim_scale = (mat_id == ENEMY_MAT_BASALT) ? 0.68f : 1.0f;
-    float3 rim_warm = kHordeSunColor * (0.22f + 0.88f * back_sun) * fres *
-                      mix(0.32f, 1.0f, sh) * (0.52f * rim_scale);
-    float3 rim_cool = float3(0.24f, 0.44f, 0.92f) * (0.35f + 0.65f * max(N.y, 0.0f)) *
-                      fres * (0.78f * rim_scale) * v_ao;
+    float3 rim_warm = kHordeSunColor * (0.20f + 0.88f * back_sun) * fres *
+                      mix(0.30f, 1.0f, sh) * (0.48f * rim_scale);
+    float3 rim_cool = float3(0.28f, 0.24f, 0.25f) * (0.35f + 0.65f * max(N.y, 0.0f)) *
+                      fres * (0.42f * rim_scale) * v_ao;
 
     float3 col = out_albedo * (amb + direct) + spec + rim_warm + rim_cool;
 
@@ -1071,7 +1075,7 @@ inline half4 horde_mesh_shade(
                     ? float3(4.2f, 2.5f, 0.55f)
                     : ((hit_kind == HORDE_HIT_KIND_BLAST)
                         ? float3(3.6f, 1.25f, 0.22f)
-                        : float3(2.4f, 2.6f, 3.0f));
+                        : float3(3.2f, 1.85f, 1.05f));
         float f_ndl  = max(dot(N, L), 0.0f);
         float f_fres = pow(1.0f - clamp(dot(N, V), 0.0f, 1.0f), 2.2f);
         float f_form = 0.28f + 0.42f * f_ndl + 0.55f * f_fres;
@@ -1134,8 +1138,8 @@ fragment half4 horde_mesh_dying_fs(
         if (edge < 0.16f) {
             float g = 1.0f - edge * (1.0f / 0.16f);
             float3 ecol = (mat_id == ENEMY_MAT_CYAN_CORE)
-                        ? float3(0.6f, 4.2f, 6.0f)
-                        : float3(4.0f, 1.15f, 0.20f);
+                        ? float3(5.2f, 0.45f, 0.05f)
+                        : float3(4.0f, 0.95f, 0.12f);
             extra = ecol * (g * g * 1.8f);
         }
     }
@@ -1265,7 +1269,7 @@ fragment half4 horde_impostor_fs(
     if (flash > 0.001f) {
         float3 fcol = (hit_kind == HORDE_HIT_KIND_CRIT)
                     ? float3(4.6f, 3.3f, 0.95f)
-                    : float3(3.2f, 3.4f, 3.9f);
+                    : float3(3.4f, 2.0f, 1.15f);
         col = mix(col, fcol, clamp(flash * 0.82f, 0.0f, 0.85f));
     }
 
@@ -1345,15 +1349,16 @@ fragment half4 horde_lod4_fs(
     float fog_scale = 1.0f;
     half out_alpha = half(HORDE_HDR_ALPHA_BODY);
     if (is_core != 0u) {
-        col = float3(0.30f, 3.60f, 5.40f);
+        /* Smoldering blood-crimson / molten-ember glint at LOD4 distance. */
+        col = float3(2.85f, 0.22f, 0.025f);
         fog_scale = 0.35f;
         out_alpha = half(HORDE_HDR_ALPHA_WEAKPOINT);
     } else {
-        /* Obsidian silhouette lifted by cool-zenith & warm-sun rim so far swarms read. */
+        /* Charred soot-obsidian silhouette with faint smoky-ember lift so far swarms read. */
         float3 base = (arch == HORDE_ARCH_COLOSSUS)
-                    ? float3(0.065f, 0.075f, 0.12f)
-                    : float3(0.045f, 0.060f, 0.11f);
-        col = base * mix(0.85f, 1.20f, tint) + float3(0.09f, 0.13f, 0.24f);
+                    ? float3(0.055f, 0.038f, 0.034f)
+                    : float3(0.038f, 0.028f, 0.026f);
+        col = base * mix(0.85f, 1.20f, tint) + float3(0.075f, 0.052f, 0.045f);
     }
 
     if (is_hit != 0u) {
@@ -1647,7 +1652,8 @@ struct HordeSkinVOut {
     float4 wp_fade;   /* xyz = world pos, w = dissolve fade_t [0, 1] */
     half4  nrm_ao;    /* xyz = world normal, w = baked AO [0, 1] */
     half4  col_rough; /* rgb = sRGB vertex color [0, 1], a = roughness [0, 1] */
-    half4  fx;        /* x = emiss, y = flash, z = tell, w = 0 */
+    half4  fx;        /* x = emiss, y = flash, z = tell, w = local_y above root */
+    half4  obj_p;     /* xyz = bind-pose object pos (swim-free micro-detail), w = 0 */
     uint   mat_flags [[flat]]; /* mat:4 | hit_kind:2 | arch:3 | lod:3 | seed:10 */
 };
 
@@ -1686,13 +1692,33 @@ vertex HordeSkinVOut horde_skin_vs(
     o.wp_fade   = float4(wp, float(ref.fade_t));
     o.nrm_ao    = half4(half3(wn), v.pos_ao.w);
     o.col_rough = cr;
-    o.fx        = half4(half(emiss), half(flash), half(tell), 0.0h);
+    o.fx        = half4(half(emiss), half(flash), half(tell), half(clamp(wp.y - pr.y, 0.0f, 16.0f)));
+    o.obj_p     = half4(v.pos_ao.xyz, 0.0h);
     o.mat_flags = (mat_id & 0xFu)
                 | ((u.hit_kind & 0x3u) << 4u)
                 | ((u.arch & 0x7u) << 6u)
                 | ((push.lod & 0x7u) << 9u)
                 | ((u.tint_seed & 0x3FFu) << 12u);
     return o;
+}
+
+/* Fast Trowbridge-Reitz GGX + Hammon height-correlated Smith V + Schlick Fresnel. */
+inline float horde_ggx_spec(float ndh, float ndl, float ndv, float vdh, float rough, float f0) {
+    float a = max(rough * rough, 0.008f);
+    float a2 = a * a;
+    float d_den = ndh * ndh * (a2 - 1.0f) + 1.0f;
+    float D = a2 / max(HORDE_PI * d_den * d_den, 1e-4f);
+    float vis = 0.5f / max(mix(2.0f * ndl * ndv, ndl + ndv, a), 0.04f);
+    float omv = 1.0f - clamp(vdh, 0.0f, 1.0f);
+    float omv2 = omv * omv;
+    float F = f0 + (1.0f - f0) * (omv2 * omv2 * omv);
+    return min(D * vis * F * ndl, 6.0f);
+}
+
+/* Tangent-plane normal perturbation (divergence-safe: no dfdx/dfdy needed). */
+inline float3 horde_perturb_normal(float3 N, float3 grad, float strength) {
+    float3 tg = grad - N * dot(N, grad);
+    return horde_safe_normalize(N - tg * strength, N);
 }
 
 inline float3 horde_eval_creature_material(
@@ -1707,6 +1733,9 @@ inline float3 horde_eval_creature_material(
     float emiss,
     float tell,
     uint tint_seed,
+    float3 local_p,
+    float detail_fade,
+    float anim_time,
     thread float3 &out_albedo,
     thread float  &out_spec_pow,
     thread float  &out_spec_str,
@@ -1723,109 +1752,230 @@ inline float3 horde_eval_creature_material(
         mix(0.98f, 1.02f, 1.0f - abs(s_hue * 2.0f - 1.0f)),
         mix(1.06f, 0.94f, s_hue)
     );
-
-    float ndl_raw = dot(N, L);
-    float ndl = max(ndl_raw, 0.0f);
-    float ndv = clamp(dot(N, V), 0.0f, 1.0f);
-    float3 H = horde_safe_normalize(L + V, N);
-    float ndh = max(dot(N, H), 0.0f);
-    float fres = pow(1.0f - ndv, 3.0f);
+    float3 seed_off = float3(s_val * 13.7f, s_hue * 9.3f, (s_val + s_hue) * 7.1f);
     float ao_c = clamp(ao, 0.0f, 1.0f);
 
     out_alpha = half(HORDE_HDR_ALPHA_BODY);
     out_fog_scale = 1.0f;
 
     if (mat_id == CREATURE_MAT_CYAN_CORE) {
-        /* Piercing electric cyan-teal HDR weakpoint; preserves silhouette readability. */
-        out_albedo = base_lin;
-        out_spec_pow = 48.0f;
+        /* Grim dark-fantasy weakpoint (Beetle blight sac, Behemoth volcanic spires/core, Wendigo eyes):
+         * charred obsidian-scab crust split by furious smoldering blood-crimson & molten magma-ember
+         * fissures — ignores any legacy baked cyan/blue vertex tint; NEVER flat glowing candy. */
+        out_albedo = float3(0.028f, 0.010f, 0.009f);
+        out_spec_pow = 42.0f;
         out_spec_str = 0.0f;
         out_alpha = half(HORDE_HDR_ALPHA_WEAKPOINT);
         out_fog_scale = 0.35f;
 
-        float facet = mix(0.42f, 1.0f, saturate(N.y * 0.45f + 0.55f))
-                    * mix(0.62f, 1.15f, ndl)
-                    * mix(0.48f, 1.0f, ao_c);
-        float e_scale = (0.38f + 0.52f * max(emiss, 0.35f)) * (1.0f + 0.55f * tell);
-        float3 deep_teal = float3(0.03f, 0.55f, 0.95f);
-        float3 bright_cyan = mix(base_lin * 1.9f, float3(0.08f, 1.55f, 2.35f), 0.60f);
-        float3 cyan = mix(deep_teal, bright_cyan, saturate(facet)) * (e_scale * (0.55f + 0.65f * facet));
-        cyan += float3(0.22f, 0.85f, 1.15f) * (fres * 0.55f + pow(ndh, 32.0f) * 0.75f);
-        return cyan;
+        float pulse_rate = mix(2.2f, 9.5f, tell);
+        float pulse = 0.80f + 0.20f * sin(anim_time * pulse_rate + s_val * HORDE_TWO_PI);
+
+        /* Cracked volcanic/veined crust: dark slag plates (~55-65%) over razor-sharp molten fissures. */
+        float fissure = 0.34f;
+        float crust_mask = 0.52f;
+        if (detail_fade > 0.001f) {
+            float3 vp = local_p * 5.2f + seed_off + float3(0.0f, -anim_time * 0.14f, 0.0f);
+            float n0 = horde_vnoise3(vp);
+            float n1 = horde_vnoise3(vp * 2.35f + float3(3.1f, 1.7f, -2.4f));
+            float r0 = 1.0f - abs(n0 * 2.0f - 1.0f);
+            float r1 = 1.0f - abs(n1 * 2.0f - 1.0f);
+            float raw_fiss = saturate(pow(r0, 4.0f) * 1.15f + pow(r1, 3.0f) * 0.55f);
+            float raw_crust = smoothstep(0.28f, 0.68f, 1.0f - raw_fiss);
+            fissure = mix(0.34f, raw_fiss, detail_fade);
+            crust_mask = mix(0.52f, raw_crust, detail_fade);
+            /* Subtle jagged slag-crust normal bump along fissure edges. */
+            N = horde_perturb_normal(N, float3(n0 - 0.5f, n1 - 0.5f, (r0 - 0.5f) * 0.6f),
+                                     0.38f * detail_fade);
+        }
+
+        float ndl = max(dot(N, L), 0.0f);
+        float ndv = clamp(dot(N, V), 0.0f, 1.0f);
+        float3 H = horde_safe_normalize(L + V, N);
+        float ndh = max(dot(N, H), 0.0f);
+        float vdh = max(dot(V, H), 0.0f);
+        float fres = pow(1.0f - ndv, 3.0f);
+
+        /* Deep inner fire reads hottest straight-on and inside cracks; grazing edges stay charred dark. */
+        float core_depth = pow(ndv, 1.65f) * mix(0.45f, 1.0f, ao_c);
+        float fire_drive = saturate(fissure * 0.82f + core_depth * (0.58f - 0.28f * crust_mask) + tell * 0.35f);
+        float e_scale = (0.48f + 0.62f * max(emiss, 0.35f)) * (1.0f + 0.85f * tell) * pulse;
+
+        float3 charred_crust = float3(0.016f, 0.009f, 0.009f);
+        float3 dried_blood   = float3(0.16f, 0.012f, 0.007f);
+        float3 blood_crimson = float3(1.45f, 0.048f, 0.012f);
+        float3 molten_magma  = float3(4.10f, 0.68f, 0.055f);
+
+        float3 crust_lit = charred_crust * (float3(0.16f, 0.12f, 0.11f) + kHordeSunColor * ndl * mix(0.15f, 0.85f, sh));
+        float3 glow = mix(dried_blood, blood_crimson, smoothstep(0.16f, 0.56f, fire_drive));
+        glow = mix(glow, molten_magma, smoothstep(0.58f, 0.94f, fire_drive));
+        float glow_w = smoothstep(0.12f, 0.48f, fire_drive) * (1.0f - 0.52f * crust_mask * (1.0f - tell * 0.6f));
+
+        /* Wet obsidian-slag GGX glint + restrained sinister crimson grazing rim. */
+        float slag_rough = mix(0.24f, 0.58f, crust_mask);
+        float glint = horde_ggx_spec(ndh, max(ndl, 0.06f), max(ndv, 0.05f), vdh, slag_rough, 0.055f);
+        float3 out_c = crust_lit + glow * (glow_w * e_scale);
+        out_c += kHordeSunColor * (glint * mix(0.25f, 0.70f, sh) * 0.45f)
+               + float3(0.65f, 0.035f, 0.010f) * (fres * (0.28f + 0.55f * tell));
+        return out_c;
     }
 
-    float3 albedo = base_lin * (val_mul * hue_mul);
+    /* Strip any legacy cyan/blue cast from baked vertex colors for a grim dark-fantasy palette. */
+    float3 grim_lin = base_lin;
+    grim_lin.b = min(grim_lin.b, max(grim_lin.r, grim_lin.g) * 0.84f);
+    float grim_luma = dot(grim_lin, float3(0.2126f, 0.7152f, 0.0722f));
+    float3 albedo = grim_lin * (val_mul * hue_mul);
+    if (mat_id == CREATURE_MAT_HIDE || mat_id == CREATURE_MAT_EMBER) {
+        /* Charred obsidian / soot-black / dried-blood umber hide & fur. */
+        albedo = mix(float3(grim_luma), albedo, 0.62f) * float3(0.66f, 0.56f, 0.49f);
+        albedo = mix(float3(0.018f, 0.011f, 0.010f), albedo, mix(0.45f, 1.0f, ao_c));
+    } else if (mat_id == CREATURE_MAT_BONE) {
+        /* Weathered, soot- and dried-blood-stained bone, horn, antler & dark chitin. */
+        albedo = mix(float3(grim_luma), albedo, 0.55f) * float3(0.88f, 0.76f, 0.58f);
+        albedo = mix(float3(0.065f, 0.024f, 0.016f), albedo, smoothstep(0.10f, 0.76f, ao_c));
+    } else if (mat_id == CREATURE_MAT_MEMBRANE) {
+        /* Tattered bruised-umber leather, dried-blood wing membrane & blighted moss. */
+        albedo = mix(float3(grim_luma), albedo, 0.68f) * float3(0.76f, 0.60f, 0.50f);
+    }
     float rough = clamp(roughness, 0.08f, 0.98f);
-    float v_ao = mix(0.42f, 1.0f, ao_c);
+    float micro_ao = 1.0f;
 
-    /* Golden-hour hemisphere ambient: warm alpine earth bounce, cool twilight sky. */
-    float3 amb = mix(float3(0.24f, 0.16f, 0.11f), float3(0.20f, 0.30f, 0.54f),
-                     N.y * 0.5f + 0.5f) * v_ao;
+    /* Multi-scale object-space procedural micro-grain (smoothly faded to 0 past 28 m). */
+    if (detail_fade > 0.001f) {
+        if (mat_id == CREATURE_MAT_HIDE || mat_id == CREATURE_MAT_EMBER) {
+            /* Gritty directional fibrous fur / scarred hide stretched along spine (Z). */
+            float3 fp = (local_p + seed_off) * float3(16.0f, 12.5f, 4.4f);
+            float g0 = horde_vnoise3(fp);
+            float gx = horde_vnoise3(fp + float3(0.42f, 0.0f, 0.0f)) - g0;
+            float gy = horde_vnoise3(fp + float3(0.0f, 0.42f, 0.0f)) - g0;
+            float g_fine = horde_vnoise3(fp * 2.35f + float3(5.2f, -3.7f, 1.9f));
+            float fiber = (g0 * 0.65f + g_fine * 0.35f) - 0.5f;
+            albedo *= 1.0f + fiber * (0.36f * detail_fade);
+            rough = clamp(rough - fiber * (0.18f * detail_fade), 0.16f, 0.98f);
+            micro_ao = 1.0f - max(-fiber, 0.0f) * (0.38f * detail_fade);
+            N = horde_perturb_normal(N, float3(gx, gy, (g_fine - 0.5f) * 0.35f), 0.48f * detail_fade);
+        } else if (mat_id == CREATURE_MAT_BONE) {
+            /* Striated weathered bone / horn / chitin growth ridges + grime-stained pits. */
+            float3 bp = (local_p + seed_off) * float3(11.0f, 11.0f, 11.0f);
+            float n0 = horde_vnoise3(bp);
+            float n1 = horde_vnoise3(bp * 2.6f + float3(-2.3f, 4.1f, 0.8f));
+            float ridge = sin((local_p.y * 26.0f + local_p.z * 9.0f) + n0 * 4.8f) * 0.5f;
+            float grain = (n1 - 0.5f) * 0.55f + ridge * 0.45f;
+            albedo *= 1.0f + grain * (0.28f * detail_fade);
+            /* Subtle dried-blood/soot stain in recessed striations. */
+            float stain = saturate(-grain * 1.4f) * detail_fade;
+            albedo = mix(albedo, albedo * float3(0.72f, 0.46f, 0.38f), stain * 0.55f);
+            rough = clamp(rough - grain * (0.24f * detail_fade), 0.14f, 0.86f);
+            micro_ao = 1.0f - max(-grain, 0.0f) * (0.40f * detail_fade);
+            float r_dy = cos((local_p.y * 26.0f + local_p.z * 9.0f) + n0 * 4.8f);
+            N = horde_perturb_normal(N, float3((n1 - 0.5f) * 0.6f, r_dy * 0.45f, (n0 - 0.5f) * 0.5f),
+                                     0.34f * detail_fade);
+        } else if (mat_id == CREATURE_MAT_MEMBRANE) {
+            /* Darkened organic wing-membrane veining & blighted mottling. */
+            float3 mp = (local_p + seed_off) * float3(8.5f, 8.5f, 5.5f);
+            float m0 = horde_vnoise3(mp);
+            float m_vein = 1.0f - abs(m0 * 2.0f - 1.0f);
+            float m_var = (m0 - 0.5f) * 0.28f - m_vein * m_vein * 0.16f;
+            albedo *= 1.0f + m_var * detail_fade;
+            rough = clamp(rough + (m0 - 0.5f) * (0.16f * detail_fade), 0.24f, 0.96f);
+        }
+    }
+
+    float ndl_raw = dot(N, L);
+    float ndl = max(ndl_raw, 0.0f);
+    float ndv = clamp(dot(N, V), 0.0f, 1.0f);
+    float3 H = horde_safe_normalize(L + V, N);
+    float ndh = max(dot(N, H), 0.0f);
+    float vdh = max(dot(V, H), 0.0f);
+    float fres = pow(1.0f - ndv, 3.0f);
+
+    float v_ao = mix(0.24f, 1.0f, ao_c) * micro_ao;
+
+    /* Grim dark-fantasy hemisphere ambient: scorched umber bounce, muted ashen-slate sky (no neon blue). */
+    float hemi_t = N.y * 0.5f + 0.5f;
+    float sun_side = saturate(dot(N, float3(L.x, 0.0f, L.z)) * 0.5f + 0.5f);
+    float3 sky_col = mix(float3(0.16f, 0.16f, 0.20f), float3(0.28f, 0.20f, 0.16f), sun_side * 0.50f);
+    float3 gnd_col = mix(float3(0.14f, 0.08f, 0.055f), float3(0.26f, 0.13f, 0.075f), sun_side * 0.55f);
+    float3 amb = mix(gnd_col, sky_col, hemi_t) * v_ao;
 
     float back_sun = pow(saturate(dot(V, -L)), 2.4f);
 
     if (mat_id == CREATURE_MAT_BONE) {
-        /* Bone / horn / antler / ivory / heavy stone-armor plate. */
-        albedo *= 1.08f;
-        float rb = clamp(rough * 0.72f, 0.08f, 0.75f);
+        /* Weathered stained bone / horn / antler / striated chitin & dark armor plate. */
+        float rb = clamp(rough * 0.78f, 0.14f, 0.80f);
         float a2 = rb * rb;
         out_albedo = albedo;
         out_spec_pow = clamp(2.0f / max(a2 * a2, 1e-3f) - 2.0f, 10.0f, 140.0f);
-        out_spec_str = mix(0.62f, 0.16f, rb);
+        out_spec_str = mix(0.56f, 0.14f, rb);
 
-        float crev_ao = mix(0.32f, 1.0f, ao_c);
-        float wrap = clamp((ndl_raw + 0.20f) * (1.0f / 1.20f), 0.0f, 1.0f);
-        float3 direct = kHordeSunColor * (ndl * 0.85f + wrap * 0.15f) * mix(0.12f, 1.0f, sh);
-        float3 spec = kHordeSunColor * (pow(ndh, out_spec_pow) * out_spec_str * sh * ndl);
-        float3 rim_warm = kHordeSunColor * (0.20f + 0.72f * back_sun) * fres *
-                          mix(0.30f, 1.0f, sh) * 0.34f;
-        float3 col = albedo * (amb * (crev_ao / max(v_ao, 1e-3f)) + direct * mix(0.75f, 1.0f, crev_ao))
-                   + spec + rim_warm;
+        float crev_ao = mix(0.20f, 1.0f, ao_c) * micro_ao;
+        float wrap = clamp((ndl_raw + 0.18f) * (1.0f / 1.18f), 0.0f, 1.0f);
+        float3 direct = kHordeSunColor * (ndl * 0.86f + wrap * 0.14f) * mix(0.08f, 1.0f, sh);
+        float ggx = horde_ggx_spec(ndh, ndl, max(ndv, 0.04f), vdh, rb, 0.05f);
+        float3 spec = kHordeSunColor * (ggx * sh * mix(0.55f, 1.0f, crev_ao) * 1.05f);
+        float3 rim_warm = kHordeSunColor * (0.14f + 0.78f * back_sun) * fres *
+                          mix(0.24f, 1.0f, sh) * 0.28f;
+        float3 rim_ash = float3(0.26f, 0.23f, 0.23f) * fres * 0.16f * crev_ao;
+        float3 col = albedo * (amb * (crev_ao / max(v_ao, 1e-3f)) + direct * mix(0.65f, 1.0f, crev_ao))
+                   + spec + rim_warm + rim_ash;
         if (tell > 0.01f) {
-            col += float3(1.35f, 0.32f, 0.06f) * (fres * tell * 0.35f);
+            col += float3(1.85f, 0.18f, 0.025f) * (fres * tell * 0.45f);
         }
         return col;
     }
 
     if (mat_id == CREATURE_MAT_MEMBRANE) {
-        /* Thin wing membrane / tattered cloth / soft moss with backlit SSS translucency. */
+        /* Thin wing membrane / tattered cloth / blighted moss with blood-amber backlit SSS. */
         out_albedo = albedo;
         out_spec_pow = 14.0f;
-        out_spec_str = mix(0.22f, 0.05f, rough);
+        out_spec_str = mix(0.20f, 0.05f, rough);
 
         float wrap = clamp((abs(ndl_raw) + 0.42f) * (1.0f / 1.42f), 0.0f, 1.0f);
-        float3 direct = kHordeSunColor * wrap * mix(0.20f, 1.0f, sh);
-        float3 spec = kHordeSunColor * (pow(ndh, out_spec_pow) * out_spec_str * sh);
-        float sss_amt = pow(saturate(dot(V, -L)), 3.0f);
-        float3 sss = sss_amt * kHordeSunColor * albedo * 1.4f * mix(0.45f, 1.0f, sh);
-        float3 rim_warm = kHordeSunColor * (0.18f + 0.65f * back_sun) * fres * 0.28f;
-        float3 rim_cool = float3(0.22f, 0.40f, 0.85f) * fres * 0.30f * v_ao;
-        return albedo * (amb + direct) + spec + sss + rim_warm + rim_cool;
+        float3 direct = kHordeSunColor * wrap * mix(0.14f, 1.0f, sh);
+        float ggx = horde_ggx_spec(ndh, max(abs(ndl_raw), 0.05f), max(ndv, 0.04f), vdh,
+                                   clamp(rough, 0.34f, 0.94f), 0.03f);
+        float3 spec = kHordeSunColor * (ggx * sh * 0.55f);
+
+        /* Distorted-normal backlit subsurface transmission (eclipse blood-crimson / amber glow). */
+        float3 sss_dir = horde_safe_normalize(L + N * 0.32f, L);
+        float sss_back = pow(saturate(dot(V, -sss_dir)), 2.4f);
+        float sss_wrap = saturate((-ndl_raw + 0.32f) * 0.72f);
+        float3 sss_tint = mix(albedo, albedo * float3(1.60f, 0.48f, 0.16f) + float3(0.20f, 0.032f, 0.006f), 0.65f);
+        float3 sss = kHordeSunColor * sss_tint * (sss_back * 1.90f + sss_wrap * 0.38f)
+                   * mix(0.36f, 1.0f, sh) * mix(0.55f, 1.0f, ao_c);
+
+        float3 rim_warm = kHordeSunColor * (0.16f + 0.80f * back_sun) * fres * 0.30f;
+        float3 rim_ash = float3(0.24f, 0.21f, 0.22f) * fres * 0.18f * v_ao;
+        return albedo * (amb + direct) + spec + sss + rim_warm + rim_ash;
     }
 
     /* Default: CREATURE_MAT_HIDE (0) and lit base of CREATURE_MAT_EMBER (2). */
     float a2 = rough * rough;
     out_albedo = albedo;
     out_spec_pow = clamp(2.0f / max(a2 * a2, 1e-3f) - 2.0f, 4.0f, 110.0f);
-    out_spec_str = mix(0.46f, 0.06f, rough);
+    out_spec_str = mix(0.42f, 0.06f, rough);
 
-    float wrap = clamp((ndl_raw + 0.38f) * (1.0f / 1.38f), 0.0f, 1.0f);
-    float3 direct = kHordeSunColor * (ndl * 0.72f + wrap * 0.28f) * mix(0.12f, 1.0f, sh);
-    float3 spec = kHordeSunColor * (pow(ndh, out_spec_pow) * out_spec_str * sh * (0.25f + 0.75f * ndl));
+    float wrap = clamp((ndl_raw + 0.32f) * (1.0f / 1.32f), 0.0f, 1.0f);
+    float3 direct = kHordeSunColor * (ndl * 0.76f + wrap * 0.24f) * mix(0.08f, 1.0f, sh);
+    float ggx = horde_ggx_spec(ndh, ndl, max(ndv, 0.04f), vdh, clamp(rough, 0.20f, 0.96f), 0.038f);
+    float3 spec = kHordeSunColor * (ggx * sh * mix(0.48f, 1.0f, v_ao));
 
-    /* Dual Fresnel rim: warm backlit sun + cool twilight sky for crisp crowd silhouettes. */
-    float3 rim_warm = kHordeSunColor * (0.20f + 0.85f * back_sun) * fres *
-                      mix(0.30f, 1.0f, sh) * 0.42f;
-    float3 rim_cool = float3(0.22f, 0.42f, 0.88f) * (0.35f + 0.65f * max(N.y, 0.0f)) *
-                      fres * 0.56f * v_ao;
+    /* Menacing backlit amber-sun rim + muted smoky-ash zenith rim for crisp dark silhouettes. */
+    float3 rim_warm = kHordeSunColor * (0.14f + 0.90f * back_sun) * fres *
+                      mix(0.24f, 1.0f, sh) * 0.34f * mix(0.55f, 1.0f, v_ao);
+    float3 rim_ash = float3(0.26f, 0.23f, 0.24f) * (0.30f + 0.70f * max(N.y, 0.0f)) *
+                     fres * 0.30f * v_ao;
 
-    float3 col = albedo * (amb + direct * mix(0.78f, 1.0f, v_ao)) + spec + rim_warm + rim_cool;
+    float3 col = albedo * (amb + direct * mix(0.66f, 1.0f, v_ao)) + spec + rim_warm + rim_ash;
 
     if (mat_id == CREATURE_MAT_EMBER) {
-        float pulse = mix(1.0f, 2.2f, tell);
-        col += base_lin * (1.2f + 2.8f * max(emiss, 0.25f)) * pulse;
+        /* Smoldering blood-crimson & molten magma-ember seams/eyes (never blue/cyan). */
+        float pulse = (0.86f + 0.14f * sin(anim_time * 3.1f + s_hue * HORDE_TWO_PI)) * mix(1.0f, 2.4f, tell);
+        float e_int = max(emiss, 0.30f) * max(grim_luma * 1.4f, 0.45f);
+        float3 ember_col = mix(float3(1.65f, 0.08f, 0.015f), float3(3.60f, 0.62f, 0.05f), saturate(e_int));
+        col += ember_col * (0.85f + 1.85f * e_int) * pulse;
     } else if (tell > 0.01f) {
-        col += float3(1.35f, 0.32f, 0.06f) * (fres * tell * 0.55f);
+        col += float3(1.95f, 0.16f, 0.02f) * (fres * tell * 0.62f);
     }
 
     return col;
@@ -1846,12 +1996,15 @@ inline half4 horde_skin_shade(
 ) {
     uint mat_id   =  in.mat_flags & 0xFu;
     uint hit_kind = (in.mat_flags >> 4u) & 0x3u;
+    uint arch     = (in.mat_flags >> 6u) & 0x7u;
     uint lod      = (in.mat_flags >> 9u) & 0x7u;
     uint seed     = (in.mat_flags >> 12u) & 0x3FFu;
 
     float3 wp = in.wp_fade.xyz;
     float3 cam_pos = float3(frame.cam_x, frame.cam_y, frame.cam_z);
-    float3 V = horde_safe_normalize(cam_pos - wp, float3(0.0f, 0.0f, 1.0f));
+    float3 to_cam = cam_pos - wp;
+    float cam_dist = length(to_cam);
+    float3 V = (cam_dist > 1e-5f) ? (to_cam / cam_dist) : float3(0.0f, 0.0f, 1.0f);
     float3 N = horde_safe_normalize(float3(in.nrm_ao.xyz), float3(0.0f, 1.0f, 0.0f));
     float3 L = horde_safe_normalize(float3(frame.sun_x, frame.sun_y, frame.sun_z),
                                     float3(0.0f, 1.0f, 0.0f));
@@ -1870,7 +2023,14 @@ inline half4 horde_skin_shade(
         sh = mix(0.55f, 1.0f, ao_map);
     }
 
-    float ao = float(in.nrm_ao.w) * mix(0.72f, 1.0f, ao_map);
+    /* Grounded contact-AO boost near local_y < 0.25 m so paws, hooves & beetle legs feel planted. */
+    float local_y = float(in.fx.w);
+    float foot_ao = (arch != HORDE_ARCH_MANTA)
+                  ? mix(0.50f, 1.0f, smoothstep(0.0f, 0.25f, local_y))
+                  : 1.0f;
+    float ao = float(in.nrm_ao.w) * mix(0.68f, 1.0f, ao_map) * foot_ao;
+    float detail_fade = 1.0f - smoothstep(10.0f, 28.0f, cam_dist);
+    float anim_time = float(frame.tick) * (1.0f / 120.0f);
     float3 albedo;
     float spec_pow, spec_str, fog_scale;
     half out_alpha;
@@ -1878,6 +2038,7 @@ inline half4 horde_skin_shade(
         mat_id, float3(in.col_rough.xyz), float(in.col_rough.w),
         N, V, L, ao, sh,
         float(in.fx.x), float(in.fx.z), seed,
+        float3(in.obj_p.xyz), detail_fade, anim_time,
         albedo, spec_pow, spec_str, out_alpha, fog_scale);
 
     /* Optional clustered VfxProxyLight evaluation (Orrery, arrows, blasts). */
@@ -1923,14 +2084,14 @@ inline half4 horde_skin_shade(
 
     col += extra_emiss;
 
-    /* Form-preserving hit-flash (N.L + Fresnel, gold crit / amber blast / crisp cyan-white body). */
+    /* Form-preserving hit-flash (N.L + Fresnel, amber-gold crit / magma blast / warm-ivory body). */
     float flash = float(in.fx.y);
     if (flash > 0.001f) {
         float3 fcol = (hit_kind == HORDE_HIT_KIND_CRIT)
-                    ? float3(4.2f, 2.5f, 0.55f)
+                    ? float3(4.4f, 2.35f, 0.45f)
                     : ((hit_kind == HORDE_HIT_KIND_BLAST)
-                        ? float3(3.6f, 1.25f, 0.22f)
-                        : float3(2.2f, 2.7f, 3.2f));
+                        ? float3(4.0f, 0.85f, 0.12f)
+                        : float3(3.2f, 1.85f, 1.05f));
         float f_ndl  = max(dot(N, L), 0.0f);
         float f_fres = pow(1.0f - clamp(dot(N, V), 0.0f, 1.0f), 2.2f);
         float f_form = 0.28f + 0.42f * f_ndl + 0.55f * f_fres;
@@ -1993,8 +2154,8 @@ fragment half4 horde_skin_dying_fs(
         if (edge < 0.16f) {
             float g = 1.0f - edge * (1.0f / 0.16f);
             float3 ecol = (mat_id == CREATURE_MAT_CYAN_CORE)
-                        ? float3(0.6f, 4.2f, 6.0f)
-                        : float3(4.0f, 1.15f, 0.20f);
+                        ? float3(5.2f, 0.45f, 0.05f)
+                        : float3(4.0f, 0.95f, 0.12f);
             extra = ecol * (g * g * 1.8f);
         }
     }
@@ -2099,17 +2260,19 @@ fragment half4 horde_skin_impostor_fs(
     float3 albedo;
     float spec_pow, spec_str, fog_scale;
     half out_alpha;
+    float anim_time = float(frame.tick) * (1.0f / 120.0f);
     float3 col = horde_eval_creature_material(
         mat_id, float3(alb.rgb), 0.65f,
         N, V, L, 0.90f, 0.85f,
         0.90f, float(in.fx.y), seed,
+        float3(0.0f), 0.0f, anim_time,
         albedo, spec_pow, spec_str, out_alpha, fog_scale);
 
     float flash = float(in.fx.x);
     if (flash > 0.001f) {
         float3 fcol = (hit_kind == HORDE_HIT_KIND_CRIT)
                     ? float3(4.2f, 2.5f, 0.55f)
-                    : float3(2.8f, 3.1f, 3.6f);
+                    : float3(3.2f, 1.85f, 1.05f);
         col = mix(col, fcol, clamp(flash * 0.72f, 0.0f, 0.75f));
     }
 

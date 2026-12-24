@@ -486,7 +486,7 @@ fn v3_emit_platform_vfx(mut w: WorldV3, sim_dt: f32) {
         )
     }
 
-    // Subtle ambient cyan-gold glow & rising updraft motes for each jump-pad.
+    // Subtle ambient antique amber-gold glow & rising updraft motes for each jump-pad.
     let i: u32 = 0u32
     while i < w.sim.platform_count {
         let p: BowPlatform = w.sim.platforms[i.to_u64()]
@@ -496,12 +496,12 @@ fn v3_emit_platform_vfx(mut w: WorldV3, sim_dt: f32) {
                 mut w.vfx_batch,
                 vfx_core.VfxProxyLight.make(
                     p.cx, p.top_y + 0.65f32, p.cz, 7.5f32,
-                    1.2f32 * pulse, 2.5f32 * pulse, 2.8f32 * pulse, 0.45f32,
+                    2.8f32 * pulse, 1.65f32 * pulse, 0.42f32 * pulse, 0.45f32,
                 ),
                 ex, ey, ez,
             )
             if sim_dt > 0.0f32 && ((w.sim.tick + i) % 3u32) == 0u32 {
-                let fx: u32 = if ((w.sim.tick + i) % 6u32) == 0u32 { VFX_FX_ORRERY_EMBER } else { VFX_FX_VORTEX_SWIRL }
+                let fx: u32 = VFX_FX_ORRERY_EMBER
                 let _m: bool = vfx_core.VfxBatch.push_burst(
                     mut w.vfx_batch, mut w.vfx_state,
                     fx, 4u32, VFX_PRIO_AMBIENT, VFX_MAT_ENERGY, 0u32,

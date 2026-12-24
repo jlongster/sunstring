@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "title": {
+    "name": "SUNSTRING",
+    "epigraph": "THE HELD HOUR",
+    "cta": "PLAY STORY",
+    "sandbox": "SANDBOX · THE ECHOING HOUR",
+    "editor": "EDITOR [TAB]",
+    "quit": "QUIT"
+  },
+  "chapters": {
+    "1": { "num": "I",   "title": "THE STILLED MEADOW",   "sub": "Four chords hold the sky." },
+    "2": { "num": "II",  "title": "WHAT THE WATER KEEPS", "sub": "The valley does not blink." },
+    "3": { "num": "III", "title": "THE UNFINISHED WING",  "sub": "They were never lanterns." },
+    "4": { "num": "IV",  "title": "THE SEVENTH NAME",     "sub": "Remember why you forgot." },
+    "5": { "num": "V",   "title": "LOOSE THE SUN",        "sub": "Let the evening pass." }
+  },
+  "shrines": {
+    "10": { "title": "HEARTH-CLEAT", "tag": "SOLAR FLARE ATTUNED", "line": "We nailed noon to the meadow; even the moss is tired of burning." },
+    "11": { "title": "RIDGE-CLEAT",  "tag": "GALE VOLLEY ATTUNED", "line": "Borrow the updraft, hold your breath, and ring the sky awake." },
+    "12": { "title": "TARN-CLEAT",   "tag": "STORM ARC ATTUNED",   "line": "What we called a lantern was a snare holding back a sigh." },
+    "13": { "title": "SPIRE-CLEAT",  "tag": "RIFT VORTEX ATTUNED", "line": "You washed your grief in the Tarn so your aim would not shake." },
+    "14": { "title": "FOURTH RING",  "tag": "ASTRAL-RIME ATTUNED", "line": "Here sleeps the first frost of four hundred years. It is kind." }
+  },
+  "monoliths": {
+    "20": { "title": "SOUTH OVERLOOK",   "line": "Count the shadows beneath the pine. They have not moved in four hundred autumns." },
+    "21": { "title": "TWIN-STRING",      "line": "First Tower, Orin: We swore no child of Solen would learn the word for cold." },
+    "22": { "title": "GALE STRIDE",      "line": "Second Tower, Maren: We broke the western spans at dusk. Nothing came home." },
+    "23": { "title": "STARLIGHT SIPHON", "line": "Do not mourn the quiet water. It cradles the Fourth Ring and tomorrow's sky." },
+    "24": { "title": "ZEPHYR QUIVER",    "line": "Third Tower, Tove: A beast that cannot rot grows heavy with unspent gold." },
+    "25": { "title": "SUNFIRE HEART",    "line": "Fifth Tower, Bram: Forgive us—we loved the last warm hour more than the living." },
+    "26": { "title": "TEMPEST ECHO",     "line": "Seventh Tower—name scraped clean. Only a bow leaned here, strung with stolen light." },
+    "27": { "title": "VORTEX LENS",      "line": "Fourth Tower, Sela: The ash-born do not hate the light. They are only cold." },
+    "28": { "title": "IRONWOOD SPINE",   "line": "First draw backward; even the sun retreats in order to rise." },
+    "29": { "title": "HELION PENDULUM",  "line": "Sixth Tower, Vael: I stand beneath the Arch until the Seventh returns with colder hands." },
+    "30": { "title": "SOLSTICE PRISM",   "line": "A dawn cannot enter a room that refuses to empty. Loose, and let it pass." }
+  },
+  "secrets": {
+    "40": { "title": "FOUR-RING TRIAL",    "line": "Initiates rang all four straw suns before one leaf touched the turf." },
+    "41": { "title": "MIRROR OF THE TARN", "line": "The pond remembers Helion's second face, buried beneath the glass." },
+    "42": { "title": "ECLIPSE SYZYGY",     "line": "Stand where the wound swallows the sun, and strike straight through." },
+    "43": { "title": "THE TENTH CHORD",    "line": "Ten echoes bound to one string; the Six Watchers remember your name." }
+  },
+  "bosses": {
+    "50": { "title": "VAELOR, THE BOUND MONOLITH", "sub": "KEEPER OF THE SPIRE-CLEAT" },
+    "51": { "title": "VAEL, THE FIRST-SWORN",      "sub": "SIXTH WATCHER · VOW OF KEEPING" },
+    "52": { "title": "THE THREE SEALS",            "sub": "KEEP · NAME · STAY" },
+    "53": { "title": "HEART OF HELION",            "sub": "THE HELD HOUR" }
+  },
+  "prompts": {
+    "60": "HOLD LMB TO DRAW · RELEASE",
+    "61": "RELEASE ON THE GLINT",
+    "62": "WASD MOVE · SHIFT DASH / SPRINT",
+    "63": "PRESS Q TO CALL THE WIND",
+    "64": "STEP ON THE RUNE RING",
+    "65": "LOOSE AT THE HEART",
+    "66": "Loose.",
+    "67": "IMMUNE — BREAK THE SEALS",
+    "68": "SANDBOX ONLY — TOGGLE IN PAUSE"
+  },
+  "dawn": {
+    "70": { "title": "DAWN WATCHERS AWAKENED", "tag": "40 SENTINELS & STAGS",    "line": "From alabaster and old bronze they rise; the first oath remembers how to stand beside you." },
+    "71": { "title": "THE SECOND HOST",        "tag": "120 SENTINELS & STAGS",   "line": "Antlers of gathered sunlight part the dusk, sworn to see the Unspent gently home." },
+    "72": { "title": "THE THIRD HOST",         "tag": "350 SENTINELS & STAGS",   "line": "Three chains snapped; the valley's golden Watchers lift their shields toward the Arch." },
+    "73": { "title": "THE DAWN LEGION",        "tag": "1,600 SENTINELS & STAGS", "line": "Every Watcher who ever waited for morning marches now in ivory and gold." }
+  },
+  "endings": {
+    "victory_title": "DAWN RESTORED",
+    "victory_sub": "The hour is loosed. Good morning, Solen.",
+    "defeat_title": "THE HOUR TURNS BACK",
+    "defeat_sub": "The string falls silent. Draw again."
+  }
+}

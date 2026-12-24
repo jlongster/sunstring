@@ -1,11 +1,561 @@
 #import "pbr_textures.h"
 #import <Foundation/Foundation.h>
 
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
+
+#define PBR_CACHE_MAGIC   0x424F575042523032ULL /* "BOWPBR02" */
+#define PBR_CACHE_VERSION 2u
+#define PBR_CACHE_ALIGN   256u
+
+typedef struct PbrCacheHeader {
+    uint64_t magic;
+    uint32_t version;
+    uint32_t headerBytes;
+    uint64_t hash;
+    uint64_t payloadBytes;
+    uint32_t pbrDim;
+    uint32_t pbrCount;
+    uint32_t folDim;
+    uint32_t folCount;
+    uint32_t detailDim;
+    uint32_t brdfDim;
+    uint32_t skyDim;
+    uint32_t skyMips;
+} PbrCacheHeader;
+
+typedef struct PbrCacheLayout {
+    NSUInteger pbrAlbedoOff[PBR_MAT_COUNT];
+    NSUInteger pbrNrmOff[PBR_MAT_COUNT];
+    NSUInteger folAlbedoOff[FOL_CARD_COUNT];
+    NSUInteger folNrmOff[FOL_CARD_COUNT];
+    NSUInteger detailOff;
+    NSUInteger brdfOff;
+    NSUInteger skyOff[SKY_IBL_MIPS][6];
+    NSUInteger totalBytes;
+} PbrCacheLayout;
+
+static NSUInteger pbr_align_up(NSUInteger v, NSUInteger a) {
+    return (v + (a - 1u)) & ~(a - 1u);
+}
+
+static PbrCacheLayout pbr_make_cache_layout(void) {
+    PbrCacheLayout ly;
+    memset(&ly, 0, sizeof(ly));
+    NSUInteger off = 0u;
+
+    const NSUInteger pbrSlice = (NSUInteger)PBR_TEX_DIM * (NSUInteger)PBR_TEX_DIM * 4u;
+    for (uint32_t i = 0u; i < PBR_MAT_COUNT; i++) {
+        off = pbr_align_up(off, PBR_CACHE_ALIGN);
+        ly.pbrAlbedoOff[i] = off;
+        off += pbrSlice;
+    }
+    for (uint32_t i = 0u; i < PBR_MAT_COUNT; i++) {
+        off = pbr_align_up(off, PBR_CACHE_ALIGN);
+        ly.pbrNrmOff[i] = off;
+        off += pbrSlice;
+    }
+
+    const NSUInteger folSlice = (NSUInteger)FOL_TEX_DIM * (NSUInteger)FOL_TEX_DIM * 4u;
+    for (uint32_t i = 0u; i < FOL_CARD_COUNT; i++) {
+        off = pbr_align_up(off, PBR_CACHE_ALIGN);
+        ly.folAlbedoOff[i] = off;
+        off += folSlice;
+    }
+    for (uint32_t i = 0u; i < FOL_CARD_COUNT; i++) {
+        off = pbr_align_up(off, PBR_CACHE_ALIGN);
+        ly.folNrmOff[i] = off;
+        off += folSlice;
+    }
+
+    off = pbr_align_up(off, PBR_CACHE_ALIGN);
+    ly.detailOff = off;
+    off += (NSUInteger)DETAIL_TEX_DIM * (NSUInteger)DETAIL_TEX_DIM * 4u;
+
+    off = pbr_align_up(off, PBR_CACHE_ALIGN);
+    ly.brdfOff = off;
+    off += (NSUInteger)BRDF_LUT_DIM * (NSUInteger)BRDF_LUT_DIM * 4u;
+
+    for (uint32_t mip = 0u; mip < SKY_IBL_MIPS; mip++) {
+        const NSUInteger dim = (NSUInteger)SKY_IBL_DIM >> mip;
+        const NSUInteger faceBytes = dim * dim * 8u; /* RGBA16Float */
+        for (uint32_t face = 0u; face < 6u; face++) {
+            off = pbr_align_up(off, PBR_CACHE_ALIGN);
+            ly.skyOff[mip][face] = off;
+            off += faceBytes;
+        }
+    }
+
+    ly.totalBytes = pbr_align_up(off, PBR_CACHE_ALIGN);
+    return ly;
+}
+
+static uint64_t pbr_fnv1a_mix(uint64_t h, const void *data, size_t len) {
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0u; i < len; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static bool pbr_fnv1a_stat(uint64_t *h, const char *path) {
+    if (!path || !path[0]) return false;
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+    const uint64_t sz = (uint64_t)st.st_size;
+    const int64_t sec = (int64_t)st.st_mtimespec.tv_sec;
+    const int64_t nsec = (int64_t)st.st_mtimespec.tv_nsec;
+    *h = pbr_fnv1a_mix(*h, &sz, sizeof(sz));
+    *h = pbr_fnv1a_mix(*h, &sec, sizeof(sec));
+    *h = pbr_fnv1a_mix(*h, &nsec, sizeof(nsec));
+    return true;
+}
+
+static uint64_t pbr_compute_cache_hash(float sx, float sy, float sz, uint64_t payloadBytes) {
+    uint64_t h = 14695981039346656037ULL;
+    const uint64_t magic = PBR_CACHE_MAGIC;
+    const uint32_t dims[] = {
+        PBR_CACHE_VERSION,
+        (uint32_t)PBR_TEX_DIM,
+        (uint32_t)PBR_MAT_COUNT,
+        (uint32_t)FOL_TEX_DIM,
+        (uint32_t)FOL_CARD_COUNT,
+        (uint32_t)DETAIL_TEX_DIM,
+        (uint32_t)BRDF_LUT_DIM,
+        (uint32_t)SKY_IBL_DIM,
+        (uint32_t)SKY_IBL_MIPS,
+    };
+    const float sun[3] = { sx, sy, sz };
+    h = pbr_fnv1a_mix(h, &magic, sizeof(magic));
+    h = pbr_fnv1a_mix(h, dims, sizeof(dims));
+    h = pbr_fnv1a_mix(h, &payloadBytes, sizeof(payloadBytes));
+    h = pbr_fnv1a_mix(h, sun, sizeof(sun));
+
+    /* Mix pbr.metallib size/mtime if found. */
+    bool gotLib = false;
+    const char *envLib = getenv("BOW_PBR_METALLIB");
+    if (envLib && pbr_fnv1a_stat(&h, envLib)) gotLib = true;
+    if (!gotLib) {
+        NSString *bundleLib = [[NSBundle mainBundle] pathForResource:@"pbr" ofType:@"metallib"];
+        if (bundleLib && pbr_fnv1a_stat(&h, bundleLib.fileSystemRepresentation)) gotLib = true;
+    }
+    if (!gotLib) {
+        static const char *const kLibPaths[] = {
+            "pbr.metallib",
+            "build/pbr.metallib",
+            "bow/build/pbr.metallib",
+            "../build/pbr.metallib",
+        };
+        for (size_t i = 0u; i < sizeof(kLibPaths) / sizeof(kLibPaths[0]); i++) {
+            if (pbr_fnv1a_stat(&h, kLibPaths[i])) {
+                gotLib = true;
+                break;
+            }
+        }
+    }
+    const uint8_t libTag = gotLib ? 1u : 0u;
+    h = pbr_fnv1a_mix(h, &libTag, sizeof(libTag));
+
+    /* Mix shaders/tex_bake_*.metal + lib/pbr_common.h size/mtime if present. */
+    static const char *const kShaders[] = {
+        "tex_bake_terrain.metal",
+        "tex_bake_arch.metal",
+        "tex_bake_foliage.metal",
+        "lib/pbr_common.h",
+    };
+    NSString *home = NSHomeDirectory();
+    NSString *homeShaders = home ? [home stringByAppendingPathComponent:@"projects/blood-gpu-game/bow/shaders"] : nil;
+    static const char *const kPrefixes[] = {
+        "shaders",
+        "bow/shaders",
+        "../shaders",
+    };
+    for (size_t s = 0u; s < sizeof(kShaders) / sizeof(kShaders[0]); s++) {
+        bool found = false;
+        char buf[1024];
+        for (size_t p = 0u; p < sizeof(kPrefixes) / sizeof(kPrefixes[0]); p++) {
+            snprintf(buf, sizeof(buf), "%s/%s", kPrefixes[p], kShaders[s]);
+            if (pbr_fnv1a_stat(&h, buf)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found && homeShaders) {
+            snprintf(buf, sizeof(buf), "%s/%s", homeShaders.fileSystemRepresentation, kShaders[s]);
+            found = pbr_fnv1a_stat(&h, buf);
+        }
+        const uint8_t tag = found ? 1u : 0u;
+        h = pbr_fnv1a_mix(h, &tag, sizeof(tag));
+    }
+    return h;
+}
+
+static bool pbr_read_all(int fd, void *dst, size_t len) {
+    uint8_t *p = (uint8_t *)dst;
+    size_t rem = len;
+    while (rem > 0u) {
+        const size_t chunk = rem > (64u * 1024u * 1024u) ? (64u * 1024u * 1024u) : rem;
+        ssize_t n = read(fd, p, chunk);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        p += (size_t)n;
+        rem -= (size_t)n;
+    }
+    return true;
+}
+
+static bool pbr_write_all(int fd, const void *src, size_t len) {
+    const uint8_t *p = (const uint8_t *)src;
+    size_t rem = len;
+    while (rem > 0u) {
+        const size_t chunk = rem > (64u * 1024u * 1024u) ? (64u * 1024u * 1024u) : rem;
+        ssize_t n = write(fd, p, chunk);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) return false;
+        p += (size_t)n;
+        rem -= (size_t)n;
+    }
+    return true;
+}
+
+static NSString *pbr_cache_dir(void) {
+    NSString *home = NSHomeDirectory();
+    if (!home || home.length == 0u) return nil;
+    return [home stringByAppendingPathComponent:@"Library/Caches/bow/pbr"];
+}
+
+static bool pbr_commit_and_wait(id<MTLCommandBuffer> cb,
+                                const char *stage,
+                                double *totalGpuMs,
+                                double *maxCbGpuMs) {
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (cb.status != MTLCommandBufferStatusCompleted) {
+        fprintf(stderr, "[pbr_textures] command buffer '%s' failed (status=%lu): %s\n",
+                stage,
+                (unsigned long)cb.status,
+                cb.error ? cb.error.localizedDescription.UTF8String : "unknown");
+        return false;
+    }
+    const double gms = (cb.GPUEndTime > cb.GPUStartTime)
+                           ? (cb.GPUEndTime - cb.GPUStartTime) * 1000.0
+                           : 0.0;
+    if (totalGpuMs) *totalGpuMs += gms;
+    if (maxCbGpuMs && gms > *maxCbGpuMs) *maxCbGpuMs = gms;
+    return true;
+}
+
+static void pbr_encode_mipgen(id<MTLBlitCommandEncoder> be, const PbrTexBank *bank) {
+    /* sRGB views give gamma-correct linear-space filtering. */
+    [be generateMipmapsForTexture:bank->pbrAlbedoAo];
+    [be generateMipmapsForTexture:bank->pbrNrmRh];
+    [be generateMipmapsForTexture:bank->folAlbedoA];
+    [be generateMipmapsForTexture:bank->folNrmRt];
+    [be generateMipmapsForTexture:bank->detailNrm];
+}
+
+static void pbr_encode_cache_blit(id<MTLBlitCommandEncoder> be,
+                                  const PbrTexBank *bank,
+                                  id<MTLBuffer> buf,
+                                  const PbrCacheLayout *ly,
+                                  bool upload) {
+    const MTLOrigin orig = MTLOriginMake(0u, 0u, 0u);
+
+    const MTLSize pbrSz = MTLSizeMake(PBR_TEX_DIM, PBR_TEX_DIM, 1u);
+    const NSUInteger pbrRow = (NSUInteger)PBR_TEX_DIM * 4u;
+    const NSUInteger pbrImg = pbrRow * (NSUInteger)PBR_TEX_DIM;
+    for (uint32_t i = 0u; i < PBR_MAT_COUNT; i++) {
+        if (upload) {
+            [be copyFromBuffer:buf sourceOffset:ly->pbrAlbedoOff[i]
+                sourceBytesPerRow:pbrRow sourceBytesPerImage:pbrImg sourceSize:pbrSz
+                     toTexture:bank->pbrAlbedoAoStorage destinationSlice:i destinationLevel:0u
+             destinationOrigin:orig];
+            [be copyFromBuffer:buf sourceOffset:ly->pbrNrmOff[i]
+                sourceBytesPerRow:pbrRow sourceBytesPerImage:pbrImg sourceSize:pbrSz
+                     toTexture:bank->pbrNrmRh destinationSlice:i destinationLevel:0u
+             destinationOrigin:orig];
+        } else {
+            [be copyFromTexture:bank->pbrAlbedoAoStorage sourceSlice:i sourceLevel:0u
+                   sourceOrigin:orig sourceSize:pbrSz
+                       toBuffer:buf destinationOffset:ly->pbrAlbedoOff[i]
+              destinationBytesPerRow:pbrRow destinationBytesPerImage:pbrImg];
+            [be copyFromTexture:bank->pbrNrmRh sourceSlice:i sourceLevel:0u
+                   sourceOrigin:orig sourceSize:pbrSz
+                       toBuffer:buf destinationOffset:ly->pbrNrmOff[i]
+              destinationBytesPerRow:pbrRow destinationBytesPerImage:pbrImg];
+        }
+    }
+
+    const MTLSize folSz = MTLSizeMake(FOL_TEX_DIM, FOL_TEX_DIM, 1u);
+    const NSUInteger folRow = (NSUInteger)FOL_TEX_DIM * 4u;
+    const NSUInteger folImg = folRow * (NSUInteger)FOL_TEX_DIM;
+    for (uint32_t i = 0u; i < FOL_CARD_COUNT; i++) {
+        if (upload) {
+            [be copyFromBuffer:buf sourceOffset:ly->folAlbedoOff[i]
+                sourceBytesPerRow:folRow sourceBytesPerImage:folImg sourceSize:folSz
+                     toTexture:bank->folAlbedoAStorage destinationSlice:i destinationLevel:0u
+             destinationOrigin:orig];
+            [be copyFromBuffer:buf sourceOffset:ly->folNrmOff[i]
+                sourceBytesPerRow:folRow sourceBytesPerImage:folImg sourceSize:folSz
+                     toTexture:bank->folNrmRt destinationSlice:i destinationLevel:0u
+             destinationOrigin:orig];
+        } else {
+            [be copyFromTexture:bank->folAlbedoAStorage sourceSlice:i sourceLevel:0u
+                   sourceOrigin:orig sourceSize:folSz
+                       toBuffer:buf destinationOffset:ly->folAlbedoOff[i]
+              destinationBytesPerRow:folRow destinationBytesPerImage:folImg];
+            [be copyFromTexture:bank->folNrmRt sourceSlice:i sourceLevel:0u
+                   sourceOrigin:orig sourceSize:folSz
+                       toBuffer:buf destinationOffset:ly->folNrmOff[i]
+              destinationBytesPerRow:folRow destinationBytesPerImage:folImg];
+        }
+    }
+
+    const MTLSize dtlSz = MTLSizeMake(DETAIL_TEX_DIM, DETAIL_TEX_DIM, 1u);
+    const NSUInteger dtlRow = (NSUInteger)DETAIL_TEX_DIM * 4u;
+    const NSUInteger dtlImg = dtlRow * (NSUInteger)DETAIL_TEX_DIM;
+    const MTLSize lutSz = MTLSizeMake(BRDF_LUT_DIM, BRDF_LUT_DIM, 1u);
+    const NSUInteger lutRow = (NSUInteger)BRDF_LUT_DIM * 4u;
+    const NSUInteger lutImg = lutRow * (NSUInteger)BRDF_LUT_DIM;
+    if (upload) {
+        [be copyFromBuffer:buf sourceOffset:ly->detailOff
+            sourceBytesPerRow:dtlRow sourceBytesPerImage:dtlImg sourceSize:dtlSz
+                 toTexture:bank->detailNrm destinationSlice:0u destinationLevel:0u
+         destinationOrigin:orig];
+        [be copyFromBuffer:buf sourceOffset:ly->brdfOff
+            sourceBytesPerRow:lutRow sourceBytesPerImage:lutImg sourceSize:lutSz
+                 toTexture:bank->brdfLut destinationSlice:0u destinationLevel:0u
+         destinationOrigin:orig];
+    } else {
+        [be copyFromTexture:bank->detailNrm sourceSlice:0u sourceLevel:0u
+               sourceOrigin:orig sourceSize:dtlSz
+                   toBuffer:buf destinationOffset:ly->detailOff
+          destinationBytesPerRow:dtlRow destinationBytesPerImage:dtlImg];
+        [be copyFromTexture:bank->brdfLut sourceSlice:0u sourceLevel:0u
+               sourceOrigin:orig sourceSize:lutSz
+                   toBuffer:buf destinationOffset:ly->brdfOff
+          destinationBytesPerRow:lutRow destinationBytesPerImage:lutImg];
+    }
+
+    for (uint32_t mip = 0u; mip < SKY_IBL_MIPS; mip++) {
+        const NSUInteger dim = (NSUInteger)SKY_IBL_DIM >> mip;
+        const MTLSize skySz = MTLSizeMake(dim, dim, 1u);
+        const NSUInteger skyRow = dim * 8u;
+        const NSUInteger skyImg = skyRow * dim;
+        for (uint32_t face = 0u; face < 6u; face++) {
+            if (upload) {
+                [be copyFromBuffer:buf sourceOffset:ly->skyOff[mip][face]
+                    sourceBytesPerRow:skyRow sourceBytesPerImage:skyImg sourceSize:skySz
+                         toTexture:bank->skyIbl destinationSlice:face destinationLevel:mip
+                 destinationOrigin:orig];
+            } else {
+                [be copyFromTexture:bank->skyIbl sourceSlice:face sourceLevel:mip
+                       sourceOrigin:orig sourceSize:skySz
+                           toBuffer:buf destinationOffset:ly->skyOff[mip][face]
+                  destinationBytesPerRow:skyRow destinationBytesPerImage:skyImg];
+            }
+        }
+    }
+}
+
+static bool pbr_cache_try_load(id<MTLDevice> dev,
+                               id<MTLCommandQueue> queue,
+                               const PbrTexBank *bank,
+                               const PbrCacheLayout *ly,
+                               NSString *cachePath,
+                               uint64_t expectedHash,
+                               double *gpuMsOut) {
+    if (!cachePath) return false;
+    int fd = open(cachePath.fileSystemRepresentation, O_RDONLY);
+    if (fd < 0) return false;
+
+    struct stat st;
+    const uint64_t expectedFileBytes = (uint64_t)sizeof(PbrCacheHeader) + (uint64_t)ly->totalBytes;
+    if (fstat(fd, &st) != 0 || (uint64_t)st.st_size != expectedFileBytes) {
+        close(fd);
+        return false;
+    }
+    (void)fcntl(fd, F_RDAHEAD, 1);
+
+    PbrCacheHeader hdr;
+    if (!pbr_read_all(fd, &hdr, sizeof(hdr))) {
+        close(fd);
+        return false;
+    }
+    if (hdr.magic != PBR_CACHE_MAGIC ||
+        hdr.version != PBR_CACHE_VERSION ||
+        hdr.headerBytes != (uint32_t)sizeof(PbrCacheHeader) ||
+        hdr.hash != expectedHash ||
+        hdr.payloadBytes != (uint64_t)ly->totalBytes ||
+        hdr.pbrDim != PBR_TEX_DIM || hdr.pbrCount != PBR_MAT_COUNT ||
+        hdr.folDim != FOL_TEX_DIM || hdr.folCount != FOL_CARD_COUNT ||
+        hdr.detailDim != DETAIL_TEX_DIM || hdr.brdfDim != BRDF_LUT_DIM ||
+        hdr.skyDim != SKY_IBL_DIM || hdr.skyMips != SKY_IBL_MIPS) {
+        close(fd);
+        return false;
+    }
+
+    id<MTLBuffer> staging = [dev newBufferWithLength:ly->totalBytes
+                                             options:MTLResourceStorageModeShared];
+    if (!staging) {
+        close(fd);
+        return false;
+    }
+    const bool readOk = pbr_read_all(fd, staging.contents, (size_t)ly->totalBytes);
+    close(fd);
+    if (!readOk) return false;
+
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> be = cb ? [cb blitCommandEncoder] : nil;
+    if (!cb || !be) return false;
+    cb.label = @"bow.v5.pbr_cache_load";
+    be.label = @"bow.v5.pbr_cache_load.blit";
+    pbr_encode_cache_blit(be, bank, staging, ly, true);
+    pbr_encode_mipgen(be, bank);
+    [be endEncoding];
+
+    double gms = 0.0;
+    if (!pbr_commit_and_wait(cb, "cache_load", &gms, NULL)) return false;
+    if (gpuMsOut) *gpuMsOut = gms;
+    return true;
+}
+
+static void pbr_cache_prune_old(NSString *dir, NSString *keepName) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:dir error:nil];
+    for (NSString *name in entries) {
+        if ([name isEqualToString:keepName]) continue;
+        if ([name hasPrefix:@"pbr_cache_"] &&
+            ([name hasSuffix:@".bin"] || [name rangeOfString:@".bin.tmp"].location != NSNotFound)) {
+            NSString *full = [dir stringByAppendingPathComponent:name];
+            unlink(full.fileSystemRepresentation);
+        }
+    }
+}
+
+static bool pbr_cache_save(id<MTLDevice> dev,
+                           id<MTLCommandQueue> queue,
+                           const PbrTexBank *bank,
+                           const PbrCacheLayout *ly,
+                           NSString *dir,
+                           NSString *fileName,
+                           uint64_t hash,
+                           double *totalGpuMs,
+                           double *maxCbGpuMs) {
+    if (!dir || !fileName) return false;
+    NSError *err = nil;
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:dir
+                                   withIntermediateDirectories:YES
+                                                    attributes:nil
+                                                         error:&err]) {
+        fprintf(stderr, "[pbr_textures] cache mkdir failed: %s\n",
+                err ? err.localizedDescription.UTF8String : "unknown");
+        return false;
+    }
+
+    id<MTLBuffer> staging = [dev newBufferWithLength:ly->totalBytes
+                                             options:MTLResourceStorageModeShared];
+    if (!staging) {
+        fprintf(stderr, "[pbr_textures] cache staging alloc failed\n");
+        return false;
+    }
+
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLBlitCommandEncoder> be = cb ? [cb blitCommandEncoder] : nil;
+    if (!cb || !be) return false;
+    cb.label = @"bow.v5.pbr_cache_readback";
+    be.label = @"bow.v5.pbr_cache_readback.blit";
+    pbr_encode_cache_blit(be, bank, staging, ly, false);
+    [be endEncoding];
+    if (!pbr_commit_and_wait(cb, "cache_readback", totalGpuMs, maxCbGpuMs)) return false;
+
+    NSString *finalPath = [dir stringByAppendingPathComponent:fileName];
+    NSString *tmpName = [NSString stringWithFormat:@"%@.tmp.%d", fileName, (int)getpid()];
+    NSString *tmpPath = [dir stringByAppendingPathComponent:tmpName];
+
+    int fd = open(tmpPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        fprintf(stderr, "[pbr_textures] cache open tmp failed: %s\n", strerror(errno));
+        return false;
+    }
+
+    PbrCacheHeader hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic        = PBR_CACHE_MAGIC;
+    hdr.version      = PBR_CACHE_VERSION;
+    hdr.headerBytes  = (uint32_t)sizeof(PbrCacheHeader);
+    hdr.hash         = hash;
+    hdr.payloadBytes = (uint64_t)ly->totalBytes;
+    hdr.pbrDim       = PBR_TEX_DIM;
+    hdr.pbrCount     = PBR_MAT_COUNT;
+    hdr.folDim       = FOL_TEX_DIM;
+    hdr.folCount     = FOL_CARD_COUNT;
+    hdr.detailDim    = DETAIL_TEX_DIM;
+    hdr.brdfDim      = BRDF_LUT_DIM;
+    hdr.skyDim       = SKY_IBL_DIM;
+    hdr.skyMips      = SKY_IBL_MIPS;
+
+    bool ok = pbr_write_all(fd, &hdr, sizeof(hdr))
+           && pbr_write_all(fd, staging.contents, (size_t)ly->totalBytes);
+    if (close(fd) != 0) ok = false;
+    if (!ok) {
+        unlink(tmpPath.fileSystemRepresentation);
+        fprintf(stderr, "[pbr_textures] cache write failed: %s\n", strerror(errno));
+        return false;
+    }
+    if (rename(tmpPath.fileSystemRepresentation, finalPath.fileSystemRepresentation) != 0) {
+        unlink(tmpPath.fileSystemRepresentation);
+        fprintf(stderr, "[pbr_textures] cache rename failed: %s\n", strerror(errno));
+        return false;
+    }
+    pbr_cache_prune_old(dir, fileName);
+    return true;
+}
+
+static bool pbr_bake_layer_batch(id<MTLCommandQueue> queue,
+                                 id<MTLComputePipelineState> pso,
+                                 id<MTLTexture> tex0,
+                                 id<MTLTexture> tex1,
+                                 MTLSize grid,
+                                 MTLSize tg,
+                                 uint32_t firstLayer,
+                                 uint32_t endLayer,
+                                 NSString *label,
+                                 double *totalGpuMs,
+                                 double *maxCbGpuMs) {
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> ce = cb ? [cb computeCommandEncoder] : nil;
+    if (!cb || !ce) {
+        fprintf(stderr, "[pbr_textures] failed to create CB/encoder for %s\n", label.UTF8String);
+        return false;
+    }
+    cb.label = label;
+    ce.label = label;
+    [ce setComputePipelineState:pso];
+    [ce setTexture:tex0 atIndex:0];
+    [ce setTexture:tex1 atIndex:1];
+    for (uint32_t layer = firstLayer; layer < endLayer; layer++) {
+        [ce setBytes:&layer length:sizeof(layer) atIndex:0];
+        [ce dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+    }
+    [ce endEncoding];
+    return pbr_commit_and_wait(cb, label.UTF8String, totalGpuMs, maxCbGpuMs);
+}
 
 static double pbr_now_ms(void) {
     struct timespec ts;
@@ -107,16 +657,6 @@ bool pbr_textures_bake(id<MTLDevice> dev,
     @autoreleasepool {
         const double t0 = pbr_now_ms();
 
-        id<MTLComputePipelineState> psoTerrain = pbr_make_pso(dev, pbrLib, @"pbr_bake_terrain");
-        id<MTLComputePipelineState> psoArch    = pbr_make_pso(dev, pbrLib, @"pbr_bake_arch");
-        id<MTLComputePipelineState> psoFoliage = pbr_make_pso(dev, pbrLib, @"pbr_bake_foliage");
-        id<MTLComputePipelineState> psoDetail  = pbr_make_pso(dev, pbrLib, @"pbr_bake_detail");
-        id<MTLComputePipelineState> psoBrdf    = pbr_make_pso(dev, pbrLib, @"pbr_bake_brdf_lut");
-        id<MTLComputePipelineState> psoSky     = pbr_make_pso(dev, pbrLib, @"pbr_bake_sky_ibl");
-        if (!psoTerrain || !psoArch || !psoFoliage || !psoDetail || !psoBrdf || !psoSky) {
-            return false;
-        }
-
         const MTLTextureUsage rwUsage =
             MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         const MTLTextureUsage rwViewUsage =
@@ -166,20 +706,6 @@ bool pbr_textures_bake(id<MTLDevice> dev,
         out->pbrAlbedoAo.label = @"bow.v5.pbrAlbedoAo.srgb";
         out->folAlbedoA.label  = @"bow.v5.folAlbedoA.srgb";
 
-        /* Per-mip cube views for pbr_bake_sky_ibl (mip 0..5, all 6 faces). */
-        id<MTLTexture> skyMipViews[SKY_IBL_MIPS];
-        for (uint32_t mip = 0u; mip < SKY_IBL_MIPS; mip++) {
-            skyMipViews[mip] = [out->skyIbl newTextureViewWithPixelFormat:MTLPixelFormatRGBA16Float
-                                                              textureType:MTLTextureTypeCube
-                                                                   levels:NSMakeRange(mip, 1u)
-                                                                   slices:NSMakeRange(0u, 6u)];
-            if (!skyMipViews[mip]) {
-                fprintf(stderr, "[pbr_textures] failed to create skyIbl mip %u view\n", mip);
-                pbr_textures_release(out);
-                return false;
-            }
-        }
-
         /* Samplers. */
         MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
         sd.minFilter = MTLSamplerMinMagFilterLinear;
@@ -209,6 +735,15 @@ bool pbr_textures_bake(id<MTLDevice> dev,
             return false;
         }
 
+        /* Sum only backing storage textures (views alias parent storage). */
+        out->vramBytes = (uint64_t)out->pbrAlbedoAoStorage.allocatedSize
+                       + (uint64_t)out->pbrNrmRh.allocatedSize
+                       + (uint64_t)out->folAlbedoAStorage.allocatedSize
+                       + (uint64_t)out->folNrmRt.allocatedSize
+                       + (uint64_t)out->detailNrm.allocatedSize
+                       + (uint64_t)out->brdfLut.allocatedSize
+                       + (uint64_t)out->skyIbl.allocatedSize;
+
         /* Normalize sun direction (fallback to warm golden-hour angle if degenerate). */
         float slen = sqrtf(sun_x * sun_x + sun_y * sun_y + sun_z * sun_z);
         float sx = 0.62f, sy = 0.34f, sz = -0.707f;
@@ -221,126 +756,205 @@ bool pbr_textures_bake(id<MTLDevice> dev,
             sx /= fl; sy /= fl; sz /= fl;
         }
 
-        /* Encode ALL baker kernels + mipmap generation in ONE command buffer. */
-        id<MTLCommandBuffer> cb = [queue commandBuffer];
-        if (!cb) {
-            fprintf(stderr, "[pbr_textures] failed to create command buffer\n");
+        /* Fast disk cache lookup (skip PSO compilation completely on warm hit). */
+        const char *noCacheEnv = getenv("BOW_PBR_NO_CACHE");
+        const bool useCache = !(noCacheEnv && strcmp(noCacheEnv, "1") == 0);
+        const PbrCacheLayout cacheLayout = pbr_make_cache_layout();
+        const uint64_t cacheHash = useCache
+            ? pbr_compute_cache_hash(sx, sy, sz, (uint64_t)cacheLayout.totalBytes)
+            : 0u;
+        NSString *cacheDir = useCache ? pbr_cache_dir() : nil;
+        NSString *cacheName = useCache
+            ? [NSString stringWithFormat:@"pbr_cache_v2_%016" PRIx64 ".bin", cacheHash]
+            : nil;
+        NSString *cachePath = (cacheDir && cacheName)
+            ? [cacheDir stringByAppendingPathComponent:cacheName]
+            : nil;
+
+        if (useCache && cachePath) {
+            double loadGpuMs = 0.0;
+            if (pbr_cache_try_load(dev, queue, out, &cacheLayout, cachePath, cacheHash, &loadGpuMs)) {
+                out->bakeWallMs = pbr_now_ms() - t0;
+                out->bakeGpuMs  = loadGpuMs;
+                printf("[pbr_textures] cache HIT (%s) in %.2f ms wall (%.2f ms gpu), VRAM %.2f MB\n",
+                       cacheName.UTF8String,
+                       out->bakeWallMs, out->bakeGpuMs,
+                       (double)out->vramBytes / (1024.0 * 1024.0));
+                return true;
+            }
+        }
+
+        /* Cache miss (or BOW_PBR_NO_CACHE=1): compile compute PSOs & bake. */
+        id<MTLComputePipelineState> psoTerrain = pbr_make_pso(dev, pbrLib, @"pbr_bake_terrain");
+        id<MTLComputePipelineState> psoArch    = pbr_make_pso(dev, pbrLib, @"pbr_bake_arch");
+        id<MTLComputePipelineState> psoFoliage = pbr_make_pso(dev, pbrLib, @"pbr_bake_foliage");
+        id<MTLComputePipelineState> psoDetail  = pbr_make_pso(dev, pbrLib, @"pbr_bake_detail");
+        id<MTLComputePipelineState> psoBrdf    = pbr_make_pso(dev, pbrLib, @"pbr_bake_brdf_lut");
+        id<MTLComputePipelineState> psoSky     = pbr_make_pso(dev, pbrLib, @"pbr_bake_sky_ibl");
+        if (!psoTerrain || !psoArch || !psoFoliage || !psoDetail || !psoBrdf || !psoSky) {
             pbr_textures_release(out);
             return false;
         }
-        cb.label = @"bow.v5.pbr_bake";
 
-        id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
-        if (!ce) {
-            fprintf(stderr, "[pbr_textures] failed to create compute encoder\n");
-            pbr_textures_release(out);
-            return false;
+        /* Per-mip cube views for pbr_bake_sky_ibl (mip 0..5, all 6 faces). */
+        id<MTLTexture> skyMipViews[SKY_IBL_MIPS];
+        for (uint32_t mip = 0u; mip < SKY_IBL_MIPS; mip++) {
+            skyMipViews[mip] = [out->skyIbl newTextureViewWithPixelFormat:MTLPixelFormatRGBA16Float
+                                                              textureType:MTLTextureTypeCube
+                                                                   levels:NSMakeRange(mip, 1u)
+                                                                   slices:NSMakeRange(0u, 6u)];
+            if (!skyMipViews[mip]) {
+                fprintf(stderr, "[pbr_textures] failed to create skyIbl mip %u view\n", mip);
+                pbr_textures_release(out);
+                return false;
+            }
         }
-        ce.label = @"bow.v5.pbr_bake.compute";
 
-        const MTLSize tg16 = MTLSizeMake(16u, 16u, 1u);
+        /* Watchdog-safe multi-CB bake: 1 layer per CB, committed sequentially. */
+        const MTLSize tg16    = MTLSizeMake(16u, 16u, 1u);
         const MTLSize pbrGrid = MTLSizeMake(PBR_TEX_DIM / 16u, PBR_TEX_DIM / 16u, 1u);
         const MTLSize folGrid = MTLSizeMake(FOL_TEX_DIM / 16u, FOL_TEX_DIM / 16u, 1u);
         const MTLSize dtlGrid = MTLSizeMake(DETAIL_TEX_DIM / 16u, DETAIL_TEX_DIM / 16u, 1u);
         const MTLSize lutGrid = MTLSizeMake(BRDF_LUT_DIM / 16u, BRDF_LUT_DIM / 16u, 1u);
 
-        /* 1. Terrain PBR layers 0..5 */
-        [ce setComputePipelineState:psoTerrain];
-        [ce setTexture:out->pbrAlbedoAoStorage atIndex:0];
-        [ce setTexture:out->pbrNrmRh atIndex:1];
-        for (uint32_t layer = 0u; layer <= PBR_MAT_SNOW; layer++) {
-            [ce setBytes:&layer length:sizeof(layer) atIndex:0];
-            [ce dispatchThreadgroups:pbrGrid threadsPerThreadgroup:tg16];
+        double totalGpuMs = 0.0;
+        double maxCbGpuMs = 0.0;
+        uint32_t cbCount  = 0u;
+
+        /* 1. Terrain PBR layers 0..5 (1 layer per CB to stay well under 250 ms) */
+        for (uint32_t l = 0u; l <= PBR_MAT_SNOW; l++) {
+            NSString *lbl = [NSString stringWithFormat:@"bow.v5.pbr_bake.terrain.%u", l];
+            if (!pbr_bake_layer_batch(queue, psoTerrain, out->pbrAlbedoAoStorage, out->pbrNrmRh,
+                                      pbrGrid, tg16, l, l + 1u, lbl, &totalGpuMs, &maxCbGpuMs)) {
+                pbr_textures_release(out);
+                return false;
+            }
+            cbCount++;
         }
 
-        /* 2. Architecture / prop PBR layers 6..13 */
-        [ce setComputePipelineState:psoArch];
-        [ce setTexture:out->pbrAlbedoAoStorage atIndex:0];
-        [ce setTexture:out->pbrNrmRh atIndex:1];
-        for (uint32_t layer = PBR_MAT_ASHLAR_STONE; layer < PBR_MAT_COUNT; layer++) {
-            [ce setBytes:&layer length:sizeof(layer) atIndex:0];
-            [ce dispatchThreadgroups:pbrGrid threadsPerThreadgroup:tg16];
+        /* 2. Architecture / prop PBR layers 6..13 (1 layer per CB) */
+        for (uint32_t l = PBR_MAT_ASHLAR_STONE; l < PBR_MAT_COUNT; l++) {
+            NSString *lbl = [NSString stringWithFormat:@"bow.v5.pbr_bake.arch.%u", l];
+            if (!pbr_bake_layer_batch(queue, psoArch, out->pbrAlbedoAoStorage, out->pbrNrmRh,
+                                      pbrGrid, tg16, l, l + 1u, lbl, &totalGpuMs, &maxCbGpuMs)) {
+                pbr_textures_release(out);
+                return false;
+            }
+            cbCount++;
         }
 
-        /* 3. Alpha-cutout foliage cards 0..3 */
-        [ce setComputePipelineState:psoFoliage];
-        [ce setTexture:out->folAlbedoAStorage atIndex:0];
-        [ce setTexture:out->folNrmRt atIndex:1];
-        for (uint32_t layer = 0u; layer < FOL_CARD_COUNT; layer++) {
-            [ce setBytes:&layer length:sizeof(layer) atIndex:0];
-            [ce dispatchThreadgroups:folGrid threadsPerThreadgroup:tg16];
+        /* 3. Alpha-cutout foliage cards 0..3 (1 layer per CB) */
+        for (uint32_t l = 0u; l < FOL_CARD_COUNT; l++) {
+            NSString *lbl = [NSString stringWithFormat:@"bow.v5.pbr_bake.foliage.%u", l];
+            if (!pbr_bake_layer_batch(queue, psoFoliage, out->folAlbedoAStorage, out->folNrmRt,
+                                      folGrid, tg16, l, l + 1u, lbl, &totalGpuMs, &maxCbGpuMs)) {
+                pbr_textures_release(out);
+                return false;
+            }
+            cbCount++;
         }
 
-        /* 4. Tileable micro-detail normal/roughness/AO */
-        [ce setComputePipelineState:psoDetail];
-        [ce setTexture:out->detailNrm atIndex:0];
-        [ce dispatchThreadgroups:dtlGrid threadsPerThreadgroup:tg16];
+        /* 4-5. Micro-detail & GGX BRDF LUT (1 CB) */
+        {
+            id<MTLCommandBuffer> cb = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> ce = cb ? [cb computeCommandEncoder] : nil;
+            if (!cb || !ce) {
+                fprintf(stderr, "[pbr_textures] failed to create detail/brdf compute CB\n");
+                pbr_textures_release(out);
+                return false;
+            }
+            cb.label = @"bow.v5.pbr_bake.detail_brdf";
+            ce.label = @"bow.v5.pbr_bake.detail_brdf";
 
-        /* 5. GGX split-sum BRDF LUT */
-        [ce setComputePipelineState:psoBrdf];
-        [ce setTexture:out->brdfLut atIndex:0];
-        [ce dispatchThreadgroups:lutGrid threadsPerThreadgroup:tg16];
+            [ce setComputePipelineState:psoDetail];
+            [ce setTexture:out->detailNrm atIndex:0];
+            [ce dispatchThreadgroups:dtlGrid threadsPerThreadgroup:tg16];
 
-        /* 6. Prefiltered sky IBL cubemap (mips 0..5, faces 0..5) */
-        [ce setComputePipelineState:psoSky];
-        for (uint32_t mip = 0u; mip < SKY_IBL_MIPS; mip++) {
-            const NSUInteger dim = (NSUInteger)SKY_IBL_DIM >> mip;
-            const NSUInteger tw = dim < 16u ? dim : 16u;
-            const float rough = (float)mip / (float)(SKY_IBL_MIPS - 1u);
-            const float sunDirRough[4] = { sx, sy, sz, rough };
-            [ce setTexture:skyMipViews[mip] atIndex:0];
-            [ce setBytes:sunDirRough length:sizeof(sunDirRough) atIndex:0];
-            [ce dispatchThreadgroups:MTLSizeMake(dim / tw, dim / tw, 6u)
-               threadsPerThreadgroup:MTLSizeMake(tw, tw, 1u)];
+            [ce setComputePipelineState:psoBrdf];
+            [ce setTexture:out->brdfLut atIndex:0];
+            [ce dispatchThreadgroups:lutGrid threadsPerThreadgroup:tg16];
+            [ce endEncoding];
+            if (!pbr_commit_and_wait(cb, "detail_brdf", &totalGpuMs, &maxCbGpuMs)) {
+                pbr_textures_release(out);
+                return false;
+            }
+            cbCount++;
         }
-        [ce endEncoding];
 
-        /* 7. Generate full mip chains (sRGB views give gamma-correct linear-space filtering). */
-        id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
-        if (!be) {
-            fprintf(stderr, "[pbr_textures] failed to create blit encoder\n");
-            pbr_textures_release(out);
-            return false;
+        /* 6. Prefiltered sky IBL cubemap (1 CB) */
+        {
+            id<MTLCommandBuffer> cb = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> ce = cb ? [cb computeCommandEncoder] : nil;
+            if (!cb || !ce) {
+                fprintf(stderr, "[pbr_textures] failed to create sky_ibl compute CB\n");
+                pbr_textures_release(out);
+                return false;
+            }
+            cb.label = @"bow.v5.pbr_bake.sky_ibl";
+            ce.label = @"bow.v5.pbr_bake.sky_ibl";
+
+            [ce setComputePipelineState:psoSky];
+            for (uint32_t mip = 0u; mip < SKY_IBL_MIPS; mip++) {
+                const NSUInteger dim = (NSUInteger)SKY_IBL_DIM >> mip;
+                const NSUInteger tw = dim < 16u ? dim : 16u;
+                const float rough = (float)mip / (float)(SKY_IBL_MIPS - 1u);
+                const float sunDirRough[4] = { sx, sy, sz, rough };
+                [ce setTexture:skyMipViews[mip] atIndex:0];
+                [ce setBytes:sunDirRough length:sizeof(sunDirRough) atIndex:0];
+                [ce dispatchThreadgroups:MTLSizeMake(dim / tw, dim / tw, 6u)
+                   threadsPerThreadgroup:MTLSizeMake(tw, tw, 1u)];
+            }
+            [ce endEncoding];
+            if (!pbr_commit_and_wait(cb, "sky_ibl", &totalGpuMs, &maxCbGpuMs)) {
+                pbr_textures_release(out);
+                return false;
+            }
+            cbCount++;
         }
-        be.label = @"bow.v5.pbr_bake.mips";
-        [be generateMipmapsForTexture:out->pbrAlbedoAo];
-        [be generateMipmapsForTexture:out->pbrNrmRh];
-        [be generateMipmapsForTexture:out->folAlbedoA];
-        [be generateMipmapsForTexture:out->folNrmRt];
-        [be generateMipmapsForTexture:out->detailNrm];
-        [be endEncoding];
 
-        [cb commit];
-        [cb waitUntilCompleted];
+        /* 7. Generate full mip chains (1 CB) */
+        {
+            id<MTLCommandBuffer> cb = [queue commandBuffer];
+            id<MTLBlitCommandEncoder> be = cb ? [cb blitCommandEncoder] : nil;
+            if (!cb || !be) {
+                fprintf(stderr, "[pbr_textures] failed to create mipgen blit CB\n");
+                pbr_textures_release(out);
+                return false;
+            }
+            cb.label = @"bow.v5.pbr_bake.mips";
+            be.label = @"bow.v5.pbr_bake.mips";
+            pbr_encode_mipgen(be, out);
+            [be endEncoding];
+            if (!pbr_commit_and_wait(cb, "mips", &totalGpuMs, &maxCbGpuMs)) {
+                pbr_textures_release(out);
+                return false;
+            }
+            cbCount++;
+        }
 
-        if (cb.status != MTLCommandBufferStatusCompleted) {
-            fprintf(stderr, "[pbr_textures] bake command buffer failed (status=%lu): %s\n",
-                    (unsigned long)cb.status,
-                    cb.error ? cb.error.localizedDescription.UTF8String : "unknown");
-            pbr_textures_release(out);
-            return false;
+        /* 8. Write atomic disk cache (non-fatal on I/O failure). */
+        bool savedCache = false;
+        double cacheSaveMs = 0.0;
+        if (useCache && cacheDir && cacheName) {
+            const double tc0 = pbr_now_ms();
+            savedCache = pbr_cache_save(dev, queue, out, &cacheLayout,
+                                        cacheDir, cacheName, cacheHash,
+                                        &totalGpuMs, &maxCbGpuMs);
+            cacheSaveMs = pbr_now_ms() - tc0;
         }
 
         const double t1 = pbr_now_ms();
         out->bakeWallMs = t1 - t0;
-        out->bakeGpuMs = (cb.GPUEndTime > cb.GPUStartTime)
-                             ? (cb.GPUEndTime - cb.GPUStartTime) * 1000.0
-                             : 0.0;
-
-        /* Sum only backing storage textures (views alias parent storage). */
-        out->vramBytes = (uint64_t)out->pbrAlbedoAoStorage.allocatedSize
-                       + (uint64_t)out->pbrNrmRh.allocatedSize
-                       + (uint64_t)out->folAlbedoAStorage.allocatedSize
-                       + (uint64_t)out->folNrmRt.allocatedSize
-                       + (uint64_t)out->detailNrm.allocatedSize
-                       + (uint64_t)out->brdfLut.allocatedSize
-                       + (uint64_t)out->skyIbl.allocatedSize;
+        out->bakeGpuMs  = totalGpuMs;
 
         printf("[pbr_textures] baked %ux%u^2 PBR + %ux%u^2 foliage + detail/brdf/skyIBL "
-               "in %.2f ms wall (%.2f ms gpu), VRAM %.2f MB\n",
+               "in %.2f ms wall (%.2f ms gpu, %u CBs, max CB %.2f ms), cache=%s (%.1f ms), VRAM %.2f MB\n",
                (unsigned)PBR_MAT_COUNT, (unsigned)PBR_TEX_DIM,
                (unsigned)FOL_CARD_COUNT, (unsigned)FOL_TEX_DIM,
                out->bakeWallMs, out->bakeGpuMs,
+               (unsigned)cbCount, maxCbGpuMs,
+               savedCache ? "saved" : (useCache ? "failed" : "off"),
+               cacheSaveMs,
                (double)out->vramBytes / (1024.0 * 1024.0));
         return true;
     }

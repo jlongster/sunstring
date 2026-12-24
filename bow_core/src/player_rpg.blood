@@ -1,0 +1,2043 @@
+/// SUNSTRING (bow v6) — Player RPG vitals, Mid-Air Focus-Time, Gale-Dash,
+/// 6-affinity ArrowSpecV6 quiver, elemental combo resolver, and BowPopup[32] ring.
+/// Zero std.Unsafe, zero warm-frame heap allocations, strictly f32/u32 @repr(C, nopad),
+/// zero 3-lane vectors.
+///
+/// Art direction (mandatory): NO bright blue/cyan crystals!
+/// Player / Dawn palette = alabaster-ivory, burnished bronze, radiant sunlight-gold.
+/// Rift / Eclipse palette = charred obsidian, stained bone, blood-crimson, molten magma-ember, eclipse void.
+namespace bow_core;
+
+// ============================================================================
+// 1. Vitals, Survival & Damage-Vignette Constants
+// ============================================================================
+
+pub const RPG_BASE_MAX_HP: f32          = 100.0f32
+pub const RPG_HP_PER_SHRINE: f32        = 15.0f32   // 4 shrines -> 160 HP (+relics e.g. 185)
+pub const RPG_BASE_MAX_FOCUS: f32       = 100.0f32
+pub const RPG_LOW_HP_FRAC: f32          = 0.25f32
+
+pub const RPG_HIT_IFRAMES_S: f32        = 0.65f32   // 0.65 s post-hit invulnerability
+pub const RPG_OSP_HP_FRAC: f32          = 0.60f32   // One-Shot Protection when HP > 60%
+pub const RPG_OSP_ICD_S: f32            = 12.0f32
+pub const RPG_OSP_IFRAMES_S: f32        = 0.65f32
+
+pub const RPG_EMBER_FLOOR_HP: f32       = 20.0f32   // creeping regen floor after safe delay
+pub const RPG_EMBER_REGEN_RATE: f32     = 2.0f32    // HP/s
+pub const RPG_EMBER_SAFE_DELAY_S: f32   = 5.0f32
+pub const RPG_COMBAT_HOLD_S: f32        = 4.5f32
+
+pub const RPG_HP_TRAIL_HOLD_S: f32      = 0.45f32
+pub const RPG_HP_TRAIL_RATE: f32        = 55.0f32   // HP/s drain once hold expires
+
+pub const RPG_DMG_SLOTS: u32            = 4u32
+pub const RPG_DMG_VIGNETTE_DECAY_S: f32 = 0.85f32
+pub const RPG_DMG_MERGE_RAD: f32        = 0.35f32   // ~20 deg: merge repeated hits from same arc
+
+pub const RPG_TRAUMA_DECAY_PER_S: f32   = 1.45f32
+
+// ============================================================================
+// 2. Mid-Air Focus-Time & Focus Economy Constants
+// ============================================================================
+
+pub const RPG_FOCUS_TIME_SCALE: f32     = 0.25f32   // 0.25x world slow-mo
+pub const RPG_FOCUS_DRAW_SCALE: f32     = 0.85f32   // draw runs at 0.85x dt_real
+pub const RPG_FOCUS_MIN_AGL: f32        = 0.90f32   // must be > 0.90 m above ground
+pub const RPG_FOCUS_ENTER_MIN: f32      = 12.0f32
+pub const RPG_FOCUS_REENTER_MIN: f32    = 25.0f32   // hysteresis after draining to 0
+pub const RPG_FOCUS_RAMP_IN_S: f32      = 0.11f32   // 110 ms in
+pub const RPG_FOCUS_RAMP_OUT_S: f32     = 0.16f32   // 160 ms out
+pub const RPG_FOCUS_DRAIN_PER_S: f32    = 10.0f32   // smooth idle trickle (dt_real)
+pub const RPG_FOCUS_SHOT_COST: f32      = 18.0f32   // per shot loosed during Focus-Time
+pub const RPG_FOCUS_GRAV_MULT: f32      = 0.18f32   // gentle hover
+pub const RPG_FOCUS_MAX_SINK_VY: f32    = -2.2f32   // terminal sink speed (m/s)
+pub const RPG_FOCUS_FOV_DEG: f32        = 49.0f32
+pub const RPG_BASE_FOV_DEG: f32         = 68.0f32
+
+pub const RPG_FOCUS_REGEN_GROUND: f32   = 34.0f32   // /s grounded
+pub const RPG_FOCUS_REGEN_TOWER: f32    = 48.0f32   // /s on watchtower / platform
+pub const RPG_FOCUS_REGEN_AIR: f32      = 6.0f32    // /s airborne when not in Focus-Time
+pub const RPG_FOCUS_REFUND_AIR_KILL: f32  = 12.0f32
+pub const RPG_FOCUS_REFUND_CRIT_KILL: f32 = 22.0f32
+pub const RPG_FOCUS_REFUND_JUMPPAD: f32   = 25.0f32
+pub const RPG_FOCUS_REFUND_ORRERY: f32    = 35.0f32
+
+// ============================================================================
+// 3. Gale-Dash Constants
+// ============================================================================
+
+pub const RPG_DASH_MAX_CHARGES: u32     = 2u32
+pub const RPG_DASH_CD_S: f32            = 1.40f32   // 1.4 s cooldown; resets on aerial kill
+pub const RPG_DASH_DUR_S: f32           = 0.15f32
+pub const RPG_DASH_SPEED: f32           = 34.0f32   // m/s directional burst
+pub const RPG_DASH_IFRAMES_S: f32       = 0.22f32
+pub const RPG_DASH_FOV_KICK_DEG: f32    = 11.0f32
+pub const RPG_DASH_ROLL_RAD: f32        = 3.5f32 * PI / 180.0f32
+pub const RPG_DASH_ROLL_DECAY: f32      = 10.0f32
+pub const RPG_DASH_AIR_GRACE_S: f32     = 0.25f32   // land-grace for F-2 readback aerial kills
+pub const RPG_DASH_BUFFER_S: f32        = 0.11f32
+
+// ============================================================================
+// 4. Universal Perfect Draw, Archer's Tempo & v6 Arrow Tuning
+// ============================================================================
+
+pub const RPG_PERFECT_WINDOW_S: f32     = 0.220f32  // 220 ms after full draw
+pub const RPG_PERFECT_COYOTE_S: f32     = 0.040f32  // 40 ms pre-full grace
+pub const RPG_PERFECT_FOCUS_REFUND: f32 = 0.30f32   // refunds 30% of spent Focus
+pub const RPG_PERFECT_CD_SHAVE_S: f32   = 0.60f32   // -0.6 s on active arrow CDs
+pub const RPG_LOW_FOCUS_POTENCY: f32    = 0.65f32   // no dry-fire (except hard-cost Vortex)
+pub const RPG_TEMPO_MAX_STACKS: u32     = 3u32
+pub const RPG_TEMPO_PER_STACK: f32      = 0.12f32   // -12% draw time per stack
+pub const RPG_TEMPO_DUR_S: f32          = 3.0f32
+pub const RPG_ARROW_FLASH_S: f32        = 0.35f32
+
+pub const VORTEX_DURATION_V6: f32         = 2.60f32
+pub const VORTEX_DURATION_PERFECT_V6: f32 = 3.00f32
+pub const VORTEX_CORE_R_V6: f32           = 3.0f32
+pub const VORTEX_CORE_R_PERFECT_V6: f32   = 3.4f32
+pub const GALE_VAULT_PITCH_RAD: f32       = -55.0f32 * PI / 180.0f32
+pub const GALE_VAULT_VY: f32              = 14.5f32
+pub const RIME_WET_RADIUS_V6: f32         = 14.0f32
+pub const RIME_SHATTER_THRESH: f32        = 60.0f32
+pub const RIME_SHATTER_DMG: f32           = 110.0f32
+pub const RIME_SHATTER_R: f32             = 3.5f32
+
+// ============================================================================
+// 5. Elemental Combo IDs & Primer Tags
+// ============================================================================
+
+pub const ELEM_PRIMER_STARLIGHT: u32    = 0u32
+pub const ELEM_PRIMER_SOLAR: u32        = 1u32
+pub const ELEM_PRIMER_VORTEX: u32       = 2u32
+pub const ELEM_PRIMER_GALE: u32         = 3u32
+pub const ELEM_PRIMER_STORM: u32        = 4u32
+pub const ELEM_PRIMER_RIME: u32         = 5u32
+pub const ELEM_PRIMER_WATER: u32        = 6u32
+pub const ELEM_PRIMER_NONE: u32         = 0xFFu32
+
+pub const ELEM_COMBO_NONE: u32              = 0u32
+pub const ELEM_COMBO_SUPERNOVA: u32         = 1u32  // Vortex + Pierce (Starlight)
+pub const ELEM_COMBO_SOLAR_COLLAPSE: u32    = 2u32  // Vortex + Solar
+pub const ELEM_COMBO_TEMPEST_MAELSTROM: u32 = 3u32  // Vortex + Storm
+pub const ELEM_COMBO_ELECTRIFIED_TARN: u32  = 4u32  // Storm + Water
+pub const ELEM_COMBO_THERMAL_SHATTER: u32   = 5u32  // Rime + Solar
+pub const ELEM_COMBO_BRITTLE_CRIT: u32      = 6u32  // Rime + Pierce (Starlight)
+pub const ELEM_COMBO_CRYO_WELL: u32         = 7u32  // Vortex + Rime
+pub const ELEM_COMBO_MAELSTROM: u32         = 8u32  // Vortex + Gale
+pub const ELEM_COMBO_SUPERCONDUCT: u32      = 9u32  // Rime + Storm
+pub const ELEM_COMBO_FIRESTORM_FAN: u32     = 10u32 // Solar + Gale
+pub const ELEM_COMBO_PLASMA_OVERLOAD: u32   = 11u32 // Solar + Storm
+pub const ELEM_COMBO_MIRROR_ICE: u32        = 12u32 // Rime + Water
+pub const ELEM_COMBO_GEYSER_BOIL: u32       = 13u32 // Solar + Water
+pub const ELEM_COMBO_ABSOLUTE_NOVA: u32     = 14u32 // 3-step: Vortex -> Rime -> Solar
+pub const ELEM_COMBO_HELION_TEMPEST: u32    = 15u32 // 3-step: Vortex -> Storm -> Gale
+pub const ELEM_COMBO_COUNT: u32             = 16u32
+
+pub const ELEM_FLAG_CRIT: u32           = 1u32 << 0u32
+pub const ELEM_FLAG_ARMOR_STRIP: u32    = 1u32 << 1u32
+pub const ELEM_FLAG_ZONE_DOT: u32       = 1u32 << 2u32
+pub const ELEM_FLAG_SLOW: u32           = 1u32 << 3u32
+pub const ELEM_FLAG_GRAND: u32          = 1u32 << 4u32
+pub const ELEM_FLAG_IGNITE_FAN: u32     = 1u32 << 5u32
+
+// ============================================================================
+// 6. Popup Ring Constants
+// ============================================================================
+
+pub const RPG_POPUP_TTL_DMG: f32        = 0.72f32
+pub const RPG_POPUP_TTL_CRIT: f32       = 0.95f32
+pub const RPG_POPUP_TTL_COMBO: f32      = 1.25f32
+pub const RPG_POPUP_TTL_HEAL: f32       = 0.85f32
+pub const RPG_POPUP_RISE_MPS: f32       = 1.65f32
+pub const RPG_POPUP_COALESCE_S: f32     = 0.12f32
+pub const RPG_POPUP_COALESCE_R: f32     = 8.0f32
+
+pub const POPUP_FLAG_PERFECT: u32       = 1u32 << 0u32
+pub const POPUP_FLAG_AERIAL: u32        = 1u32 << 1u32
+pub const POPUP_FLAG_COALESCED: u32     = 1u32 << 2u32
+pub const POPUP_FLAG_BOSS: u32          = 1u32 << 3u32
+
+// ============================================================================
+// 7. Small Private Math Helpers
+// ============================================================================
+
+priv fn rpg_atan2(y: f32, x: f32) -> f32 {
+    let ay: f32 = y.abs() + 0.00000001f32
+    let ang: f32 = if x >= 0.0f32 {
+        let r: f32 = (x - ay) / (x + ay)
+        0.1963f32 * r * r * r - 0.9817f32 * r + PI * 0.25f32
+    } else {
+        let r: f32 = (x + ay) / (ay - x)
+        0.1963f32 * r * r * r - 0.9817f32 * r + PI * 0.75f32
+    }
+    if y < 0.0f32 { -ang } else { ang }
+}
+
+priv fn rpg_wrap_pi(a: f32) -> f32 {
+    let x: f32 = a
+    while x > PI { x = x - TAU }
+    while x < -PI { x = x + TAU }
+    x
+}
+
+priv fn rpg_max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+priv fn rpg_min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+priv fn rpg_sat_add_u32(a: u32, b: u32) -> u32 {
+    let rem: u32 = 0xFFFF_FFFFu32 - a
+    if b > rem { 0xFFFF_FFFFu32 } else { a + b }
+}
+
+/// Deterministic smooth approximation of d^1.3 for d in [0, 1].
+/// Exact at 0 and 1, strictly monotonic, max error < 0.004.
+pub fn rpg_draw_curve_13(d_in: f32) -> f32 {
+    let d: f32 = d_in.clamp(0.0f32, 1.0f32)
+    if d <= 0.0f32 { return 0.0f32 }
+    if d >= 1.0f32 { return 1.0f32 }
+    let d05: f32 = d.sqrt()
+    let d025: f32 = d05.sqrt()
+    d * lerp(d025, d05, 0.20f32)
+}
+
+/// Ease-out cubic visual draw: 1 - (1 - t)^3.
+pub fn rpg_visual_draw_ease(t_in: f32) -> f32 {
+    let u: f32 = 1.0f32 - t_in.clamp(0.0f32, 1.0f32)
+    1.0f32 - u * u * u
+}
+
+/// Returns true if world position (x, y, z) lies inside the Mirror Tarn water volume.
+pub fn is_in_tarn_water(x: f32, y: f32, z: f32) -> bool {
+    y <= WATER_Y + 0.35f32 && pond_dist(x, z) <= POND_R
+}
+
+// ============================================================================
+// 8. Six-Affinity ArrowSpecV6 (144 B = 36 x 4 B)
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct ArrowSpecV6 {
+    pub kind: u32,
+    pub max_charges: u32,       // 0 = infinite (Starlight)
+    pub pellet_count: u32,
+    pub pellet_perfect: u32,
+    pub pierce_base: u32,
+    pub pierce_perfect: u32,
+    pub status_kind: u32,       // BOW_STATUS_*
+    pub hard_focus_cost: u32,   // 1 = refuses to fire below focus_cost (Vortex)
+    pub draw_time: f32,
+    pub cooldown: f32,
+    pub focus_cost: f32,
+    pub focus_gen_perfect: f32,
+    pub speed_min: f32,
+    pub speed_full: f32,
+    pub speed_perfect: f32,
+    pub gravity: f32,
+    pub dmg_min: f32,
+    pub dmg_full: f32,
+    pub dmg_perfect: f32,
+    pub aoe_dmg: f32,
+    pub aoe_dmg_perfect: f32,
+    pub aoe_radius: f32,
+    pub aoe_radius_perfect: f32,
+    pub shock_radius: f32,
+    pub status_dur_s: f32,
+    pub status_dur_perfect_s: f32,
+    pub status_dps: f32,
+    pub knockback: f32,
+    pub tint_rgba: [f32; 4],    // Linear-friendly HDR tint (NO bright blue/cyan!)
+    pub chain_hops: u32,
+    pub chain_hops_perfect: u32,
+    pub chain_range: f32,
+    pub sfx_cue: u32,
+}
+
+/// Authoritative v6 6-affinity arrow specification table (SYNTHESIS §4.2, Dawn/Eclipse palette).
+pub fn arrow_spec_v6(kind: u32) -> ArrowSpecV6 {
+    if kind == ARROW_SOLAR {
+        // 2: Solar Flare — molten magma-ember & blazing sunfire (#FF6A1A)
+        ArrowSpecV6 {
+            kind: ARROW_SOLAR,
+            max_charges: 2u32,
+            pellet_count: 1u32,
+            pellet_perfect: 1u32,
+            pierce_base: 1u32,
+            pierce_perfect: 1u32,
+            status_kind: BOW_STATUS_BURN,
+            hard_focus_cost: 0u32,
+            draw_time: 0.68f32,
+            cooldown: 1.80f32,
+            focus_cost: 20.0f32,
+            focus_gen_perfect: 0.0f32,
+            speed_min: 24.0f32,
+            speed_full: 72.0f32,
+            speed_perfect: 84.0f32,
+            gravity: 14.5f32,
+            dmg_min: 80.0f32,
+            dmg_full: 120.0f32,
+            dmg_perfect: 145.0f32,
+            aoe_dmg: 220.0f32,
+            aoe_dmg_perfect: 260.0f32,
+            aoe_radius: 11.0f32,
+            aoe_radius_perfect: 13.0f32,
+            shock_radius: 18.0f32,
+            status_dur_s: 3.0f32,
+            status_dur_perfect_s: 3.5f32,
+            status_dps: 24.0f32,
+            knockback: 24.0f32,
+            tint_rgba: [1.00f32, 0.42f32, 0.10f32, 1.0f32],
+            chain_hops: 0u32,
+            chain_hops_perfect: 0u32,
+            chain_range: 0.0f32,
+            sfx_cue: SFX_ARROW_SOLAR,
+        }
+    } else if kind == ARROW_VORTEX {
+        // 3: Rift Vortex — eclipse void & blood-crimson singularity (hard Focus cost)
+        ArrowSpecV6 {
+            kind: ARROW_VORTEX,
+            max_charges: 1u32,
+            pellet_count: 1u32,
+            pellet_perfect: 1u32,
+            pierce_base: 1u32,
+            pierce_perfect: 1u32,
+            status_kind: BOW_STATUS_NONE,
+            hard_focus_cost: 1u32,
+            draw_time: 0.72f32,
+            cooldown: 4.50f32,
+            focus_cost: 35.0f32,
+            focus_gen_perfect: 0.0f32,
+            speed_min: 26.0f32,
+            speed_full: 78.0f32,
+            speed_perfect: 88.0f32,
+            gravity: 11.0f32,
+            dmg_min: 45.0f32,
+            dmg_full: 60.0f32,
+            dmg_perfect: 75.0f32,
+            aoe_dmg: 180.0f32,
+            aoe_dmg_perfect: 210.0f32,
+            aoe_radius: 20.0f32,
+            aoe_radius_perfect: 23.0f32,
+            shock_radius: 12.0f32,
+            status_dur_s: VORTEX_DURATION_V6,
+            status_dur_perfect_s: VORTEX_DURATION_PERFECT_V6,
+            status_dps: 0.0f32,
+            knockback: 20.0f32,
+            tint_rgba: [0.58f32, 0.10f32, 0.22f32, 1.0f32],
+            chain_hops: 0u32,
+            chain_hops_perfect: 0u32,
+            chain_range: VORTEX_CORE_R_V6,
+            sfx_cue: SFX_ARROW_VORTEX,
+        }
+    } else if kind == ARROW_GALE {
+        // 4: Gale Volley — burnished pale-gold & sunlit ivory wind
+        ArrowSpecV6 {
+            kind: ARROW_GALE,
+            max_charges: 2u32,
+            pellet_count: 7u32,
+            pellet_perfect: 9u32,
+            pierce_base: 3u32,
+            pierce_perfect: 4u32,
+            status_kind: BOW_STATUS_GALE,
+            hard_focus_cost: 0u32,
+            draw_time: 0.55f32,
+            cooldown: 1.20f32,
+            focus_cost: 15.0f32,
+            focus_gen_perfect: 0.0f32,
+            speed_min: 28.0f32,
+            speed_full: 84.0f32,
+            speed_perfect: 94.0f32,
+            gravity: 14.5f32,
+            dmg_min: 28.0f32,
+            dmg_full: 55.0f32,
+            dmg_perfect: 62.0f32,
+            aoe_dmg: 0.0f32,
+            aoe_dmg_perfect: 0.0f32,
+            aoe_radius: 0.0f32,
+            aoe_radius_perfect: 0.0f32,
+            shock_radius: 5.5f32, // updraft radius on downward vault
+            status_dur_s: 2.0f32,
+            status_dur_perfect_s: 2.5f32,
+            status_dps: 0.0f32,
+            knockback: 6.0f32,
+            tint_rgba: [0.95f32, 0.89f32, 0.72f32, 1.0f32],
+            chain_hops: 0u32,
+            chain_hops_perfect: 0u32,
+            chain_range: 0.0f32,
+            sfx_cue: SFX_ARROW_GALE,
+        }
+    } else if kind == ARROW_STORM {
+        // 5: Storm-Arc — incandescent sunlight-gold & burnished-amber lightning (NO cyan!)
+        ArrowSpecV6 {
+            kind: ARROW_STORM,
+            max_charges: 2u32,
+            pellet_count: 1u32,
+            pellet_perfect: 1u32,
+            pierce_base: 1u32,
+            pierce_perfect: 2u32,
+            status_kind: BOW_STATUS_SHOCK,
+            hard_focus_cost: 0u32,
+            draw_time: 0.58f32,
+            cooldown: 2.40f32,
+            focus_cost: 25.0f32,
+            focus_gen_perfect: 0.0f32,
+            speed_min: 36.0f32,
+            speed_full: 108.0f32,
+            speed_perfect: 124.0f32,
+            gravity: 8.5f32,
+            dmg_min: 55.0f32,
+            dmg_full: 85.0f32,
+            dmg_perfect: 105.0f32,
+            aoe_dmg: 65.0f32,
+            aoe_dmg_perfect: 78.0f32,
+            aoe_radius: 9.0f32,
+            aoe_radius_perfect: 11.0f32,
+            shock_radius: 9.0f32,
+            status_dur_s: 0.45f32,
+            status_dur_perfect_s: 0.65f32,
+            status_dps: 0.0f32,
+            knockback: 8.0f32,
+            tint_rgba: [1.00f32, 0.85f32, 0.46f32, 1.0f32],
+            chain_hops: 16u32,
+            chain_hops_perfect: 30u32,
+            chain_range: 9.0f32,
+            sfx_cue: SFX_ARROW_STORM,
+        }
+    } else if kind == ARROW_RIME {
+        // 6: Astral-Rime — pale alabaster-bone & ash-ivory hoarfrost (NO blue/cyan crystal!)
+        ArrowSpecV6 {
+            kind: ARROW_RIME,
+            max_charges: 1u32,
+            pellet_count: 1u32,
+            pellet_perfect: 1u32,
+            pierce_base: 1u32,
+            pierce_perfect: 1u32,
+            status_kind: BOW_STATUS_FROZEN,
+            hard_focus_cost: 0u32,
+            draw_time: 0.62f32,
+            cooldown: 2.80f32,
+            focus_cost: 25.0f32,
+            focus_gen_perfect: 0.0f32,
+            speed_min: 28.0f32,
+            speed_full: 82.0f32,
+            speed_perfect: 94.0f32,
+            gravity: 12.5f32,
+            dmg_min: 48.0f32,
+            dmg_full: 70.0f32,
+            dmg_perfect: 88.0f32,
+            aoe_dmg: 95.0f32,
+            aoe_dmg_perfect: 128.0f32,
+            aoe_radius: 10.0f32,
+            aoe_radius_perfect: 12.5f32,
+            shock_radius: RIME_WET_RADIUS_V6,
+            status_dur_s: 2.25f32,
+            status_dur_perfect_s: 2.75f32,
+            status_dps: 0.0f32,
+            knockback: 5.0f32,
+            tint_rgba: [0.94f32, 0.90f32, 0.84f32, 1.0f32],
+            chain_hops: 0u32,
+            chain_hops_perfect: 0u32,
+            chain_range: 0.0f32,
+            sfx_cue: SFX_ARROW_RIME,
+        }
+    } else {
+        // 1: Starlight (Pierce) — radiant alabaster-ivory & warm sunlight-gold (#FFF4D6)
+        ArrowSpecV6 {
+            kind: ARROW_STARLIGHT,
+            max_charges: 0u32, // infinite
+            pellet_count: 1u32,
+            pellet_perfect: 1u32,
+            pierce_base: 8u32,
+            pierce_perfect: 14u32,
+            status_kind: BOW_STATUS_NONE,
+            hard_focus_cost: 0u32,
+            draw_time: 0.50f32,
+            cooldown: 0.0f32,
+            focus_cost: 0.0f32,
+            focus_gen_perfect: 10.0f32,
+            speed_min: 28.0f32,
+            speed_full: 96.0f32,
+            speed_perfect: 110.0f32,
+            gravity: 14.5f32,
+            dmg_min: 35.0f32,
+            dmg_full: 100.0f32,
+            dmg_perfect: 135.0f32,
+            aoe_dmg: 0.0f32,
+            aoe_dmg_perfect: 0.0f32,
+            aoe_radius: 0.0f32,
+            aoe_radius_perfect: 0.0f32,
+            shock_radius: 0.0f32,
+            status_dur_s: 0.0f32,
+            status_dur_perfect_s: 0.0f32,
+            status_dps: 0.0f32,
+            knockback: 7.0f32,
+            tint_rgba: [1.00f32, 0.96f32, 0.84f32, 1.0f32],
+            chain_hops: 0u32,
+            chain_hops_perfect: 0u32,
+            chain_range: 0.0f32,
+            sfx_cue: SFX_ARROW_STARLIGHT,
+        }
+    }
+}
+
+/// Effective draw time (seconds) after Archer's Tempo stacks (0..3 -> up to -36%).
+pub fn arrow_draw_time_v6(kind: u32, tempo_stacks: u32) -> f32 {
+    let sp: ArrowSpecV6 = arrow_spec_v6(kind)
+    let st: u32 = if tempo_stacks > RPG_TEMPO_MAX_STACKS { RPG_TEMPO_MAX_STACKS } else { tempo_stacks }
+    let mult: f32 = 1.0f32 - st.to_f32() * RPG_TEMPO_PER_STACK
+    sp.draw_time * mult
+}
+
+/// Universal 220 ms Perfect Draw window with 40 ms pre-full coyote grace on all 6 arrows.
+pub fn is_perfect_draw_v6(kind: u32, draw_t: f32, tempo_stacks: u32) -> bool {
+    let dt_full: f32 = arrow_draw_time_v6(kind, tempo_stacks)
+    draw_t >= dt_full - RPG_PERFECT_COYOTE_S && draw_t <= dt_full + RPG_PERFECT_WINDOW_S
+}
+
+// ============================================================================
+// 9. Elemental Combo Resolver (64 B = 16 x 4 B)
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct ElemComboSpec {
+    pub id: u32,            // ELEM_COMBO_*
+    pub primer: u32,        // ELEM_PRIMER_*
+    pub detonator: u32,     // ARROW_*
+    pub status_out: u32,    // BOW_STATUS_*
+    pub damage: f32,        // burst damage (or per-tick for ELEM_FLAG_ZONE_DOT)
+    pub radius: f32,        // meters
+    pub impulse: f32,       // m/s knockback
+    pub duration_s: f32,    // lingering zone / status duration
+    pub tick_s: f32,        // DoT interval (0 for instant burst)
+    pub hitstop_s: f32,     // recommended hitstop seconds
+    pub crit_mult: f32,     // 1.0 unless crit-amplifying (e.g. Brittle Crit)
+    pub focus_bonus: f32,   // Focus rewarded on trigger
+    pub sub_count: u32,     // e.g. zaps, refracted bolts, lances, ignited arrows
+    pub sfx_cue: u32,       // SFX_*
+    pub flags: u32,         // ELEM_FLAG_*
+    pub pad0: u32,
+}
+
+pub fn zero_elem_combo() -> ElemComboSpec {
+    ElemComboSpec {
+        id: ELEM_COMBO_NONE,
+        primer: ELEM_PRIMER_NONE,
+        detonator: ARROW_STARLIGHT,
+        status_out: BOW_STATUS_NONE,
+        damage: 0.0f32,
+        radius: 0.0f32,
+        impulse: 0.0f32,
+        duration_s: 0.0f32,
+        tick_s: 0.0f32,
+        hitstop_s: 0.0f32,
+        crit_mult: 1.0f32,
+        focus_bonus: 0.0f32,
+        sub_count: 0u32,
+        sfx_cue: SFX_NONE,
+        flags: 0u32,
+        pad0: 0u32,
+    }
+}
+
+/// Resolves a 2-element (primer + detonator) or water-chemistry combo.
+/// Order-independent for non-Vortex symmetric pairs where natural; Vortex always acts as primer.
+pub fn resolve_elemental_combo(primer: u32, detonator: u32, in_water: bool) -> ElemComboSpec {
+    // 1. Vortex-primed hero detonations (highest priority).
+    if primer == ELEM_PRIMER_VORTEX {
+        if detonator == ARROW_STARLIGHT {
+            // Vortex + Pierce = Supernova
+            return ElemComboSpec {
+                id: ELEM_COMBO_SUPERNOVA, primer: primer, detonator: detonator,
+                status_out: BOW_STATUS_NONE,
+                damage: 270.0f32, radius: 16.0f32, impulse: 28.0f32,
+                duration_s: 0.0f32, tick_s: 0.0f32, hitstop_s: 0.032f32,
+                crit_mult: 1.0f32, focus_bonus: 10.0f32,
+                sub_count: 0u32, sfx_cue: SFX_SUPERNOVA, flags: 0u32, pad0: 0u32,
+            }
+        }
+        if detonator == ARROW_SOLAR {
+            // Vortex + Solar = Solar Collapse
+            return ElemComboSpec {
+                id: ELEM_COMBO_SOLAR_COLLAPSE, primer: primer, detonator: detonator,
+                status_out: BOW_STATUS_BURN,
+                damage: 420.0f32, radius: 24.0f32, impulse: 34.0f32,
+                duration_s: 3.5f32, tick_s: 0.0f32, hitstop_s: 0.048f32,
+                crit_mult: 1.0f32, focus_bonus: 15.0f32,
+                sub_count: 0u32, sfx_cue: SFX_SOLAR_COLLAPSE, flags: 0u32, pad0: 0u32,
+            }
+        }
+        if detonator == ARROW_STORM {
+            // Vortex + Storm = Tempest Maelstrom
+            return ElemComboSpec {
+                id: ELEM_COMBO_TEMPEST_MAELSTROM, primer: primer, detonator: detonator,
+                status_out: BOW_STATUS_SHOCK,
+                damage: 240.0f32, radius: 22.0f32, impulse: 18.0f32,
+                duration_s: 0.40f32, tick_s: 0.25f32, hitstop_s: 0.036f32,
+                crit_mult: 1.0f32, focus_bonus: 12.0f32,
+                sub_count: 18u32, sfx_cue: SFX_COMBO_GEN, flags: ELEM_FLAG_ZONE_DOT, pad0: 0u32,
+            }
+        }
+        if detonator == ARROW_RIME {
+            // Vortex + Rime = Cryo-Well
+            return ElemComboSpec {
+                id: ELEM_COMBO_CRYO_WELL, primer: primer, detonator: detonator,
+                status_out: BOW_STATUS_FROZEN,
+                damage: 160.0f32, radius: 20.0f32, impulse: 10.0f32,
+                duration_s: 2.75f32, tick_s: 0.0f32, hitstop_s: 0.036f32,
+                crit_mult: 1.0f32, focus_bonus: 10.0f32,
+                sub_count: 24u32, sfx_cue: SFX_COMBO_GEN, flags: ELEM_FLAG_SLOW, pad0: 0u32,
+            }
+        }
+        if detonator == ARROW_GALE {
+            // Vortex + Gale = Maelstrom tornado
+            return ElemComboSpec {
+                id: ELEM_COMBO_MAELSTROM, primer: primer, detonator: detonator,
+                status_out: BOW_STATUS_GALE,
+                damage: 140.0f32, radius: 18.0f32, impulse: 20.0f32,
+                duration_s: 3.0f32, tick_s: 0.50f32, hitstop_s: 0.024f32,
+                crit_mult: 1.0f32, focus_bonus: 8.0f32,
+                sub_count: 0u32, sfx_cue: SFX_COMBO_GEN, flags: ELEM_FLAG_ZONE_DOT, pad0: 0u32,
+            }
+        }
+    }
+
+    // 2. Rime-primed shatters (and Solar -> Rime thermal inversion).
+    if (primer == ELEM_PRIMER_RIME && detonator == ARROW_SOLAR)
+        || (primer == ELEM_PRIMER_SOLAR && detonator == ARROW_RIME)
+    {
+        // Rime + Solar = Thermal Shatter (2.0x Solar + steam slow)
+        return ElemComboSpec {
+            id: ELEM_COMBO_THERMAL_SHATTER, primer: primer, detonator: detonator,
+            status_out: BOW_STATUS_NONE,
+            damage: 440.0f32, radius: 14.0f32, impulse: 22.0f32,
+            duration_s: 3.5f32, tick_s: 0.0f32, hitstop_s: 0.032f32,
+            crit_mult: 1.35f32, focus_bonus: 10.0f32,
+            sub_count: 0u32, sfx_cue: SFX_COMBO_GEN, flags: ELEM_FLAG_SLOW, pad0: 0u32,
+        }
+    }
+    if primer == ELEM_PRIMER_RIME && detonator == ARROW_STARLIGHT {
+        // Rime + Pierce = Brittle Crit (shatter + 3 refracted bolts)
+        return ElemComboSpec {
+            id: ELEM_COMBO_BRITTLE_CRIT, primer: primer, detonator: detonator,
+            status_out: BOW_STATUS_NONE,
+            damage: 180.0f32, radius: 4.5f32, impulse: 12.0f32,
+            duration_s: 0.0f32, tick_s: 0.0f32, hitstop_s: 0.024f32,
+            crit_mult: 2.0f32, focus_bonus: 8.0f32,
+            sub_count: 3u32, sfx_cue: SFX_CRIT_PING, flags: ELEM_FLAG_CRIT, pad0: 0u32,
+        }
+    }
+    if (primer == ELEM_PRIMER_RIME && detonator == ARROW_STORM)
+        || (primer == ELEM_PRIMER_STORM && detonator == ARROW_RIME)
+    {
+        return ElemComboSpec {
+            id: ELEM_COMBO_SUPERCONDUCT, primer: primer, detonator: detonator,
+            status_out: BOW_STATUS_SHOCK,
+            damage: 130.0f32, radius: 13.0f32, impulse: 10.0f32,
+            duration_s: 4.0f32, tick_s: 0.0f32, hitstop_s: 0.024f32,
+            crit_mult: 1.0f32, focus_bonus: 8.0f32,
+            sub_count: 10u32, sfx_cue: SFX_COMBO_GEN, flags: ELEM_FLAG_ARMOR_STRIP, pad0: 0u32,
+        }
+    }
+
+    // 3. Solar + Gale / Solar + Storm.
+    if (primer == ELEM_PRIMER_SOLAR && detonator == ARROW_GALE)
+        || (primer == ELEM_PRIMER_GALE && detonator == ARROW_SOLAR)
+    {
+        return ElemComboSpec {
+            id: ELEM_COMBO_FIRESTORM_FAN, primer: primer, detonator: detonator,
+            status_out: BOW_STATUS_BURN,
+            damage: 45.0f32, radius: 4.0f32, impulse: 8.0f32,
+            duration_s: 3.0f32, tick_s: 0.0f32, hitstop_s: 0.016f32,
+            crit_mult: 1.0f32, focus_bonus: 6.0f32,
+            sub_count: 7u32, sfx_cue: SFX_COMBO_GEN, flags: ELEM_FLAG_IGNITE_FAN, pad0: 0u32,
+        }
+    }
+    if (primer == ELEM_PRIMER_SOLAR && detonator == ARROW_STORM)
+        || (primer == ELEM_PRIMER_STORM && detonator == ARROW_SOLAR)
+    {
+        return ElemComboSpec {
+            id: ELEM_COMBO_PLASMA_OVERLOAD, primer: primer, detonator: detonator,
+            status_out: BOW_STATUS_SHOCK,
+            damage: 210.0f32, radius: 9.0f32, impulse: 22.0f32,
+            duration_s: 0.45f32, tick_s: 0.0f32, hitstop_s: 0.028f32,
+            crit_mult: 1.0f32, focus_bonus: 8.0f32,
+            sub_count: 8u32, sfx_cue: SFX_COMBO_GEN, flags: 0u32, pad0: 0u32,
+        }
+    }
+
+    // 4. Mirror Tarn / Water chemistry.
+    if in_water || primer == ELEM_PRIMER_WATER {
+        if detonator == ARROW_STORM {
+            // Storm + Water = Electrified Tarn (5 s, 45 dmg / 0.35 s)
+            return ElemComboSpec {
+                id: ELEM_COMBO_ELECTRIFIED_TARN, primer: ELEM_PRIMER_WATER, detonator: detonator,
+                status_out: BOW_STATUS_SHOCK,
+                damage: 45.0f32, radius: POND_R, impulse: 4.0f32,
+                duration_s: 5.0f32, tick_s: 0.35f32, hitstop_s: 0.024f32,
+                crit_mult: 1.0f32, focus_bonus: 10.0f32,
+                sub_count: 14u32, sfx_cue: SFX_WATER_SHOCK, flags: ELEM_FLAG_ZONE_DOT, pad0: 0u32,
+            }
+        }
+        if detonator == ARROW_RIME {
+            return ElemComboSpec {
+                id: ELEM_COMBO_MIRROR_ICE, primer: ELEM_PRIMER_WATER, detonator: detonator,
+                status_out: BOW_STATUS_FROZEN,
+                damage: 95.0f32, radius: RIME_WET_RADIUS_V6, impulse: 0.0f32,
+                duration_s: 6.0f32, tick_s: 0.0f32, hitstop_s: 0.020f32,
+                crit_mult: 1.0f32, focus_bonus: 6.0f32,
+                sub_count: 0u32, sfx_cue: SFX_ARROW_RIME, flags: ELEM_FLAG_SLOW, pad0: 0u32,
+            }
+        }
+        if detonator == ARROW_SOLAR {
+            return ElemComboSpec {
+                id: ELEM_COMBO_GEYSER_BOIL, primer: ELEM_PRIMER_WATER, detonator: detonator,
+                status_out: BOW_STATUS_BURN,
+                damage: 160.0f32, radius: 12.0f32, impulse: 16.0f32,
+                duration_s: 3.5f32, tick_s: 0.0f32, hitstop_s: 0.020f32,
+                crit_mult: 1.0f32, focus_bonus: 6.0f32,
+                sub_count: 0u32, sfx_cue: SFX_COMBO_GEN, flags: ELEM_FLAG_SLOW, pad0: 0u32,
+            }
+        }
+    }
+
+    zero_elem_combo()
+}
+
+/// Maps a packed enemy `BOW_STATUS_*` (plus vortex/water context) into `resolve_elemental_combo`.
+pub fn resolve_status_combo(
+    status_kind: u32,
+    arrow_kind: u32,
+    in_vortex: bool,
+    in_water: bool,
+) -> ElemComboSpec {
+    let primer: u32 = if in_vortex {
+        ELEM_PRIMER_VORTEX
+    } else if status_kind == BOW_STATUS_BURN {
+        ELEM_PRIMER_SOLAR
+    } else if status_kind == BOW_STATUS_SHOCK {
+        ELEM_PRIMER_STORM
+    } else if status_kind == BOW_STATUS_RIME || status_kind == BOW_STATUS_FROZEN {
+        ELEM_PRIMER_RIME
+    } else if status_kind == BOW_STATUS_GALE {
+        ELEM_PRIMER_GALE
+    } else if in_water {
+        ELEM_PRIMER_WATER
+    } else {
+        ELEM_PRIMER_NONE
+    }
+    resolve_elemental_combo(primer, arrow_kind, in_water)
+}
+
+/// Resolves 3-step Grand Combos (Vortex -> Rime -> Solar, Vortex -> Storm -> Gale).
+pub fn resolve_grand_combo(first: u32, second: u32, third: u32) -> ElemComboSpec {
+    if first == ARROW_VORTEX && second == ARROW_RIME && third == ARROW_SOLAR {
+        return ElemComboSpec {
+            id: ELEM_COMBO_ABSOLUTE_NOVA, primer: ELEM_PRIMER_VORTEX, detonator: ARROW_SOLAR,
+            status_out: BOW_STATUS_BURN,
+            damage: 640.0f32, radius: 26.0f32, impulse: 40.0f32,
+            duration_s: 4.0f32, tick_s: 0.0f32, hitstop_s: 0.056f32,
+            crit_mult: 1.5f32, focus_bonus: 20.0f32,
+            sub_count: 24u32, sfx_cue: SFX_SOLAR_COLLAPSE, flags: ELEM_FLAG_GRAND, pad0: 0u32,
+        }
+    }
+    if first == ARROW_VORTEX && second == ARROW_STORM && third == ARROW_GALE {
+        return ElemComboSpec {
+            id: ELEM_COMBO_HELION_TEMPEST, primer: ELEM_PRIMER_VORTEX, detonator: ARROW_GALE,
+            status_out: BOW_STATUS_SHOCK,
+            damage: 380.0f32, radius: 22.0f32, impulse: 26.0f32,
+            duration_s: 3.5f32, tick_s: 0.25f32, hitstop_s: 0.044f32,
+            crit_mult: 1.0f32, focus_bonus: 20.0f32,
+            sub_count: 24u32, sfx_cue: SFX_SUPERNOVA,
+            flags: ELEM_FLAG_GRAND | ELEM_FLAG_ZONE_DOT, pad0: 0u32,
+        }
+    }
+    zero_elem_combo()
+}
+
+// ============================================================================
+// 10. BowPopup[32] Floating Damage / Crit Ring (1040 B)
+// ============================================================================
+
+pub fn zero_popup() -> BowPopup {
+    BowPopup {
+        px: 0.0f32, py: 0.0f32, pz: 0.0f32, age: 0.0f32,
+        ttl: 0.0f32, value: 0u32, kind: POPUP_KIND_NONE, meta: 0u32,
+    }
+}
+
+pub fn pack_popup_meta(affinity: u32, flags: u32, count: u32, scale_q8: u32) -> u32 {
+    let a: u32 = affinity & POPUP_AFFINITY_MASK
+    let f: u32 = flags & POPUP_FLAGS_MASK
+    let c: u32 = if count > POPUP_COUNT_MASK { POPUP_COUNT_MASK } else { count }
+    let s: u32 = if scale_q8 > POPUP_SCALE_MASK { POPUP_SCALE_MASK } else { scale_q8 }
+    (a << POPUP_AFFINITY_SHIFT)
+        | (f << POPUP_FLAGS_SHIFT)
+        | (c << POPUP_COUNT_SHIFT)
+        | (s << POPUP_SCALE_SHIFT)
+}
+
+pub fn popup_meta_affinity(meta: u32) -> u32 { (meta >> POPUP_AFFINITY_SHIFT) & POPUP_AFFINITY_MASK }
+pub fn popup_meta_flags(meta: u32) -> u32 { (meta >> POPUP_FLAGS_SHIFT) & POPUP_FLAGS_MASK }
+pub fn popup_meta_count(meta: u32) -> u32 { (meta >> POPUP_COUNT_SHIFT) & POPUP_COUNT_MASK }
+pub fn popup_meta_scale_q8(meta: u32) -> u32 { (meta >> POPUP_SCALE_SHIFT) & POPUP_SCALE_MASK }
+
+@repr(C, nopad) @derive(Copy)
+pub struct PopupRing {
+    pub items: [BowPopup; 32],
+    pub cursor: u32,
+    pub active_count: u32,
+    pub total_pushed: u32,
+    pub pad0: u32,
+}
+
+pub fn PopupRing.init() -> PopupRing {
+    PopupRing {
+        items: [zero_popup(); 32],
+        cursor: 0u32,
+        active_count: 0u32,
+        total_pushed: 0u32,
+        pad0: 0u32,
+    }
+}
+
+pub fn PopupRing.clear(mut r: PopupRing) {
+    r.items = [zero_popup(); 32]
+    r.cursor = 0u32
+    r.active_count = 0u32
+}
+
+/// Pushes a popup into the 32-slot ring. Coalesces rapid nearby DAMAGE / FREED popups
+/// (within 0.12 s and 8.0 m, matching kind & affinity) into one tally to keep 100k AoE readable.
+/// Returns the slot index written.
+pub fn PopupRing.push(
+    mut r: PopupRing,
+    px: f32, py: f32, pz: f32,
+    kind: u32,
+    value: u32,
+    affinity: u32,
+    flags: u32,
+    count: u32,
+    scale_q8: u32,
+    ttl: f32,
+) -> u32 {
+    if kind == POPUP_KIND_NONE { return BOW_INDEX_NONE }
+    let cnt_in: u32 = if count == 0u32 { 1u32 } else { count }
+    let aff: u32 = affinity & POPUP_AFFINITY_MASK
+
+    if kind == POPUP_KIND_DAMAGE || kind == POPUP_KIND_FREED {
+        let r2: f32 = RPG_POPUP_COALESCE_R * RPG_POPUP_COALESCE_R
+        let i: u32 = 0u32
+        while i < BOW_MAX_POPUPS {
+            let cur: BowPopup = r.items[i.to_u64()]
+            if cur.kind == kind && cur.age <= RPG_POPUP_COALESCE_S && popup_meta_affinity(cur.meta) == aff {
+                let dx: f32 = cur.px - px
+                let dy: f32 = cur.py - py
+                let dz: f32 = cur.pz - pz
+                if dx * dx + dy * dy + dz * dz <= r2 {
+                    let prev_cnt: u32 = popup_meta_count(cur.meta)
+                    let new_cnt: u32 = rpg_sat_add_u32(prev_cnt, cnt_in)
+                    let new_flags: u32 = popup_meta_flags(cur.meta) | flags | POPUP_FLAG_COALESCED
+                    let prev_sc: u32 = popup_meta_scale_q8(cur.meta)
+                    let new_sc: u32 = if scale_q8 > prev_sc { scale_q8 } else { prev_sc }
+                    cur.value = rpg_sat_add_u32(cur.value, value)
+                    cur.age = 0.0f32
+                    cur.ttl = rpg_max_f32(cur.ttl, ttl)
+                    cur.meta = pack_popup_meta(aff, new_flags, new_cnt, new_sc)
+                    r.items[i.to_u64()] = cur
+                    r.total_pushed = rpg_sat_add_u32(r.total_pushed, 1u32)
+                    return i
+                }
+            }
+            i += 1u32
+        }
+    }
+
+    let slot: u32 = r.cursor % BOW_MAX_POPUPS
+    let was_empty: bool = r.items[slot.to_u64()].kind == POPUP_KIND_NONE
+    r.items[slot.to_u64()] = BowPopup {
+        px: px, py: py, pz: pz,
+        age: 0.0f32,
+        ttl: if ttl > 0.05f32 { ttl } else { RPG_POPUP_TTL_DMG },
+        value: value,
+        kind: kind,
+        meta: pack_popup_meta(aff, flags, cnt_in, scale_q8),
+    }
+    r.cursor = (slot + 1u32) % BOW_MAX_POPUPS
+    if was_empty && r.active_count < BOW_MAX_POPUPS {
+        r.active_count += 1u32
+    }
+    r.total_pushed = rpg_sat_add_u32(r.total_pushed, 1u32)
+    slot
+}
+
+pub fn PopupRing.push_damage(mut r: PopupRing, px: f32, py: f32, pz: f32, dmg: u32, affinity: u32, flags: u32) -> u32 {
+    PopupRing.push(mut r, px, py, pz, POPUP_KIND_DAMAGE, dmg, affinity, flags, 1u32, 128u32, RPG_POPUP_TTL_DMG)
+}
+
+pub fn PopupRing.push_crit(mut r: PopupRing, px: f32, py: f32, pz: f32, dmg: u32, affinity: u32, flags: u32) -> u32 {
+    PopupRing.push(mut r, px, py, pz, POPUP_KIND_CRIT, dmg, affinity, flags, 1u32, 176u32, RPG_POPUP_TTL_CRIT)
+}
+
+pub fn PopupRing.push_combo(mut r: PopupRing, px: f32, py: f32, pz: f32, combo_id: u32, affinity: u32) -> u32 {
+    PopupRing.push(mut r, px, py, pz, POPUP_KIND_COMBO, combo_id, affinity, 0u32, 1u32, 208u32, RPG_POPUP_TTL_COMBO)
+}
+
+pub fn PopupRing.push_freed(mut r: PopupRing, px: f32, py: f32, pz: f32, count: u32, affinity: u32) -> u32 {
+    PopupRing.push(mut r, px, py, pz, POPUP_KIND_FREED, count, affinity, 0u32, count, 144u32, RPG_POPUP_TTL_CRIT)
+}
+
+pub fn PopupRing.push_heal(mut r: PopupRing, px: f32, py: f32, pz: f32, amount: u32) -> u32 {
+    PopupRing.push(mut r, px, py, pz, POPUP_KIND_HEAL, amount, ARROW_STARLIGHT, 0u32, 1u32, 136u32, RPG_POPUP_TTL_HEAL)
+}
+
+pub fn PopupRing.push_immune(mut r: PopupRing, px: f32, py: f32, pz: f32) -> u32 {
+    PopupRing.push(mut r, px, py, pz, POPUP_KIND_IMMUNE, 0u32, ARROW_VORTEX, 0u32, 1u32, 128u32, RPG_POPUP_TTL_DMG)
+}
+
+/// Advances popup lifetimes and gentle upward drift on real time (`dt_real`).
+pub fn PopupRing.step(mut r: PopupRing, dt_real_in: f32) {
+    let dt: f32 = dt_real_in.clamp(0.0f32, 0.25f32)
+    let alive: u32 = 0u32
+    let i: u32 = 0u32
+    while i < BOW_MAX_POPUPS {
+        let p: BowPopup = r.items[i.to_u64()]
+        if p.kind != POPUP_KIND_NONE {
+            p.age = p.age + dt
+            if p.age >= p.ttl {
+                p.kind = POPUP_KIND_NONE
+                p.age = 0.0f32
+            } else {
+                let frac: f32 = p.age / p.ttl
+                let rise: f32 = RPG_POPUP_RISE_MPS * (1.0f32 - 0.65f32 * frac)
+                p.py = p.py + rise * dt
+                alive += 1u32
+            }
+            r.items[i.to_u64()] = p
+        }
+        i += 1u32
+    }
+    r.active_count = alive
+}
+
+// ============================================================================
+// 11. Result / Output Structs (all @repr(C, nopad), % 16 == 0)
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct DamageResult { // 32 B
+    pub applied: f32,
+    pub hp_after: f32,
+    pub rel_angle: f32,
+    pub trauma_add: f32,
+    pub blocked_iframe: u32,
+    pub osp_triggered: u32,
+    pub lethal: u32,
+    pub vignette_slot: u32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct DashBurst { // 32 B
+    pub started: u32,
+    pub charges_left: u32,
+    pub vx: f32,
+    pub vz: f32,
+    pub iframes_s: f32,
+    pub fov_kick_deg: f32,
+    pub roll_rad: f32,
+    pub pad0: u32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct ShotResultV6 { // 64 B
+    pub fired: u32,
+    pub kind: u32,
+    pub perfect: u32,
+    pub low_focus: u32,
+    pub count: u32,
+    pub pierce: u32,
+    pub status_kind: u32,
+    pub chain_hops: u32,
+    pub draw: f32,
+    pub potency: f32,
+    pub speed: f32,
+    pub gravity: f32,
+    pub damage: f32,
+    pub aoe_damage: f32,
+    pub aoe_radius: f32,
+    pub status_dur_s: f32,
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct RpgStepOut { // 32 B
+    pub world_time_scale: f32,
+    pub draw_time_scale: f32,
+    pub grav_mult: f32,
+    pub max_sink_vy: f32,
+    pub fov_target_deg: f32,
+    pub focus_active: u32,
+    pub dash_active: u32,
+    pub dash_just_ended: u32,
+}
+
+// ============================================================================
+// 12. PlayerRpg State
+// ============================================================================
+
+@repr(C, nopad) @derive(Copy)
+pub struct PlayerRpg {
+    // Vitals (12 x 4 B)
+    pub hp: f32,
+    pub max_hp: f32,
+    pub hp_trail: f32,
+    pub hp_trail_hold_s: f32,
+    pub relic_hp_bonus: f32,
+    pub relic_focus_bonus: f32,
+    pub hp_regen_bonus: f32,
+    pub safe_timer_s: f32,
+    pub iframe_s: f32,
+    pub osp_cd_s: f32,
+    pub trauma: f32,
+    pub shrines_lit: u32,
+
+    // Focus & Mid-Air Focus-Time (8 x 4 B)
+    pub focus: f32,
+    pub max_focus: f32,
+    pub focus_time_blend: f32,
+    pub focus_active: u32,
+    pub focus_exhausted: u32,
+    pub god_mode: u32,
+    pub deaths: u32,
+    pub hits_taken: u32,
+
+    // Gale-Dash (12 x 4 B)
+    pub dash_charges: u32,
+    pub dash_max_charges: u32,
+    pub dash_cd_s: f32,
+    pub dash_timer_s: f32,
+    pub dash_buffer_s: f32,
+    pub dash_vx: f32,
+    pub dash_vz: f32,
+    pub cam_roll: f32,
+    pub air_grace_s: f32,
+    pub was_airborne: u32,
+    pub tempo_stacks: u32,
+    pub tempo_timer_s: f32,
+
+    // 4-slot directional damage-vignette ring (12 x 4 B)
+    pub dmg_dir: [f32; 4],
+    pub dmg_alpha: [f32; 4],
+    pub dmg_cursor: u32,
+    pub active_arrow: u32,
+    pub unlocked_mask: u32,
+    pub perfect_draws: u32,
+
+    // 6-affinity quiver charges & cooldowns (20 x 4 B)
+    pub arrow_charges: [u32; 6],
+    pub arrow_cd_s: [f32; 6],
+    pub arrow_flash_s: [f32; 6],
+    pub osp_triggers: u32,
+    pub pad0: u32,
+
+    // Floating damage/crit popup ring (32 slots)
+    pub popups: PopupRing,
+}
+
+pub fn PlayerRpg.init() -> PlayerRpg {
+    PlayerRpg {
+        hp: RPG_BASE_MAX_HP,
+        max_hp: RPG_BASE_MAX_HP,
+        hp_trail: RPG_BASE_MAX_HP,
+        hp_trail_hold_s: 0.0f32,
+        relic_hp_bonus: 0.0f32,
+        relic_focus_bonus: 0.0f32,
+        hp_regen_bonus: 0.0f32,
+        safe_timer_s: RPG_EMBER_SAFE_DELAY_S,
+        iframe_s: 0.0f32,
+        osp_cd_s: 0.0f32,
+        trauma: 0.0f32,
+        shrines_lit: 0u32,
+
+        focus: RPG_BASE_MAX_FOCUS,
+        max_focus: RPG_BASE_MAX_FOCUS,
+        focus_time_blend: 0.0f32,
+        focus_active: 0u32,
+        focus_exhausted: 0u32,
+        god_mode: 0u32,
+        deaths: 0u32,
+        hits_taken: 0u32,
+
+        dash_charges: RPG_DASH_MAX_CHARGES,
+        dash_max_charges: RPG_DASH_MAX_CHARGES,
+        dash_cd_s: 0.0f32,
+        dash_timer_s: 0.0f32,
+        dash_buffer_s: 0.0f32,
+        dash_vx: 0.0f32,
+        dash_vz: 0.0f32,
+        cam_roll: 0.0f32,
+        air_grace_s: 0.0f32,
+        was_airborne: 0u32,
+        tempo_stacks: 0u32,
+        tempo_timer_s: 0.0f32,
+
+        dmg_dir: [0.0f32; 4],
+        dmg_alpha: [0.0f32; 4],
+        dmg_cursor: 0u32,
+        active_arrow: ARROW_STARLIGHT,
+        unlocked_mask: BOW_ARROW_MASK_ALL,
+        perfect_draws: 0u32,
+
+        arrow_charges: [0u32, 2u32, 1u32, 2u32, 2u32, 1u32],
+        arrow_cd_s: [0.0f32; 6],
+        arrow_flash_s: [0.0f32; 6],
+        osp_triggers: 0u32,
+        pad0: 0u32,
+
+        popups: PopupRing.init(),
+    }
+}
+
+/// Initializes a Story-mode PlayerRpg starting with only Starlight unlocked (or custom mask).
+pub fn PlayerRpg.init_story(initial_unlocked_mask: u32) -> PlayerRpg {
+    let p: PlayerRpg = PlayerRpg.init()
+    p.unlocked_mask = (initial_unlocked_mask | 1u32) & BOW_ARROW_MASK_ALL
+    p
+}
+
+pub fn PlayerRpg.is_alive(p: PlayerRpg) -> bool { p.hp > 0.0f32 }
+
+pub fn PlayerRpg.is_invulnerable(p: PlayerRpg) -> bool {
+    p.iframe_s > 0.0f32 || p.god_mode != 0u32
+}
+
+pub fn PlayerRpg.is_low_hp(p: PlayerRpg) -> bool {
+    p.max_hp > 0.0f32 && p.hp <= p.max_hp * RPG_LOW_HP_FRAC
+}
+
+pub fn PlayerRpg.in_combat(p: PlayerRpg) -> bool {
+    p.safe_timer_s < RPG_COMBAT_HOLD_S
+}
+
+/// Recomputes max HP (100 + 15/shrine + relics) and max Focus (100 + relics).
+/// Any positive increase in max HP / Focus is also granted to current HP / Focus.
+pub fn PlayerRpg.set_bonuses(
+    mut p: PlayerRpg,
+    shrines_lit: u32,
+    relic_hp_bonus: f32,
+    relic_focus_bonus: f32,
+) {
+    let sh: u32 = if shrines_lit > BOW_MAX_SHRINES { BOW_MAX_SHRINES } else { shrines_lit }
+    p.shrines_lit = sh
+    p.relic_hp_bonus = rpg_max_f32(0.0f32, relic_hp_bonus)
+    p.relic_focus_bonus = rpg_max_f32(0.0f32, relic_focus_bonus)
+
+    let new_max_hp: f32 = RPG_BASE_MAX_HP + sh.to_f32() * RPG_HP_PER_SHRINE + p.relic_hp_bonus
+    let hp_gain: f32 = new_max_hp - p.max_hp
+    p.max_hp = new_max_hp
+    if hp_gain > 0.0f32 && p.hp > 0.0f32 {
+        p.hp = p.hp + hp_gain
+    }
+    p.hp = p.hp.clamp(0.0f32, p.max_hp)
+    p.hp_trail = p.hp_trail.clamp(p.hp, p.max_hp)
+
+    let new_max_focus: f32 = RPG_BASE_MAX_FOCUS + p.relic_focus_bonus
+    let f_gain: f32 = new_max_focus - p.max_focus
+    p.max_focus = new_max_focus
+    if f_gain > 0.0f32 {
+        p.focus = p.focus + f_gain
+    }
+    p.focus = p.focus.clamp(0.0f32, p.max_focus)
+}
+
+pub fn PlayerRpg.heal(mut p: PlayerRpg, amount: f32) -> f32 {
+    if amount <= 0.0f32 || p.hp <= 0.0f32 { return 0.0f32 }
+    let prev: f32 = p.hp
+    p.hp = rpg_min_f32(p.max_hp, p.hp + amount)
+    if p.hp_trail < p.hp { p.hp_trail = p.hp }
+    p.hp - prev
+}
+
+pub fn PlayerRpg.heal_frac(mut p: PlayerRpg, frac: f32) -> f32 {
+    PlayerRpg.heal(mut p, p.max_hp * frac.clamp(0.0f32, 1.0f32))
+}
+
+pub fn PlayerRpg.respawn(mut p: PlayerRpg) {
+    p.hp = p.max_hp
+    p.hp_trail = p.max_hp
+    p.hp_trail_hold_s = 0.0f32
+    p.focus = p.max_focus
+    p.focus_active = 0u32
+    p.focus_exhausted = 0u32
+    p.focus_time_blend = 0.0f32
+    p.iframe_s = 1.0f32
+    p.osp_cd_s = 0.0f32
+    p.safe_timer_s = RPG_EMBER_SAFE_DELAY_S
+    p.trauma = 0.0f32
+    p.dash_charges = p.dash_max_charges
+    p.dash_cd_s = 0.0f32
+    p.dash_timer_s = 0.0f32
+    p.dash_vx = 0.0f32
+    p.dash_vz = 0.0f32
+    p.cam_roll = 0.0f32
+    p.dmg_dir = [0.0f32; 4]
+    p.dmg_alpha = [0.0f32; 4]
+    p.dmg_cursor = 0u32
+    PlayerRpg.reset_all_cooldowns(mut p)
+}
+
+/// Toggles God Mode; cleanly cancels Focus-Time & Gale-Dash and refills Focus/Dash on exit.
+pub fn PlayerRpg.set_god_mode(mut p: PlayerRpg, enabled: bool) {
+    let want: u32 = if enabled { 1u32 } else { 0u32 }
+    if p.god_mode == want { return }
+    p.god_mode = want
+    p.focus_active = 0u32
+    p.focus_time_blend = 0.0f32
+    p.dash_timer_s = 0.0f32
+    p.dash_vx = 0.0f32
+    p.dash_vz = 0.0f32
+    p.cam_roll = 0.0f32
+    if !enabled {
+        p.focus = p.max_focus
+        p.focus_exhausted = 0u32
+        p.dash_charges = p.dash_max_charges
+        p.dash_cd_s = 0.0f32
+    }
+}
+
+/// Pushes a directional damage arc into the 4-slot vignette ring.
+/// `rel_angle` is in radians: 0 = ahead, +PI/2 = right, -PI/2 = left, ±PI = behind.
+pub fn PlayerRpg.push_damage_vignette(mut p: PlayerRpg, rel_angle_in: f32, strength: f32) -> u32 {
+    let ang: f32 = rpg_wrap_pi(rel_angle_in)
+    let alpha: f32 = strength.clamp(0.25f32, 1.0f32)
+
+    // Merge into an active slot from roughly the same direction.
+    let i: u32 = 0u32
+    while i < RPG_DMG_SLOTS {
+        if p.dmg_alpha[i.to_u64()] > 0.05f32 {
+            let diff: f32 = rpg_wrap_pi(ang - p.dmg_dir[i.to_u64()]).abs()
+            if diff <= RPG_DMG_MERGE_RAD {
+                p.dmg_dir[i.to_u64()] = ang
+                p.dmg_alpha[i.to_u64()] = rpg_max_f32(p.dmg_alpha[i.to_u64()], alpha)
+                return i
+            }
+        }
+        i += 1u32
+    }
+
+    // Prefer a free slot starting from cursor; otherwise overwrite the cursor slot (ring).
+    let k: u32 = 0u32
+    let chosen: u32 = p.dmg_cursor % RPG_DMG_SLOTS
+    while k < RPG_DMG_SLOTS {
+        let idx: u32 = (p.dmg_cursor + k) % RPG_DMG_SLOTS
+        if p.dmg_alpha[idx.to_u64()] <= 0.01f32 {
+            chosen = idx
+            k = RPG_DMG_SLOTS
+        } else {
+            k += 1u32
+        }
+    }
+    p.dmg_dir[chosen.to_u64()] = ang
+    p.dmg_alpha[chosen.to_u64()] = alpha
+    p.dmg_cursor = (chosen + 1u32) % RPG_DMG_SLOTS
+    chosen
+}
+
+/// Computes relative screen-space bearing from player `(px, pz)` facing `yaw` to `(src_x, src_z)`.
+/// Matches `sim.blood` convention: fwd = (sin yaw, -cos yaw), right = (cos yaw, sin yaw).
+pub fn rpg_damage_rel_angle(px: f32, pz: f32, yaw: f32, src_x: f32, src_z: f32) -> f32 {
+    let dx: f32 = src_x - px
+    let dz: f32 = src_z - pz
+    if dx * dx + dz * dz < 0.0001f32 { return 0.0f32 }
+    let sy: f32 = yaw.sin()
+    let cy: f32 = yaw.cos()
+    let fwd: f32 = dx * sy - dz * cy
+    let right: f32 = dx * cy + dz * sy
+    rpg_atan2(right, fwd)
+}
+
+/// Applies incoming damage with 0.65 s i-frames, One-Shot Protection (when HP > 60%),
+/// 4-slot directional vignette, and trauma impulse.
+pub fn PlayerRpg.apply_damage(
+    mut p: PlayerRpg,
+    raw_dmg: f32,
+    px: f32, pz: f32, player_yaw: f32,
+    src_x: f32, src_z: f32,
+) -> DamageResult {
+    let rel: f32 = rpg_damage_rel_angle(px, pz, player_yaw, src_x, src_z)
+    if raw_dmg <= 0.0f32 || p.hp <= 0.0f32 {
+        return DamageResult {
+            applied: 0.0f32, hp_after: p.hp, rel_angle: rel, trauma_add: 0.0f32,
+            blocked_iframe: 0u32, osp_triggered: 0u32, lethal: 0u32, vignette_slot: BOW_INDEX_NONE,
+        }
+    }
+    if PlayerRpg.is_invulnerable(p) {
+        return DamageResult {
+            applied: 0.0f32, hp_after: p.hp, rel_angle: rel, trauma_add: 0.0f32,
+            blocked_iframe: 1u32, osp_triggered: 0u32, lethal: 0u32, vignette_slot: BOW_INDEX_NONE,
+        }
+    }
+
+    let prev_hp: f32 = p.hp
+    let next_hp: f32 = prev_hp - raw_dmg
+    let osp: u32 = 0u32
+    let lethal: u32 = 0u32
+
+    // One-Shot Protection: strictly when HP > 60% of max_hp and off ICD.
+    if next_hp < 1.0f32 && prev_hp > p.max_hp * RPG_OSP_HP_FRAC && p.osp_cd_s <= 0.0f32 {
+        next_hp = 1.0f32
+        osp = 1u32
+        p.osp_cd_s = RPG_OSP_ICD_S
+        p.osp_triggers = rpg_sat_add_u32(p.osp_triggers, 1u32)
+        p.iframe_s = rpg_max_f32(p.iframe_s, RPG_OSP_IFRAMES_S)
+    } else if next_hp <= 0.0f32 {
+        next_hp = 0.0f32
+        lethal = 1u32
+        p.deaths = rpg_sat_add_u32(p.deaths, 1u32)
+        p.focus_active = 0u32
+        p.iframe_s = RPG_HIT_IFRAMES_S
+    } else {
+        p.iframe_s = rpg_max_f32(p.iframe_s, RPG_HIT_IFRAMES_S)
+    }
+
+    let applied: f32 = prev_hp - next_hp
+    p.hp = next_hp
+    p.hp_trail_hold_s = RPG_HP_TRAIL_HOLD_S
+    p.safe_timer_s = 0.0f32
+    p.hits_taken = rpg_sat_add_u32(p.hits_taken, 1u32)
+
+    let frac: f32 = if p.max_hp > 0.0f32 { raw_dmg / p.max_hp } else { 0.5f32 }
+    let vig_str: f32 = (0.45f32 + frac * 1.4f32).clamp(0.45f32, 1.0f32)
+    let slot: u32 = PlayerRpg.push_damage_vignette(mut p, rel, vig_str)
+    let t_add: f32 = if osp != 0u32 { 0.75f32 } else { (0.22f32 + frac * 0.9f32).clamp(0.22f32, 0.70f32) }
+    p.trauma = rpg_min_f32(1.0f32, p.trauma + t_add)
+
+    DamageResult {
+        applied: applied,
+        hp_after: p.hp,
+        rel_angle: rel,
+        trauma_add: t_add,
+        blocked_iframe: 0u32,
+        osp_triggered: osp,
+        lethal: lethal,
+        vignette_slot: slot,
+    }
+}
+
+/// Applies gentle environmental DoT (e.g. Phase 2 floor ash-mist) without granting full hit i-frames.
+pub fn PlayerRpg.apply_dot(mut p: PlayerRpg, dmg: f32) -> f32 {
+    if dmg <= 0.0f32 || p.hp <= 0.0f32 || p.god_mode != 0u32 { return 0.0f32 }
+    let prev: f32 = p.hp
+    p.hp = rpg_max_f32(0.0f32, p.hp - dmg)
+    p.hp_trail_hold_s = RPG_HP_TRAIL_HOLD_S
+    p.safe_timer_s = 0.0f32
+    if p.hp <= 0.0f32 {
+        p.deaths = rpg_sat_add_u32(p.deaths, 1u32)
+        p.focus_active = 0u32
+    }
+    prev - p.hp
+}
+
+// ============================================================================
+// 13. Focus, Gale-Dash & Kill/Crit Hooks
+// ============================================================================
+
+pub fn PlayerRpg.add_focus(mut p: PlayerRpg, amount: f32) {
+    if amount <= 0.0f32 { return }
+    p.focus = rpg_min_f32(p.max_focus, p.focus + amount)
+    if p.focus >= RPG_FOCUS_REENTER_MIN {
+        p.focus_exhausted = 0u32
+    }
+}
+
+pub fn PlayerRpg.try_spend_focus(mut p: PlayerRpg, cost: f32) -> bool {
+    if cost <= 0.0f32 { return true }
+    if p.focus < cost { return false }
+    p.focus = p.focus - cost
+    if p.focus <= 0.001f32 {
+        p.focus = 0.0f32
+        p.focus_exhausted = 1u32
+    }
+    true
+}
+
+pub fn PlayerRpg.can_dash(p: PlayerRpg) -> bool {
+    p.god_mode == 0u32 && p.hp > 0.0f32 && p.dash_charges > 0u32 && p.dash_timer_s <= 0.0f32
+}
+
+/// Triggers a directional Gale-Dash burst with i-frames (1.4 s CD, resets on aerial kill).
+/// If `(wish_x, wish_z)` is near zero, dashes straight along camera forward `(sin yaw, -cos yaw)`.
+pub fn PlayerRpg.try_dash(mut p: PlayerRpg, wish_x: f32, wish_z: f32, yaw: f32) -> DashBurst {
+    if !PlayerRpg.can_dash(p) {
+        return DashBurst {
+            started: 0u32, charges_left: p.dash_charges,
+            vx: 0.0f32, vz: 0.0f32, iframes_s: 0.0f32,
+            fov_kick_deg: 0.0f32, roll_rad: 0.0f32, pad0: 0u32,
+        }
+    }
+    let sy: f32 = yaw.sin()
+    let cy: f32 = yaw.cos()
+    let len2: f32 = wish_x * wish_x + wish_z * wish_z
+    let dx: f32 = if len2 > 0.0001f32 { wish_x / len2.sqrt() } else { sy }
+    let dz: f32 = if len2 > 0.0001f32 { wish_z / len2.sqrt() } else { -cy }
+
+    // Lateral roll relative to camera right = (cos yaw, sin yaw).
+    let lat: f32 = (dx * cy + dz * sy).clamp(-1.0f32, 1.0f32)
+    let roll: f32 = -lat * RPG_DASH_ROLL_RAD
+
+    p.dash_charges -= 1u32
+    if p.dash_cd_s <= 0.0f32 {
+        p.dash_cd_s = RPG_DASH_CD_S
+    }
+    p.dash_timer_s = RPG_DASH_DUR_S
+    p.dash_buffer_s = 0.0f32
+    p.dash_vx = dx * RPG_DASH_SPEED
+    p.dash_vz = dz * RPG_DASH_SPEED
+    p.cam_roll = roll
+    p.iframe_s = rpg_max_f32(p.iframe_s, RPG_DASH_IFRAMES_S)
+
+    DashBurst {
+        started: 1u32,
+        charges_left: p.dash_charges,
+        vx: p.dash_vx,
+        vz: p.dash_vz,
+        iframes_s: RPG_DASH_IFRAMES_S,
+        fov_kick_deg: RPG_DASH_FOV_KICK_DEG,
+        roll_rad: roll,
+        pad0: 0u32,
+    }
+}
+
+/// Immediately resets Gale-Dash cooldown and restores charge(s) on an aerial kill.
+/// Grants +1 charge (or full refill on >= 5 kills or crit/headshot).
+pub fn PlayerRpg.on_aerial_kill(mut p: PlayerRpg, kills: u32, is_crit: bool) {
+    if kills == 0u32 { return }
+    let gain: u32 = if kills >= 5u32 || is_crit { p.dash_max_charges } else { 1u32 }
+    let next: u32 = p.dash_charges + gain
+    p.dash_charges = if next > p.dash_max_charges { p.dash_max_charges } else { next }
+    if p.dash_charges >= p.dash_max_charges {
+        p.dash_cd_s = 0.0f32
+    } else {
+        p.dash_cd_s = RPG_DASH_CD_S
+    }
+    let refund: f32 = if is_crit { RPG_FOCUS_REFUND_CRIT_KILL } else { RPG_FOCUS_REFUND_AIR_KILL }
+    PlayerRpg.add_focus(mut p, refund)
+}
+
+/// General kill hook: respects the 0.25 s land-grace window for F-2 GPU readback aerial kills.
+pub fn PlayerRpg.on_kill(mut p: PlayerRpg, kills: u32, is_airborne: bool, is_crit_or_perfect: bool) {
+    if kills == 0u32 { return }
+    p.safe_timer_s = 0.0f32
+    if is_airborne || p.air_grace_s > 0.0f32 {
+        PlayerRpg.on_aerial_kill(mut p, kills, is_crit_or_perfect)
+    } else if is_crit_or_perfect {
+        PlayerRpg.add_focus(mut p, RPG_FOCUS_REFUND_CRIT_KILL)
+    }
+}
+
+/// Grants 1 stack of Archer's Tempo (-12% draw time, up to 3 stacks for 3.0 s).
+pub fn PlayerRpg.on_crit(mut p: PlayerRpg) {
+    if p.tempo_stacks < RPG_TEMPO_MAX_STACKS {
+        p.tempo_stacks += 1u32
+    }
+    p.tempo_timer_s = RPG_TEMPO_DUR_S
+}
+
+pub fn PlayerRpg.on_jump_pad(mut p: PlayerRpg) {
+    if p.dash_charges < p.dash_max_charges {
+        p.dash_charges += 1u32
+        if p.dash_charges >= p.dash_max_charges { p.dash_cd_s = 0.0f32 }
+    }
+    PlayerRpg.add_focus(mut p, RPG_FOCUS_REFUND_JUMPPAD)
+}
+
+pub fn PlayerRpg.on_orrery_hit(mut p: PlayerRpg) {
+    PlayerRpg.add_focus(mut p, RPG_FOCUS_REFUND_ORRERY)
+}
+
+/// Applies gentle Focus-Time hover to vertical velocity `vy`.
+pub fn PlayerRpg.apply_focus_hover(p: PlayerRpg, vy: f32, gravity: f32, dt_real: f32) -> f32 {
+    let b: f32 = p.focus_time_blend.clamp(0.0f32, 1.0f32)
+    let g_mult: f32 = lerp(1.0f32, RPG_FOCUS_GRAV_MULT, b)
+    let next_vy: f32 = vy - gravity * g_mult * dt_real
+    if b > 0.05f32 && next_vy < RPG_FOCUS_MAX_SINK_VY {
+        lerp(next_vy, RPG_FOCUS_MAX_SINK_VY, b)
+    } else {
+        next_vy
+    }
+}
+
+// ============================================================================
+// 14. Six-Affinity Quiver Management & Firing
+// ============================================================================
+
+pub fn PlayerRpg.unlock_arrow(mut p: PlayerRpg, kind: u32) {
+    if kind >= ARROW_KIND_COUNT_V6 { return }
+    p.unlocked_mask = p.unlocked_mask | (1u32 << kind)
+    let sp: ArrowSpecV6 = arrow_spec_v6(kind)
+    p.arrow_charges[kind.to_u64()] = sp.max_charges
+    p.arrow_cd_s[kind.to_u64()] = 0.0f32
+    p.arrow_flash_s[kind.to_u64()] = RPG_ARROW_FLASH_S
+}
+
+pub fn PlayerRpg.is_arrow_unlocked(p: PlayerRpg, kind: u32) -> bool {
+    kind < ARROW_KIND_COUNT_V6 && (p.unlocked_mask & (1u32 << kind)) != 0u32
+}
+
+pub fn PlayerRpg.select_arrow(mut p: PlayerRpg, kind: u32) -> bool {
+    if !PlayerRpg.is_arrow_unlocked(p, kind) { return false }
+    p.active_arrow = kind
+    true
+}
+
+pub fn PlayerRpg.grant_arrow_charge(mut p: PlayerRpg, kind: u32, count: u32) {
+    if kind >= ARROW_KIND_COUNT_V6 || count == 0u32 { return }
+    let sp: ArrowSpecV6 = arrow_spec_v6(kind)
+    if sp.max_charges == 0u32 { return }
+    let cur: u32 = p.arrow_charges[kind.to_u64()]
+    let next: u32 = if cur + count > sp.max_charges { sp.max_charges } else { cur + count }
+    p.arrow_charges[kind.to_u64()] = next
+    if next >= sp.max_charges { p.arrow_cd_s[kind.to_u64()] = 0.0f32 }
+    p.arrow_flash_s[kind.to_u64()] = RPG_ARROW_FLASH_S
+}
+
+pub fn PlayerRpg.reset_all_cooldowns(mut p: PlayerRpg) {
+    let i: u32 = 0u32
+    while i < ARROW_KIND_COUNT_V6 {
+        let sp: ArrowSpecV6 = arrow_spec_v6(i)
+        p.arrow_charges[i.to_u64()] = sp.max_charges
+        p.arrow_cd_s[i.to_u64()] = 0.0f32
+        i += 1u32
+    }
+    p.dash_charges = p.dash_max_charges
+    p.dash_cd_s = 0.0f32
+}
+
+pub fn PlayerRpg.shave_cooldowns(mut p: PlayerRpg, amount_s: f32) {
+    if amount_s <= 0.0f32 { return }
+    let i: u32 = 0u32
+    while i < ARROW_KIND_COUNT_V6 {
+        let sp: ArrowSpecV6 = arrow_spec_v6(i)
+        if sp.max_charges > 0u32 && p.arrow_charges[i.to_u64()] < sp.max_charges {
+            let rem: f32 = p.arrow_cd_s[i.to_u64()] - amount_s
+            if rem <= 0.0f32 {
+                p.arrow_charges[i.to_u64()] = p.arrow_charges[i.to_u64()] + 1u32
+                p.arrow_flash_s[i.to_u64()] = RPG_ARROW_FLASH_S
+                if p.arrow_charges[i.to_u64()] < sp.max_charges {
+                    p.arrow_cd_s[i.to_u64()] = sp.cooldown + rem
+                    if p.arrow_cd_s[i.to_u64()] < 0.0f32 { p.arrow_cd_s[i.to_u64()] = 0.0f32 }
+                } else {
+                    p.arrow_cd_s[i.to_u64()] = 0.0f32
+                }
+            } else {
+                p.arrow_cd_s[i.to_u64()] = rem
+            }
+        }
+        i += 1u32
+    }
+}
+
+pub fn PlayerRpg.can_fire_arrow(p: PlayerRpg, kind: u32) -> bool {
+    if !PlayerRpg.is_arrow_unlocked(p, kind) { return false }
+    let sp: ArrowSpecV6 = arrow_spec_v6(kind)
+    if sp.max_charges > 0u32 && p.arrow_charges[kind.to_u64()] == 0u32 { return false }
+    if sp.hard_focus_cost != 0u32 && p.focus < sp.focus_cost { return false }
+    true
+}
+
+/// Evaluates and consumes a shot of `kind` held for `draw_t` seconds.
+/// Enforces no-dry-fire (0.65x potency on low Focus, except hard-cost Vortex),
+/// universal 220 ms Perfect Draw (+30% Focus refund, -0.6 s active CDs), and
+/// Focus-Time per-shot Focus cost (18 pt).
+pub fn PlayerRpg.try_fire_arrow(mut p: PlayerRpg, kind: u32, draw_t: f32) -> ShotResultV6 {
+    if !PlayerRpg.can_fire_arrow(p, kind) {
+        return ShotResultV6 {
+            fired: 0u32, kind: kind, perfect: 0u32, low_focus: 0u32,
+            count: 0u32, pierce: 0u32, status_kind: BOW_STATUS_NONE, chain_hops: 0u32,
+            draw: 0.0f32, potency: 0.0f32, speed: 0.0f32, gravity: 0.0f32,
+            damage: 0.0f32, aoe_damage: 0.0f32, aoe_radius: 0.0f32, status_dur_s: 0.0f32,
+        }
+    }
+
+    let sp: ArrowSpecV6 = arrow_spec_v6(kind)
+    let dt_full: f32 = arrow_draw_time_v6(kind, p.tempo_stacks)
+    let d: f32 = (draw_t / dt_full).clamp(0.0f32, 1.0f32)
+    let curve: f32 = rpg_draw_curve_13(d)
+    let perf: bool = is_perfect_draw_v6(kind, draw_t, p.tempo_stacks)
+
+    // Consume charge if limited.
+    if sp.max_charges > 0u32 {
+        p.arrow_charges[kind.to_u64()] = p.arrow_charges[kind.to_u64()] - 1u32
+        if p.arrow_cd_s[kind.to_u64()] <= 0.0f32 {
+            p.arrow_cd_s[kind.to_u64()] = sp.cooldown
+        }
+    }
+
+    // Spend Focus (no dry-fire for soft-cost arrows).
+    let low_f: bool = false
+    let spent: f32 = 0.0f32
+    if sp.focus_cost > 0.0f32 {
+        if p.focus >= sp.focus_cost {
+            p.focus = p.focus - sp.focus_cost
+            spent = sp.focus_cost
+        } else {
+            spent = p.focus
+            p.focus = 0.0f32
+            low_f = true
+        }
+    }
+
+    // Focus-Time per-shot cost (TotK x Tadayori economy).
+    if p.focus_active != 0u32 {
+        p.focus = rpg_max_f32(0.0f32, p.focus - RPG_FOCUS_SHOT_COST)
+    }
+
+    // Perfect Draw rewards: 30% Focus refund, +gen (Starlight +10), -0.6 s active CDs.
+    if perf {
+        p.perfect_draws = rpg_sat_add_u32(p.perfect_draws, 1u32)
+        PlayerRpg.add_focus(mut p, spent * RPG_PERFECT_FOCUS_REFUND + sp.focus_gen_perfect)
+        PlayerRpg.shave_cooldowns(mut p, RPG_PERFECT_CD_SHAVE_S)
+    }
+    if p.focus <= 0.001f32 {
+        p.focus = 0.0f32
+        p.focus_exhausted = 1u32
+    }
+
+    let potency: f32 = if low_f { RPG_LOW_FOCUS_POTENCY } else { 1.0f32 }
+    let pierce: u32 = if kind == ARROW_STARLIGHT {
+        if perf { 14u32 } else if d >= 0.999f32 { 8u32 } else if d >= 0.45f32 { 3u32 } else { 1u32 }
+    } else if perf {
+        sp.pierce_perfect
+    } else {
+        sp.pierce_base
+    }
+    let spd: f32 = if perf { sp.speed_perfect } else { lerp(sp.speed_min, sp.speed_full, curve) }
+    let dmg: f32 = (if perf { sp.dmg_perfect } else { lerp(sp.dmg_min, sp.dmg_full, d) }) * potency
+    let aoe_d: f32 = (if perf { sp.aoe_dmg_perfect } else { sp.aoe_dmg }) * potency
+    let aoe_r: f32 = if perf { sp.aoe_radius_perfect } else { sp.aoe_radius }
+    let dur: f32 = if perf { sp.status_dur_perfect_s } else { sp.status_dur_s }
+
+    ShotResultV6 {
+        fired: 1u32,
+        kind: kind,
+        perfect: if perf { 1u32 } else { 0u32 },
+        low_focus: if low_f { 1u32 } else { 0u32 },
+        count: if perf { sp.pellet_perfect } else { sp.pellet_count },
+        pierce: pierce,
+        status_kind: sp.status_kind,
+        chain_hops: if perf { sp.chain_hops_perfect } else { sp.chain_hops },
+        draw: if perf { 1.0f32 } else { d },
+        potency: potency,
+        speed: spd,
+        gravity: sp.gravity,
+        damage: dmg,
+        aoe_damage: aoe_d,
+        aoe_radius: aoe_r,
+        status_dur_s: dur,
+    }
+}
+
+/// Packs `BowHudState.arrow_meta[kind]` (`chg:8 | max_chg:8 | cd_q8:8 | flags:8`).
+pub fn PlayerRpg.pack_arrow_meta(p: PlayerRpg, kind: u32) -> u32 {
+    if kind >= ARROW_KIND_COUNT_V6 { return 0u32 }
+    let sp: ArrowSpecV6 = arrow_spec_v6(kind)
+    let chg: u32 = p.arrow_charges[kind.to_u64()] & 0xFFu32
+    let mchg: u32 = sp.max_charges & 0xFFu32
+    let cd_frac: f32 = if sp.cooldown > 0.0f32 {
+        (p.arrow_cd_s[kind.to_u64()] / sp.cooldown).clamp(0.0f32, 1.0f32)
+    } else {
+        0.0f32
+    }
+    let cd_q8: u32 = (cd_frac * 255.0f32).floor().to_u32() & 0xFFu32
+    let flags: u32 = 0u32
+    if PlayerRpg.is_arrow_unlocked(p, kind) { flags = flags | AMETA_FLAG_UNLOCKED }
+    if sp.focus_cost > 0.0f32 && p.focus < sp.focus_cost { flags = flags | AMETA_FLAG_LOW_FOCUS }
+    if p.arrow_flash_s[kind.to_u64()] > 0.0f32 { flags = flags | AMETA_FLAG_READY_FLASH }
+    (chg << AMETA_CHG_SHIFT)
+        | (mchg << AMETA_MAX_CHG_SHIFT)
+        | (cd_q8 << AMETA_CD_Q8_SHIFT)
+        | (flags << AMETA_FLAGS_SHIFT)
+}
+
+// ============================================================================
+// 15. Per-Frame Step & HUD Export
+// ============================================================================
+
+/// Steps vitals, regen, i-frames, OSP ICD, 4-slot vignette, Mid-Air Focus-Time,
+/// Gale-Dash, 6-affinity cooldowns (scaled by `cd_rate_mult`, e.g. 2.0 in Boss P3),
+/// and the `BowPopup[32]` ring on real time `dt_real_in`.
+pub fn PlayerRpg.step(
+    mut p: PlayerRpg,
+    dt_real_in: f32,
+    grounded: bool,
+    on_tower: bool,
+    alt_agl: f32,
+    holding_draw: bool,
+    cd_rate_mult: f32,
+) -> RpgStepOut {
+    let dt: f32 = dt_real_in.clamp(0.0f32, 0.25f32)
+    let cd_mult: f32 = cd_rate_mult.clamp(0.0f32, 8.0f32)
+
+    // 1. Timers: i-frames, OSP ICD, safe timer, trauma, Archer's Tempo.
+    if p.iframe_s > 0.0f32 { p.iframe_s = rpg_max_f32(0.0f32, p.iframe_s - dt) }
+    if p.osp_cd_s > 0.0f32 { p.osp_cd_s = rpg_max_f32(0.0f32, p.osp_cd_s - dt) }
+    p.safe_timer_s = rpg_min_f32(999.0f32, p.safe_timer_s + dt)
+    if p.trauma > 0.0f32 { p.trauma = rpg_max_f32(0.0f32, p.trauma - RPG_TRAUMA_DECAY_PER_S * dt) }
+    if p.tempo_timer_s > 0.0f32 {
+        p.tempo_timer_s = p.tempo_timer_s - dt
+        if p.tempo_timer_s <= 0.0f32 {
+            p.tempo_timer_s = 0.0f32
+            p.tempo_stacks = 0u32
+        }
+    }
+
+    // 2. HP trail & Ember Floor regen (+ optional relic regen).
+    if p.hp > 0.0f32 && p.safe_timer_s >= RPG_EMBER_SAFE_DELAY_S {
+        if p.hp < RPG_EMBER_FLOOR_HP {
+            p.hp = rpg_min_f32(RPG_EMBER_FLOOR_HP, p.hp + RPG_EMBER_REGEN_RATE * dt)
+        }
+        if p.hp_regen_bonus > 0.0f32 && p.hp < p.max_hp {
+            p.hp = rpg_min_f32(p.max_hp, p.hp + p.hp_regen_bonus * dt)
+        }
+    }
+    if p.hp_trail < p.hp {
+        p.hp_trail = p.hp
+        p.hp_trail_hold_s = 0.0f32
+    } else if p.hp_trail > p.hp {
+        if p.hp_trail_hold_s > 0.0f32 {
+            p.hp_trail_hold_s = rpg_max_f32(0.0f32, p.hp_trail_hold_s - dt)
+        } else {
+            p.hp_trail = rpg_max_f32(p.hp, p.hp_trail - RPG_HP_TRAIL_RATE * dt)
+        }
+    }
+
+    // 3. 4-slot directional damage-vignette decay (0.85 s).
+    let v_decay: f32 = dt / RPG_DMG_VIGNETTE_DECAY_S
+    let vi: u32 = 0u32
+    while vi < RPG_DMG_SLOTS {
+        if p.dmg_alpha[vi.to_u64()] > 0.0f32 {
+            p.dmg_alpha[vi.to_u64()] = rpg_max_f32(0.0f32, p.dmg_alpha[vi.to_u64()] - v_decay)
+        }
+        vi += 1u32
+    }
+
+    // 4. Airborne grace window (for F-2 readback aerial-kill dash resets).
+    let airborne: bool = !grounded
+    if airborne {
+        p.was_airborne = 1u32
+        p.air_grace_s = RPG_DASH_AIR_GRACE_S
+    } else {
+        if p.air_grace_s > 0.0f32 {
+            p.air_grace_s = rpg_max_f32(0.0f32, p.air_grace_s - dt)
+        }
+        p.was_airborne = 0u32
+    }
+
+    // 5. Mid-Air Focus-Time (0.25x world slow-mo + gentle hover while airborne & holding LMB).
+    let want_focus: bool = p.god_mode == 0u32
+        && p.hp > 0.0f32
+        && airborne
+        && alt_agl > RPG_FOCUS_MIN_AGL
+        && holding_draw
+    let can_focus: bool = if p.focus_active != 0u32 {
+        p.focus > 0.0f32
+    } else if p.focus_exhausted != 0u32 {
+        p.focus >= RPG_FOCUS_REENTER_MIN
+    } else {
+        p.focus >= RPG_FOCUS_ENTER_MIN
+    }
+
+    if want_focus && can_focus {
+        p.focus_active = 1u32
+        p.focus = p.focus - RPG_FOCUS_DRAIN_PER_S * dt
+        if p.focus <= 0.0f32 {
+            p.focus = 0.0f32
+            p.focus_exhausted = 1u32
+            p.focus_active = 0u32
+        }
+    } else {
+        p.focus_active = 0u32
+        let rate: f32 = if grounded {
+            if on_tower { RPG_FOCUS_REGEN_TOWER } else { RPG_FOCUS_REGEN_GROUND }
+        } else {
+            RPG_FOCUS_REGEN_AIR
+        }
+        PlayerRpg.add_focus(mut p, rate * dt)
+    }
+
+    if p.focus_active != 0u32 {
+        p.focus_time_blend = rpg_min_f32(1.0f32, p.focus_time_blend + dt / RPG_FOCUS_RAMP_IN_S)
+    } else {
+        p.focus_time_blend = rpg_max_f32(0.0f32, p.focus_time_blend - dt / RPG_FOCUS_RAMP_OUT_S)
+    }
+
+    // 6. Gale-Dash timer, cooldown & camera roll decay.
+    let dash_ended: u32 = 0u32
+    if p.dash_timer_s > 0.0f32 {
+        p.dash_timer_s = p.dash_timer_s - dt
+        if p.dash_timer_s <= 0.0f32 {
+            p.dash_timer_s = 0.0f32
+            p.dash_vx = 0.0f32
+            p.dash_vz = 0.0f32
+            dash_ended = 1u32
+        }
+    } else {
+        p.cam_roll = p.cam_roll * exp_neg(RPG_DASH_ROLL_DECAY * dt)
+        if p.cam_roll.abs() < 0.0005f32 { p.cam_roll = 0.0f32 }
+    }
+    if p.dash_buffer_s > 0.0f32 {
+        p.dash_buffer_s = rpg_max_f32(0.0f32, p.dash_buffer_s - dt)
+    }
+    if p.dash_charges < p.dash_max_charges {
+        p.dash_cd_s = p.dash_cd_s - dt * cd_mult
+        while p.dash_cd_s <= 0.0f32 && p.dash_charges < p.dash_max_charges {
+            p.dash_charges += 1u32
+            if p.dash_charges < p.dash_max_charges {
+                p.dash_cd_s = p.dash_cd_s + RPG_DASH_CD_S
+            } else {
+                p.dash_cd_s = 0.0f32
+            }
+        }
+    } else {
+        p.dash_cd_s = 0.0f32
+    }
+
+    // 7. 6-affinity arrow cooldowns & ready-flash timers.
+    let ai: u32 = 0u32
+    while ai < ARROW_KIND_COUNT_V6 {
+        if p.arrow_flash_s[ai.to_u64()] > 0.0f32 {
+            p.arrow_flash_s[ai.to_u64()] = rpg_max_f32(0.0f32, p.arrow_flash_s[ai.to_u64()] - dt)
+        }
+        ai += 1u32
+    }
+    PlayerRpg.shave_cooldowns(mut p, dt * cd_mult)
+
+    // 8. Floating damage/crit popup ring.
+    PopupRing.step(mut p.popups, dt)
+
+    let b: f32 = p.focus_time_blend
+    RpgStepOut {
+        world_time_scale: lerp(1.0f32, RPG_FOCUS_TIME_SCALE, b),
+        draw_time_scale: lerp(1.0f32, RPG_FOCUS_DRAW_SCALE, b),
+        grav_mult: lerp(1.0f32, RPG_FOCUS_GRAV_MULT, b),
+        max_sink_vy: if b > 0.05f32 { RPG_FOCUS_MAX_SINK_VY } else { -120.0f32 },
+        fov_target_deg: lerp(RPG_BASE_FOV_DEG, RPG_FOCUS_FOV_DEG, b),
+        focus_active: p.focus_active,
+        dash_active: if p.dash_timer_s > 0.0f32 { 1u32 } else { 0u32 },
+        dash_just_ended: dash_ended,
+    }
+}
+
+/// Copies PlayerRpg fields into the frozen `BowHudState` ABI struct.
+pub fn PlayerRpg.fill_hud(p: PlayerRpg, mut hud: BowHudState) {
+    hud.hp = p.hp
+    hud.max_hp = p.max_hp
+    hud.hp_trail = p.hp_trail
+    hud.focus = p.focus
+    hud.max_focus = p.max_focus
+    hud.focus_time_blend = p.focus_time_blend
+    hud.dash_cd = p.dash_cd_s
+    hud.dash_charges = p.dash_charges
+    hud.cam_roll = p.cam_roll
+    hud.arrow_kind = p.active_arrow
+    hud.unlocked_mask = p.unlocked_mask
+    hud.trauma = p.trauma
+    hud.dmg_dir = p.dmg_dir
+    hud.dmg_alpha = p.dmg_alpha
+    let i: u32 = 0u32
+    while i < ARROW_KIND_COUNT_V6 {
+        hud.arrow_cd_s[i.to_u64()] = p.arrow_cd_s[i.to_u64()]
+        hud.arrow_meta[i.to_u64()] = PlayerRpg.pack_arrow_meta(p, i)
+        i += 1u32
+    }
+    let clear_mask: u32 = HUD_FLAG_GOD_MODE | HUD_FLAG_IN_COMBAT | HUD_FLAG_LOW_HP
+    let f: u32 = hud.hud_flags & (0xFFFF_FFFFu32 ^ clear_mask)
+    if p.god_mode != 0u32 { f = f | HUD_FLAG_GOD_MODE }
+    if PlayerRpg.in_combat(p) { f = f | HUD_FLAG_IN_COMBAT }
+    if PlayerRpg.is_low_hp(p) { f = f | HUD_FLAG_LOW_HP }
+    hud.hud_flags = f
+}
+
+// ============================================================================
+// 16. Unit Tests
+// ============================================================================
+
+@budget(max_heap_allocs: 0)
+priv fn rpg_test_vitals_osp_iframes_vignette() -> bool {
+    let p: PlayerRpg = PlayerRpg.init()
+    if p.hp != 100.0f32 || p.max_hp != 100.0f32 || p.focus != 100.0f32 { return false }
+
+    // Relic & shrine bonuses: 4 shrines (+60) + 25 relic = 185 HP.
+    PlayerRpg.set_bonuses(mut p, 4u32, 25.0f32, 20.0f32)
+    if p.max_hp != 185.0f32 || p.hp != 185.0f32 || p.max_focus != 120.0f32 { return false }
+    PlayerRpg.set_bonuses(mut p, 0u32, 0.0f32, 0.0f32)
+    if p.max_hp != 100.0f32 || p.hp != 100.0f32 { return false }
+
+    // OSP triggers strictly when HP > 60% (e.g. 61 HP taking 200 dmg -> clamped to 1 HP + 0.65 s i-frames).
+    p.hp = 61.0f32
+    let r1: DamageResult = PlayerRpg.apply_damage(mut p, 200.0f32, 0.0f32, 0.0f32, 0.0f32, 10.0f32, 0.0f32)
+    if r1.osp_triggered != 1u32 || r1.lethal != 0u32 || p.hp != 1.0f32 { return false }
+    if (p.iframe_s - 0.65f32).abs() > 0.0001f32 { return false }
+    // Source at +X while facing yaw=0 (fwd=-Z, right=+X) => rel_angle ≈ +PI/2.
+    if (r1.rel_angle - PI * 0.5f32).abs() > 0.05f32 { return false }
+
+    // Blocked during 0.65 s i-frames.
+    let r2: DamageResult = PlayerRpg.apply_damage(mut p, 50.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, -10.0f32)
+    if r2.blocked_iframe != 1u32 || p.hp != 1.0f32 { return false }
+
+    // Step 0.70 s -> i-frames expire; 4-slot vignette decays; Ember Floor waits 5 s.
+    let _o: RpgStepOut = PlayerRpg.step(mut p, 0.25f32, true, false, 0.0f32, false, 1.0f32)
+    let _o2: RpgStepOut = PlayerRpg.step(mut p, 0.25f32, true, false, 0.0f32, false, 1.0f32)
+    let _o3: RpgStepOut = PlayerRpg.step(mut p, 0.20f32, true, false, 0.0f32, false, 1.0f32)
+    if p.iframe_s != 0.0f32 || p.hp != 1.0f32 { return false }
+
+    // Step past 5 s safe delay -> Ember Floor creeps up toward 20 HP.
+    let k: u32 = 0u32
+    while k < 24u32 {
+        let _s: RpgStepOut = PlayerRpg.step(mut p, 0.25f32, true, false, 0.0f32, false, 1.0f32)
+        k += 1u32
+    }
+    if p.hp <= 1.0f32 || p.hp > RPG_EMBER_FLOOR_HP { return false }
+    if p.dmg_alpha[0u64] != 0.0f32 { return false }
+
+    // OSP does NOT trigger at exactly 60% HP even when off ICD.
+    p.osp_cd_s = 0.0f32
+    p.hp = 60.0f32
+    let r3: DamageResult = PlayerRpg.apply_damage(mut p, 200.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 10.0f32)
+    if r3.osp_triggered != 0u32 || r3.lethal != 1u32 || p.hp != 0.0f32 { return false }
+
+    // 4-slot directional vignette fills 4 distinct directions & wraps cleanly on 5th.
+    PlayerRpg.respawn(mut p)
+    let s0: u32 = PlayerRpg.push_damage_vignette(mut p, 0.0f32, 1.0f32)
+    let s1: u32 = PlayerRpg.push_damage_vignette(mut p, 1.5f32, 1.0f32)
+    let s2: u32 = PlayerRpg.push_damage_vignette(mut p, -1.5f32, 1.0f32)
+    let s3: u32 = PlayerRpg.push_damage_vignette(mut p, 3.0f32, 1.0f32)
+    let s_merge: u32 = PlayerRpg.push_damage_vignette(mut p, 0.1f32, 0.9f32)
+    let s4: u32 = PlayerRpg.push_damage_vignette(mut p, 0.8f32, 1.0f32)
+    s0 == 0u32 && s1 == 1u32 && s2 == 2u32 && s3 == 3u32 && s_merge == 0u32 && s4 == 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rpg_test_focus_time_and_dash() -> bool {
+    let p: PlayerRpg = PlayerRpg.init()
+
+    // Airborne > 0.9 m holding LMB ramps Focus-Time to 0.25x and drains Focus smoothly.
+    let i: u32 = 0u32
+    let last: RpgStepOut = PlayerRpg.step(mut p, 0.02f32, false, false, 4.0f32, true, 1.0f32)
+    while i < 10u32 {
+        last = PlayerRpg.step(mut p, 0.02f32, false, false, 4.0f32, true, 1.0f32)
+        i += 1u32
+    }
+    if last.focus_active != 1u32 { return false }
+    if (last.world_time_scale - 0.25f32).abs() > 0.001f32 { return false }
+    if (p.focus - (100.0f32 - 0.22f32 * RPG_FOCUS_DRAIN_PER_S)).abs() > 0.05f32 { return false }
+
+    // Gentle hover clamps terminal sink to -2.2 m/s.
+    let vy: f32 = PlayerRpg.apply_focus_hover(p, -10.0f32, 16.5f32, 0.016f32)
+    if (vy - RPG_FOCUS_MAX_SINK_VY).abs() > 0.01f32 { return false }
+
+    // Exhausting Focus disables Focus-Time until regenerated to >= 25.
+    p.focus = 0.5f32
+    let ex: RpgStepOut = PlayerRpg.step(mut p, 0.10f32, false, false, 4.0f32, true, 1.0f32)
+    if ex.focus_active != 0u32 || p.focus_exhausted != 1u32 { return false }
+    p.focus = 20.0f32
+    let no_re: RpgStepOut = PlayerRpg.step(mut p, 0.05f32, false, false, 4.0f32, true, 1.0f32)
+    if no_re.focus_active != 0u32 { return false }
+    // Grounded on tower regens at 48/s -> crosses 25 and clears exhaustion.
+    let _rg: RpgStepOut = PlayerRpg.step(mut p, 0.20f32, true, true, 0.0f32, false, 1.0f32)
+    if p.focus_exhausted != 0u32 { return false }
+
+    // Gale-Dash: directional burst, i-frames, 1.4 s CD, resets on aerial kill!
+    let db: DashBurst = PlayerRpg.try_dash(mut p, 0.0f32, 0.0f32, 0.0f32)
+    if db.started != 1u32 || (db.vz + RPG_DASH_SPEED).abs() > 0.01f32 { return false }
+    if p.iframe_s < RPG_DASH_IFRAMES_S - 0.0001f32 { return false }
+    if (p.dash_cd_s - 1.40f32).abs() > 0.0001f32 { return false }
+    if p.dash_charges != 1u32 { return false }
+
+    // Aerial kill resets dash CD and restores charge immediately.
+    PlayerRpg.on_aerial_kill(mut p, 1u32, false)
+    if p.dash_charges != 2u32 || p.dash_cd_s != 0.0f32 { return false }
+
+    // Normal cooldown recharge over 1.4 s when no aerial kill.
+    let _end: RpgStepOut = PlayerRpg.step(mut p, 0.20f32, true, false, 0.0f32, false, 1.0f32)
+    let db2: DashBurst = PlayerRpg.try_dash(mut p, 1.0f32, 0.0f32, 0.0f32)
+    if db2.started != 1u32 || (db2.vx - RPG_DASH_SPEED).abs() > 0.01f32 { return false }
+    let t: u32 = 0u32
+    while t < 7u32 {
+        let _st: RpgStepOut = PlayerRpg.step(mut p, 0.20f32, true, false, 0.0f32, false, 1.0f32)
+        t += 1u32
+    }
+    p.dash_charges == 2u32 && p.dash_cd_s == 0.0f32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rpg_test_arrows_combos_and_popups() -> bool {
+    // 1. All 6 ArrowSpecV6 + 40 m Vortex -> Solar Collapse margin >= 1.2 s.
+    let sv: ArrowSpecV6 = arrow_spec_v6(ARROW_VORTEX)
+    let ss: ArrowSpecV6 = arrow_spec_v6(ARROW_SOLAR)
+    let flight_40m: f32 = 40.0f32 / ss.speed_full
+    let margin: f32 = sv.status_dur_s - (ss.draw_time + flight_40m)
+    if margin < 1.20f32 { return false }
+
+    // 2. Art direction guard: no arrow tint is bright blue/cyan (blue must not dominate red).
+    let k: u32 = 0u32
+    while k < ARROW_KIND_COUNT_V6 {
+        let sp: ArrowSpecV6 = arrow_spec_v6(k)
+        if sp.kind != k { return false }
+        if sp.tint_rgba[2u64] > sp.tint_rgba[0u64] { return false }
+        k += 1u32
+    }
+
+    // 3. Soft-cost no-dry-fire (0.65x) vs hard-cost Vortex refusal + Perfect Draw.
+    let p: PlayerRpg = PlayerRpg.init()
+    p.focus = 10.0f32
+    let v_fail: ShotResultV6 = PlayerRpg.try_fire_arrow(mut p, ARROW_VORTEX, 0.72f32)
+    if v_fail.fired != 0u32 { return false }
+    let s_low: ShotResultV6 = PlayerRpg.try_fire_arrow(mut p, ARROW_SOLAR, 0.68f32)
+    if s_low.fired != 1u32 || s_low.low_focus != 1u32 || s_low.perfect != 1u32 { return false }
+    if (s_low.potency - 0.65f32).abs() > 0.001f32 { return false }
+
+    // 4. All 6 core elemental combos + 3-step grand combo.
+    if resolve_elemental_combo(ELEM_PRIMER_VORTEX, ARROW_STARLIGHT, false).id != ELEM_COMBO_SUPERNOVA { return false }
+    if resolve_elemental_combo(ELEM_PRIMER_VORTEX, ARROW_SOLAR, false).id != ELEM_COMBO_SOLAR_COLLAPSE { return false }
+    if resolve_elemental_combo(ELEM_PRIMER_VORTEX, ARROW_STORM, false).id != ELEM_COMBO_TEMPEST_MAELSTROM { return false }
+    if resolve_elemental_combo(ELEM_PRIMER_NONE, ARROW_STORM, true).id != ELEM_COMBO_ELECTRIFIED_TARN { return false }
+    if resolve_elemental_combo(ELEM_PRIMER_RIME, ARROW_SOLAR, false).id != ELEM_COMBO_THERMAL_SHATTER { return false }
+    let bc: ElemComboSpec = resolve_status_combo(BOW_STATUS_FROZEN, ARROW_STARLIGHT, false, false)
+    if bc.id != ELEM_COMBO_BRITTLE_CRIT || (bc.flags & ELEM_FLAG_CRIT) == 0u32 { return false }
+    if resolve_grand_combo(ARROW_VORTEX, ARROW_RIME, ARROW_SOLAR).id != ELEM_COMBO_ABSOLUTE_NOVA { return false }
+
+    // 5. BowPopup[32] coalescing, wrap-around, and expiry.
+    let ring: PopupRing = PopupRing.init()
+    let i0: u32 = PopupRing.push_damage(mut ring, 0.0f32, 2.0f32, 0.0f32, 50u32, ARROW_SOLAR, 0u32)
+    let i1: u32 = PopupRing.push_damage(mut ring, 2.0f32, 2.0f32, 0.0f32, 70u32, ARROW_SOLAR, 0u32)
+    if i0 != i1 || ring.items[i0.to_u64()].value != 120u32 { return false }
+    if popup_meta_count(ring.items[i0.to_u64()].meta) != 2u32 { return false }
+
+    // Push 40 crits (never coalesced) -> wraps 32-slot ring cleanly without overflow.
+    let c: u32 = 0u32
+    while c < 40u32 {
+        let _s: u32 = PopupRing.push_crit(mut ring, c.to_f32() * 10.0f32, 1.0f32, 0.0f32, 100u32 + c, ARROW_STARLIGHT, 0u32)
+        c += 1u32
+    }
+    if ring.active_count != 32u32 { return false }
+    let e: u32 = 0u32
+    while e < 6u32 {
+        PopupRing.step(mut ring, 0.25f32)
+        e += 1u32
+    }
+    ring.active_count == 0u32
+}
+
+test "player_rpg vitals, OSP >60%, 0.65s i-frames, regen, and 4-slot vignette" {
+    assert rpg_test_vitals_osp_iframes_vignette()
+}
+
+test "player_rpg mid-air Focus-Time 0.25x hover and Gale-Dash 1.4s CD + aerial reset" {
+    assert rpg_test_focus_time_and_dash()
+}
+
+test "player_rpg 6-affinity ArrowSpecV6, elemental combos, and BowPopup[32] ring" {
+    assert rpg_test_arrows_combos_and_popups()
+}

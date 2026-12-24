@@ -1025,8 +1025,20 @@ static id<MTLFunction> sp_load_function(id<MTLLibrary> lib,
     fd.name = fnName;
     if (constCount > 0) {
         fd.constantValues = sp_build_fcv(consts, constCount);
-        NSMutableString *specName = [NSMutableString stringWithString:fnName];
-        sp_append_consts_key(specName, consts, constCount);
+        /* Metal requires specializedName to be a valid C/MSL identifier. */
+        NSMutableString *specName = [NSMutableString stringWithFormat:@"%@__fc%u", fnName, constCount];
+        for (uint32_t i = 0; i < constCount; i++) {
+            const SpConstVal *c = &consts[i];
+            uint32_t bits = 0;
+            switch (c->type) {
+                case SP_CONST_BOOL: bits = c->val.b ? 1u : 0u; break;
+                case SP_CONST_U32:  bits = c->val.u32; break;
+                case SP_CONST_I32:  memcpy(&bits, &c->val.i32, sizeof(bits)); break;
+                case SP_CONST_F32:  memcpy(&bits, &c->val.f32, sizeof(bits)); break;
+                default: break;
+            }
+            [specName appendFormat:@"_%ut%uv%08x", c->index, (uint32_t)c->type, bits];
+        }
         fd.specializedName = specName;
     }
     if (archive) {

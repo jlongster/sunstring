@@ -13,6 +13,9 @@
 #include <string.h>
 #include "host_mac.h"
 #include "platform_mesh.h"
+#include "pbr_textures.h"
+#include "world_meshes_v5.h"
+#include "shader_pipeline.h"
 #include "vfx_mac.h"
 #include "horde_host.h"
 
@@ -21,7 +24,9 @@
 #define BOW_FRAME_STRIDE 768u
 #define BOW_SHADOW_RES 2048u
 #define BOW_POLLEN_COUNT 24000u
-#define BOW_GRASS_TARGET 45000u
+#define BOW_GRASS_TARGET 85000u
+#define BOW_WILDFLOWER_TARGET 5000u
+#define BOW_REED_TARGET 2800u
 #define BOW_MAX_BURSTS 32u
 #define BOW_BURST_PARTS 256u
 #define BOW_ARROW_STRIDE (BOW_MAX_ARROWS * (uint32_t)sizeof(BowArrow))
@@ -30,6 +35,15 @@
 #define BOW_CLUSTER_BYTES (VFX_CLUSTER_COUNT * 8u)
 #define BOW_CAP_W 1920u
 #define BOW_CAP_H 1080u
+#define BOW_DBG_VIEW_COUNT 11u
+#define BOW_DBG_CYCLE_COUNT 9u
+#define BOW_FC_DEBUG_VIEW 10u
+/* Exact normalized golden-hour sun direction from bow_core/src/world.blood. */
+#define BOW_SUN_X 0.3596226f
+#define BOW_SUN_Y 0.2497379f
+#define BOW_SUN_Z (-0.8990565f)
+#define BOW_POND_X (-11.0f)
+#define BOW_POND_Z (-6.0f)
 
 typedef struct { float px, py, pz, nx, ny, nz, path, pad; } TerrainVert;
 typedef struct { float px, py, pz, nx, ny, nz, u, v; uint32_t mat; float sway; } MeshVert;
@@ -38,12 +52,27 @@ typedef struct { float x, z, bed_y, pad; } WaterVert;
 typedef struct { float inv_x, inv_y, weight; uint32_t is_first; } BloomParams;
 typedef struct { float x, y, z, t0, nx, ny, nz; uint32_t kind_seed; } BowBurst;
 
+/* Matches shaders/post_gtao_vol.metal PostAoVolUniforms (256 B, 16 B-aligned). */
+typedef struct __attribute__((aligned(16))) PostAoVolUniforms {
+    float    inv_view_proj[16];       /*   0.. 63 */
+    float    light_view_proj[16];     /*  64..127 */
+    float    cam_pos_time[4];         /* 128..143 */
+    float    sun_dir_water_y[4];      /* 144..159 */
+    float    sun_color_intensity[4];  /* 160..175 */
+    float    proj_params[4];          /* 176..191 */
+    float    gtao_params[4];          /* 192..207 */
+    float    gtao_fade[4];            /* 208..223 */
+    float    vol_params[4];           /* 224..239 */
+    uint32_t frame_flags[4];          /* 240..255 */
+} PostAoVolUniforms;
+
 _Static_assert(sizeof(TerrainVert) == 32, "TerrainVert");
 _Static_assert(sizeof(MeshVert) == 40, "MeshVert");
 _Static_assert(sizeof(GrassInst) == 32, "GrassInst");
 _Static_assert(sizeof(WaterVert) == 16, "WaterVert");
 _Static_assert(sizeof(BloomParams) == 16, "BloomParams");
 _Static_assert(sizeof(BowBurst) == 32, "BowBurst");
+_Static_assert(sizeof(PostAoVolUniforms) == 256 && _Alignof(PostAoVolUniforms) == 16, "PostAoVolUniforms");
 _Static_assert(sizeof(BowFrame) <= BOW_FRAME_STRIDE && (BOW_FRAME_STRIDE % 256u) == 0u, "BowFrame stride");
 
 static int cmp_float(const void *a, const void *b) {
@@ -162,6 +191,58 @@ static const char *arrow_kind_label(uint32_t kind) {
     }
 }
 
+static const char *debug_view_label(uint32_t dv) {
+    switch (dv) {
+        case 0u:  return "Off";
+        case 1u:  return "Albedo";
+        case 2u:  return "Normal";
+        case 3u:  return "Roughness";
+        case 4u:  return "AO";
+        case 5u:  return "Shadow";
+        case 6u:  return "Lighting";
+        case 7u:  return "LOD";
+        case 8u:  return "Clusters";
+        case 9u:  return "Metallic";
+        case 10u: return "Height";
+        default:  return "Off";
+    }
+}
+
+static BOOL point_in_platform(float x, float z, const BowPlatform *plats, uint32_t count, float pad) {
+    for (uint32_t pi = 0u; pi < count; pi++) {
+        const BowPlatform *pl = &plats[pi];
+        if (pl->kind == PLAT_TOWER || pl->kind == PLAT_STEP) {
+            if (fabsf(x - pl->cx) <= pl->hx + pad && fabsf(z - pl->cz) <= pl->hz + pad) {
+                return YES;
+            }
+        } else if (pl->kind == PLAT_JUMPPAD) {
+            float pr = fmaxf(pl->hx, pl->hz) * 1.12f + fmaxf(pad - 0.15f, 0.15f);
+            float dx = x - pl->cx, dz = z - pl->cz;
+            if (dx * dx + dz * dz <= pr * pr) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static inline void draw_wv5_slice(id<MTLRenderCommandEncoder> enc,
+                                  id<MTLBuffer> ib,
+                                  WorldMeshSliceV5 sl,
+                                  id<MTLBuffer> instBuf,
+                                  uint32_t instCount) {
+    if (sl.indexCount == 0u || instCount == 0u || !instBuf) return;
+    [enc setVertexBuffer:instBuf offset:0 atIndex:2];
+    [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle
+                    indexCount:sl.indexCount
+                     indexType:MTLIndexTypeUInt32
+                   indexBuffer:ib
+             indexBufferOffset:(NSUInteger)sl.indexOffset * sizeof(uint32_t)
+                 instanceCount:instCount
+                    baseVertex:(NSInteger)sl.baseVertex
+                  baseInstance:0];
+}
+
 static uint32_t rng_u32(uint32_t *s) {
     *s = (*s) * 1664525u + 1013904223u;
     uint32_t x = *s;
@@ -216,61 +297,6 @@ static void mb_quad_flat(MeshBuf *m, V3 a, V3 b, V3 c, V3 d, uint32_t mat, float
     mb_tri_flat(m, a, c, d, 0, 0, 1, 1, 0, 1, mat, sway, sway, sway);
 }
 
-static void mb_tapered_box(MeshBuf *m, float cx, float y0, float cz, float bx, float bz, float tx, float tz, float h, uint32_t mat) {
-    float y1 = y0 + h;
-    V3 p[8] = {
-        v3(cx - bx, y0, cz - bz), v3(cx + bx, y0, cz - bz), v3(cx + bx, y0, cz + bz), v3(cx - bx, y0, cz + bz),
-        v3(cx - tx, y1, cz - tz), v3(cx + tx, y1, cz - tz), v3(cx + tx, y1, cz + tz), v3(cx - tx, y1, cz + tz),
-    };
-    mb_quad_flat(m, p[3], p[2], p[6], p[7], mat, 0.0f); // +Z
-    mb_quad_flat(m, p[1], p[0], p[4], p[5], mat, 0.0f); // -Z
-    mb_quad_flat(m, p[2], p[1], p[5], p[6], mat, 0.0f); // +X
-    mb_quad_flat(m, p[0], p[3], p[7], p[4], mat, 0.0f); // -X
-    mb_quad_flat(m, p[7], p[6], p[5], p[4], mat, 0.0f); // +Y
-    mb_quad_flat(m, p[0], p[1], p[2], p[3], mat, 0.0f); // -Y
-}
-
-static void mb_frustum(MeshBuf *m, float cx, float cz, float y0, float r0, float y1, float r1,
-                       int segs, uint32_t mat, float sw0, float sw1, BOOL cap_bot, BOOL cap_top, BOOL flat) {
-    float dy = y1 - y0;
-    float dr = r0 - r1;
-    float inv_l = 1.0f / fmaxf(sqrtf(dy * dy + dr * dr), 1e-5f);
-    float nr = dy * inv_l, ny = dr * inv_l;
-    for (int i = 0; i < segs; i++) {
-        float a0 = BOW_TAU * (float)i / (float)segs;
-        float a1 = BOW_TAU * (float)(i + 1) / (float)segs;
-        float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
-        V3 b0 = v3(cx + c0 * r0, y0, cz + s0 * r0);
-        V3 b1 = v3(cx + c1 * r0, y0, cz + s1 * r0);
-        V3 t0 = v3(cx + c0 * r1, y1, cz + s0 * r1);
-        V3 t1 = v3(cx + c1 * r1, y1, cz + s1 * r1);
-        if (flat) {
-            if (r1 > 1e-4f) {
-                mb_tri_flat(m, b0, t0, t1, 0, 0, 0, 1, 1, 1, mat, sw0, sw1, sw1);
-                mb_tri_flat(m, b0, t1, b1, 0, 0, 1, 1, 1, 0, mat, sw0, sw1, sw0);
-            } else {
-                mb_tri_flat(m, b0, t0, b1, 0, 0, 0.5f, 1, 1, 0, mat, sw0, sw1, sw0);
-            }
-        } else {
-            V3 n0 = v3(c0 * nr, ny, s0 * nr);
-            V3 n1 = v3(c1 * nr, ny, s1 * nr);
-            if (r1 > 1e-4f) {
-                mb_push(m, b0, n0, 0, 0, mat, sw0); mb_push(m, t0, n0, 0, 1, mat, sw1); mb_push(m, t1, n1, 1, 1, mat, sw1);
-                mb_push(m, b0, n0, 0, 0, mat, sw0); mb_push(m, t1, n1, 1, 1, mat, sw1); mb_push(m, b1, n1, 1, 0, mat, sw0);
-            } else {
-                V3 nt = v3_norm(v3_add(n0, n1));
-                mb_push(m, b0, n0, 0, 0, mat, sw0); mb_push(m, t0, nt, 0.5f, 1, mat, sw1); mb_push(m, b1, n1, 1, 0, mat, sw0);
-            }
-        }
-        if (cap_top && r1 > 1e-4f) {
-            mb_tri_flat(m, v3(cx, y1, cz), t1, t0, 0.5f, 1, 1, 1, 0, 1, mat, sw1, sw1, sw1);
-        }
-        if (cap_bot && r0 > 1e-4f) {
-            mb_tri_flat(m, v3(cx, y0, cz), b0, b1, 0.5f, 0, 0, 0, 1, 0, mat, sw0, sw0, sw0);
-        }
-    }
-}
-
 static void mb_tube_seg(MeshBuf *m, V3 a, V3 b, float ra, float rb, int segs, uint32_t mat, float va, float vb) {
     V3 axis = v3_sub(b, a);
     V3 t = v3_norm(axis);
@@ -296,114 +322,6 @@ static void mb_tube_seg(MeshBuf *m, V3 a, V3 b, float ra, float rb, int segs, ui
             mb_push(m, p0, d0, u0, va, mat, 0.0f); mb_push(m, p1, d1, u1, va, mat, 0.0f); mb_push(m, b, nt, 0.5f, vb, mat, 0.0f);
         }
     }
-}
-
-static V3 ico_disp(V3 d, float rx, float ry, float rz, float wobble, float seed) {
-    float n = 1.0f + wobble * (sinf(d.x * 3.7f + seed) * cosf(d.z * 3.3f - seed * 0.7f) * 0.65f
-                             + sinf(d.y * 4.5f + d.x * 2.1f + seed * 1.3f) * 0.35f);
-    return v3(d.x * rx * n, d.y * ry * n, d.z * rz * n);
-}
-
-static void mb_blob(MeshBuf *m, V3 center, float rx, float ry, float rz, float wobble, float seed,
-                    uint32_t mat, float sway, BOOL smooth_normals) {
-    const float phi = 1.6180339f;
-    V3 iv[12] = {
-        v3_norm(v3(-1, phi, 0)), v3_norm(v3(1, phi, 0)), v3_norm(v3(-1, -phi, 0)), v3_norm(v3(1, -phi, 0)),
-        v3_norm(v3(0, -1, phi)), v3_norm(v3(0, 1, phi)), v3_norm(v3(0, -1, -phi)), v3_norm(v3(0, 1, -phi)),
-        v3_norm(v3(phi, 0, -1)), v3_norm(v3(phi, 0, 1)), v3_norm(v3(-phi, 0, -1)), v3_norm(v3(-phi, 0, 1)),
-    };
-    static const int f[20][3] = {
-        {0,11,5},{0,5,1},{0,1,7},{0,7,10},{0,10,11},
-        {1,5,9},{5,11,4},{11,10,2},{10,7,6},{7,1,8},
-        {3,9,4},{3,4,2},{3,2,6},{3,6,8},{3,8,9},
-        {4,9,5},{2,4,11},{6,2,10},{8,6,7},{9,8,1},
-    };
-    for (int i = 0; i < 20; i++) {
-        V3 a = iv[f[i][0]], b = iv[f[i][1]], c = iv[f[i][2]];
-        V3 ab = v3_norm(v3_add(a, b)), bc = v3_norm(v3_add(b, c)), ca = v3_norm(v3_add(c, a));
-        V3 sub[4][3] = { {a, ab, ca}, {b, bc, ab}, {c, ca, bc}, {ab, bc, ca} };
-        for (int s = 0; s < 4; s++) {
-            V3 da = sub[s][0], db = sub[s][1], dc = sub[s][2];
-            V3 pa = ico_disp(da, rx, ry, rz, wobble, seed);
-            V3 pb = ico_disp(db, rx, ry, rz, wobble, seed);
-            V3 pc = ico_disp(dc, rx, ry, rz, wobble, seed);
-            V3 fn = v3_cross(v3_sub(pb, pa), v3_sub(pc, pa));
-            V3 mid = v3_add(v3_add(pa, pb), pc);
-            if (v3_dot(fn, mid) < 0.0f) { V3 tp = pb; pb = pc; pc = tp; V3 td = db; db = dc; dc = td; fn = v3_mul(fn, -1.0f); }
-            fn = v3_norm(fn);
-            float va = da.y * 0.5f + 0.5f, vb = db.y * 0.5f + 0.5f, vc = dc.y * 0.5f + 0.5f;
-            V3 na = smooth_normals ? v3_norm(v3_add(v3_mul(da, 0.7f), v3_mul(fn, 0.3f))) : fn;
-            V3 nb = smooth_normals ? v3_norm(v3_add(v3_mul(db, 0.7f), v3_mul(fn, 0.3f))) : fn;
-            V3 nc = smooth_normals ? v3_norm(v3_add(v3_mul(dc, 0.7f), v3_mul(fn, 0.3f))) : fn;
-            mb_push(m, v3_add(center, pa), na, 0, va, mat, sway);
-            mb_push(m, v3_add(center, pb), nb, 0, vb, mat, sway);
-            mb_push(m, v3_add(center, pc), nc, 0, vc, mat, sway);
-        }
-    }
-}
-
-static MeshBuf build_prop_mesh(uint32_t kind) {
-    MeshBuf m = {0};
-    if (kind == PROP_PINE) {
-        mb_frustum(&m, 0, 0, -0.3f, 0.34f, 3.4f, 0.16f, 7, 0u, 0.0f, 0.12f, NO, NO, YES);
-        mb_frustum(&m, 0, 0, 1.65f, 2.35f, 4.45f, 0.48f, 8, 1u, 0.18f, 0.38f, YES, NO, YES);
-        mb_frustum(&m, 0, 0, 3.35f, 1.98f, 6.20f, 0.38f, 8, 1u, 0.34f, 0.58f, YES, NO, YES);
-        mb_frustum(&m, 0, 0, 5.10f, 1.52f, 7.85f, 0.24f, 7, 1u, 0.54f, 0.80f, YES, NO, YES);
-        mb_frustum(&m, 0, 0, 6.80f, 1.05f, 9.65f, 0.00f, 7, 1u, 0.76f, 1.05f, YES, NO, YES);
-    } else if (kind == PROP_AUTUMN) {
-        mb_frustum(&m, 0, 0, -0.3f, 0.36f, 3.5f, 0.18f, 7, 0u, 0.0f, 0.18f, NO, NO, YES);
-        mb_tube_seg(&m, v3(0, 2.3f, 0), v3(0.95f, 3.85f, 0.35f), 0.14f, 0.08f, 5, 0u, 0, 1);
-        mb_tube_seg(&m, v3(0, 2.5f, 0), v3(-0.85f, 3.95f, -0.30f), 0.13f, 0.07f, 5, 0u, 0, 1);
-        mb_blob(&m, v3(0.0f, 5.05f, 0.0f), 2.15f, 1.75f, 2.05f, 0.16f, 1.2f, 2u, 0.65f, YES);
-        mb_blob(&m, v3(1.15f, 4.25f, 0.45f), 1.45f, 1.18f, 1.38f, 0.15f, 3.7f, 2u, 0.52f, YES);
-        mb_blob(&m, v3(-1.05f, 4.35f, -0.40f), 1.50f, 1.22f, 1.42f, 0.15f, 6.1f, 2u, 0.55f, YES);
-        mb_blob(&m, v3(0.15f, 6.25f, -0.25f), 1.40f, 1.15f, 1.35f, 0.14f, 8.9f, 2u, 0.88f, YES);
-    } else if (kind == PROP_BOULDER) {
-        mb_blob(&m, v3(0.0f, 0.52f, 0.0f), 1.05f, 0.72f, 0.92f, 0.24f, 2.4f, 3u, 0.0f, NO);
-    } else if (kind == PROP_ARCH) {
-        const float px = 3.15f;
-        for (int s = -1; s <= 1; s += 2) {
-            float x = (float)s * px;
-            // Stepped plinth, tall tapered pillar, and capstone.
-            mb_tapered_box(&m, x, -0.4f, 0.0f, 1.12f, 1.05f, 0.96f, 0.90f, 0.95f, 4u);
-            mb_tapered_box(&m, x, 0.55f, 0.0f, 0.84f, 0.78f, 0.64f, 0.62f, 6.10f, 4u);
-            mb_tapered_box(&m, x, 6.65f, 0.0f, 0.78f, 0.74f, 0.96f, 0.88f, 0.55f, 4u);
-        }
-        // Massive weathered lintel + subtle upper crown stone.
-        mb_tapered_box(&m, 0.0f, 7.20f, 0.0f, 4.65f, 0.92f, 4.35f, 0.84f, 1.18f, 4u);
-        mb_tapered_box(&m, 0.0f, 8.38f, 0.0f, 1.55f, 0.72f, 1.25f, 0.60f, 0.42f, 4u);
-    } else if (kind == PROP_STONE) {
-        mb_tapered_box(&m, 0.0f, -0.4f, 0.0f, 0.62f, 0.42f, 0.46f, 0.30f, 2.85f, 4u);
-        mb_tapered_box(&m, 0.04f, 2.45f, 0.0f, 0.46f, 0.30f, 0.18f, 0.14f, 0.95f, 4u);
-    } else {
-        // PROP_TARGET: wooden A-frame easel + tilted circular straw disc facing +Z.
-        mb_tube_seg(&m, v3(-0.62f, -0.15f, 0.22f), v3(-0.18f, 2.15f, -0.12f), 0.055f, 0.048f, 6, 0u, 0, 1);
-        mb_tube_seg(&m, v3( 0.62f, -0.15f, 0.22f), v3( 0.18f, 2.15f, -0.12f), 0.055f, 0.048f, 6, 0u, 0, 1);
-        mb_tube_seg(&m, v3( 0.00f, -0.15f, -0.92f), v3(0.00f, 2.08f, -0.12f), 0.052f, 0.045f, 6, 0u, 0, 1);
-        mb_tube_seg(&m, v3(-0.56f, 0.78f, 0.10f), v3(0.56f, 0.78f, 0.10f), 0.042f, 0.042f, 6, 0u, 0, 1);
-        const float cy = 1.42f, cz = 0.08f, r = 0.74f, half_t = 0.10f;
-        const float tilt = -0.16f; // leans slightly back
-        const float ct = cosf(tilt), st = sinf(tilt);
-        const int segs = 24;
-        V3 fc = v3(0.0f, cy - half_t * st, cz + half_t * ct);
-        V3 bc = v3(0.0f, cy + half_t * st, cz - half_t * ct);
-        for (int i = 0; i < segs; i++) {
-            float a0 = BOW_TAU * (float)i / (float)segs;
-            float a1 = BOW_TAU * (float)(i + 1) / (float)segs;
-            float c0 = cosf(a0), s0 = sinf(a0), c1 = cosf(a1), s1 = sinf(a1);
-            V3 f0 = v3(c0 * r, cy + s0 * r * ct - half_t * st, cz + s0 * r * st + half_t * ct);
-            V3 f1 = v3(c1 * r, cy + s1 * r * ct - half_t * st, cz + s1 * r * st + half_t * ct);
-            V3 b0 = v3(c0 * r, cy + s0 * r * ct + half_t * st, cz + s0 * r * st - half_t * ct);
-            V3 b1 = v3(c1 * r, cy + s1 * r * ct + half_t * st, cz + s1 * r * st - half_t * ct);
-            // Front face (+Z): CCW is (fc, f0, f1)
-            mb_tri_flat(&m, fc, f0, f1, 0, 0, c0, s0, c1, s1, 6u, 0, 0, 0);
-            // Back face (-Z): CCW is (bc, b1, b0)
-            mb_tri_flat(&m, bc, b1, b0, 0, 0, c1, s1, c0, s0, 5u, 0, 0, 0);
-            // Straw rim
-            mb_quad_flat(&m, f0, b0, b1, f1, 5u, 0.0f);
-        }
-    }
-    return m;
 }
 
 static MeshBuf build_arrow_mesh(void) {
@@ -500,12 +418,13 @@ static MeshBuf build_viewmodel_mesh(void) {
     id<MTLDevice> _device;
     float _dx, _dy, _scrollDy;
     uint32_t _held, _edges;
-    BOOL _cursorLocked, _ctrlDown, _cDown;
+    BOOL _cursorLocked, _ctrlDown, _cDown, _cycleDebugView;
     NSTrackingArea *_tracking;
 }
 - (instancetype)initWithFrame:(NSRect)frame device:(id<MTLDevice>)device;
 - (void)setCursorLocked:(BOOL)locked;
 - (void)fillInput:(BowInput *)in width:(uint32_t)w height:(uint32_t)h dt:(float)dt;
+- (BOOL)consumeDebugViewCycle;
 @end
 
 @implementation BowView
@@ -608,6 +527,7 @@ static MeshBuf build_viewmodel_mesh(void) {
             else if ([s isEqualToString:@"m"]) _edges |= BTN_MAGNET;
             else if ([s isEqualToString:@"v"]) _edges |= BTN_VFX_TOGGLE;
             else if ([s isEqualToString:@"g"]) _edges |= BTN_GOD_MODE;
+            else if ([s isEqualToString:@"b"]) _cycleDebugView = YES;
         }
     }
     if (down && !e.isARepeat && kc == 53) {
@@ -623,6 +543,7 @@ static MeshBuf build_viewmodel_mesh(void) {
 - (void)keyDown:(NSEvent *)e { [self setKey:e down:YES]; }
 - (void)keyUp:(NSEvent *)e { [self setKey:e down:NO]; }
 - (void)clearHeld { _held = 0u; _ctrlDown = NO; _cDown = NO; _dx = 0.0f; _dy = 0.0f; _scrollDy = 0.0f; }
+- (BOOL)consumeDebugViewCycle { BOOL v = _cycleDebugView; _cycleDebugView = NO; return v; }
 - (void)fillInput:(BowInput *)in width:(uint32_t)w height:(uint32_t)h dt:(float)dt {
     in->dt_raw = dt;
     in->look_dx = _dx;
@@ -640,22 +561,34 @@ static MeshBuf build_viewmodel_mesh(void) {
 
 @interface BowRunner : NSObject <NSWindowDelegate> {
     BowConfig _cfg;
-    NSString *_shotPath, *_shaderHint, *_benchHordeCsv, *_creaturesPath;
+    NSString *_shotPath, *_shaderHint, *_benchHordeCsv, *_creaturesPath, *_dumpPbrPath;
     id<MTLDevice> _dev;
     id<MTLCommandQueue> _queue;
-    id<MTLLibrary> _lib, _vfxLib, _hordeLib;
+    id<MTLLibrary> _lib, _pbrLib, _vfxLib, _hordeLib;
+    ShaderPipeline *_sp;
+    uint32_t _debugView, _spReloadGen, _spReloadErrors;
     dispatch_semaphore_t _sem;
-    id<MTLFence> _fHorde, _fPre, _fScene, _fLod4, _fVfx;
+    id<MTLFence> _fHorde, _fPre, _fScene, _fAoVol, _fLod4, _fVfx;
 
-    id<MTLRenderPipelineState> _pTerrShadow, _pPropShadow, _pPlatShadow, _pArrowShadow;
-    id<MTLRenderPipelineState> _pSky, _pTerrain, _pProp, _pPlat, _pArrow, _pGrass, _pWater, _pPollen, _pTrail, _pBurst, _pVm;
+    SpPsoHandle _hTerrShadow, _hPropShadow, _hFolShadow, _hPlatShadow, _hArrowShadow;
+    SpPsoHandle _hPollen, _hTrail, _hBurst, _hBloomDown, _hBloomUp;
+    SpPsoHandle _hSky[BOW_DBG_VIEW_COUNT], _hTerrain[BOW_DBG_VIEW_COUNT];
+    SpPsoHandle _hProp[BOW_DBG_VIEW_COUNT], _hFol[BOW_DBG_VIEW_COUNT], _hPlat[BOW_DBG_VIEW_COUNT];
+    SpPsoHandle _hArrow[BOW_DBG_VIEW_COUNT], _hGrass[BOW_DBG_VIEW_COUNT], _hWater[BOW_DBG_VIEW_COUNT];
+    SpPsoHandle _hVm[BOW_DBG_VIEW_COUNT], _hComp[BOW_DBG_VIEW_COUNT];
+    SpPsoHandle _hGtaoMain, _hGtaoBlur, _hVolSun, _hVolBlur;
+
+    id<MTLRenderPipelineState> _pTerrShadow, _pPropShadow, _pFolShadow, _pPlatShadow, _pArrowShadow;
+    id<MTLRenderPipelineState> _pSky, _pTerrain, _pProp, _pFol, _pPlat, _pArrow, _pGrass, _pWater, _pPollen, _pTrail, _pBurst, _pVm;
     id<MTLRenderPipelineState> _pBloomDown, _pBloomUp, _pComp;
+    id<MTLComputePipelineState> _pGtaoMain, _pGtaoBlur, _pVolSun, _pVolBlur;
     id<MTLDepthStencilState> _dsWrite, _dsSky, _dsReadOnly, _dsNone;
     id<MTLSamplerState> _sampLinear, _sampShadow;
 
     id<MTLBuffer> _frameRing, _arrowRing, _burstRing;
     id<MTLBuffer> _dummyZeroBuf, _dummyClusterBuf;
-    id<MTLTexture> _dummyAoTex, _dummyRippleTex, _dummyDistortTex, _dummyDepthTex;
+    id<MTLTexture> _dummyAoTex, _dummyRippleTex, _dummyDistortTex, _dummyDepthTex, _dummyGtaoTex, _dummyVolTex;
+    PbrTexBank _pbr;
 
     id<MTLBuffer> _arrowVB;
     uint32_t _arrowVertCount, _slotArrowCount[3];
@@ -663,8 +596,11 @@ static MeshBuf build_viewmodel_mesh(void) {
     uint32_t _burstHead, _burstSeq;
     id<MTLBuffer> _terrVB, _terrIB;
     uint32_t _terrIdxCount;
-    id<MTLBuffer> _propVB[PROP_KIND_COUNT], _propInst[PROP_KIND_COUNT];
-    uint32_t _propVertCount[PROP_KIND_COUNT], _propInstCount[PROP_KIND_COUNT];
+    WorldMeshBankV5 _worldMesh;
+    id<MTLBuffer> _propInst[PROP_KIND_COUNT];
+    uint32_t _propInstCount[PROP_KIND_COUNT];
+    id<MTLBuffer> _scatterInst[WV5_SCATTER_COUNT];
+    uint32_t _scatterCount[WV5_SCATTER_COUNT];
     uint32_t _totalProps;
     BowPlatform _plats[BOW_MAX_PLATFORMS];
     uint32_t _platCount;
@@ -676,7 +612,7 @@ static MeshBuf build_viewmodel_mesh(void) {
     id<MTLBuffer> _vmVB;
     uint32_t _vmVertCount;
 
-    id<MTLTexture> _shadowTex, _msaaColor, _msaaDepth, _hdrTex, _depthTex, _bloom[3], _offTex;
+    id<MTLTexture> _shadowTex, _msaaColor, _msaaDepth, _hdrTex, _depthTex, _gtaoA, _gtaoB, _volA, _volB, _bloom[3], _offTex;
     uint32_t _drawW, _drawH, _renderW, _renderH, _frameIdx, _screenHz;
 
     uint64_t _world;
@@ -698,7 +634,7 @@ static MeshBuf build_viewmodel_mesh(void) {
 
     VfxFrameGpu _slotVfxFrame[3];
     HordeFrameGpu _slotHordeFrame[3];
-    BOOL _slotVfxOn[3], _slotHordeOn[3], _slotHordeRunSim[3];
+    BOOL _slotVfxOn[3], _slotHordeOn[3], _slotHordeRunSim[3], _slotGtaoOn[3], _slotVolOn[3];
     BowV3ShadeParams _slotShade[3];
     id<MTLTexture> _slotBloomTex[3], _slotDistortTex[3];
 
@@ -732,7 +668,9 @@ static MeshBuf build_viewmodel_mesh(void) {
         if (cfg->shader_path && cfg->shader_path[0]) _shaderHint = [NSString stringWithUTF8String:cfg->shader_path];
         if (cfg->bench_horde_csv && cfg->bench_horde_csv[0]) _benchHordeCsv = [NSString stringWithUTF8String:cfg->bench_horde_csv];
         if (cfg->creatures_path && cfg->creatures_path[0]) _creaturesPath = [NSString stringWithUTF8String:cfg->creatures_path];
-        _headless = (cfg->headless || cfg->bench || cfg->demo_orrery || cfg->demo_blast || _benchHordeCsv != nil) ? YES : NO;
+        if (cfg->dump_pbr_path && cfg->dump_pbr_path[0]) _dumpPbrPath = [NSString stringWithUTF8String:cfg->dump_pbr_path];
+        _debugView = MIN(cfg->debug_view, BOW_DBG_VIEW_COUNT - 1u);
+        _headless = (cfg->headless || cfg->bench || cfg->demo_orrery || cfg->demo_blast || _benchHordeCsv != nil || _dumpPbrPath != nil) ? YES : NO;
         _vfxBudgetQ = 1.0f;
         _hordeLodBias = 1.0f;
         _lastDoneSlot = UINT32_MAX;
@@ -758,70 +696,127 @@ static MeshBuf build_viewmodel_mesh(void) {
     *oh = MAX(1u, (uint32_t)llround((double)dh * s));
 }
 
-- (id<MTLLibrary>)loadMetallibNamed:(NSString *)name {
-    NSError *err = nil;
+- (NSString *)findMetallibPathNamed:(NSString *)name {
     NSMutableArray<NSString *> *cands = [NSMutableArray array];
     NSString *exeDir = [[NSProcessInfo processInfo].arguments.firstObject stringByDeletingLastPathComponent];
     if (exeDir.length) [cands addObject:[exeDir stringByAppendingPathComponent:name]];
     [cands addObject:[@"build" stringByAppendingPathComponent:name]];
     [cands addObject:name];
     for (NSString *p in cands) {
-        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
-            id<MTLLibrary> lib = [_dev newLibraryWithURL:[NSURL fileURLWithPath:p] error:&err];
-            if (lib) return lib;
-            fprintf(stderr, "bow: failed loading %s: %s\n", p.UTF8String, err.localizedDescription.UTF8String);
-        }
+        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) return p;
+    }
+    return nil;
+}
+
+- (id<MTLLibrary>)loadMetallibNamed:(NSString *)name {
+    NSString *p = [self findMetallibPathNamed:name];
+    if (p) {
+        NSError *err = nil;
+        id<MTLLibrary> lib = [_dev newLibraryWithURL:[NSURL fileURLWithPath:p] error:&err];
+        if (lib) return lib;
+        fprintf(stderr, "bow: failed loading %s: %s\n", p.UTF8String, err.localizedDescription.UTF8String);
     }
     fprintf(stderr, "bow: metallib not found: %s\n", name.UTF8String);
     return nil;
 }
 
-- (BOOL)loadLibrary {
-    NSError *err = nil;
-    NSMutableArray<NSString *> *cands = [NSMutableArray array];
-    if (_shaderHint) [cands addObject:_shaderHint];
+- (BOOL)loadShaderPipeline {
+    NSFileManager *fm = [NSFileManager defaultManager];
     NSString *exeDir = [[NSProcessInfo processInfo].arguments.firstObject stringByDeletingLastPathComponent];
-    if (exeDir.length) [cands addObject:[exeDir stringByAppendingPathComponent:@"bow.metallib"]];
-    [cands addObject:@"build/bow.metallib"];
-    [cands addObject:@"bow.metallib"];
-    for (NSString *p in cands) {
-        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) {
-            if ([p hasSuffix:@".metallib"]) {
-                _lib = [_dev newLibraryWithURL:[NSURL fileURLWithPath:p] error:&err];
-            } else {
-                NSString *src = [NSString stringWithContentsOfFile:p encoding:NSUTF8StringEncoding error:&err];
-                if (src) {
-                    MTLCompileOptions *opt = [MTLCompileOptions new];
-                    opt.mathMode = MTLMathModeFast;
-                    _lib = [_dev newLibraryWithSource:src options:opt error:&err];
-                }
-            }
-            if (_lib) return YES;
-            fprintf(stderr, "bow: failed loading %s: %s\n", p.UTF8String, err.localizedDescription.UTF8String);
+    NSString *rootDir = @".";
+    NSString *manifestPath = nil;
+
+    if ([fm fileExistsAtPath:@"build/shaders.manifest.json"]) {
+        rootDir = @".";
+        manifestPath = @"build/shaders.manifest.json";
+    } else if (exeDir.length && [fm fileExistsAtPath:[exeDir stringByAppendingPathComponent:@"shaders.manifest.json"]]) {
+        manifestPath = [exeDir stringByAppendingPathComponent:@"shaders.manifest.json"];
+        NSString *parent = [exeDir stringByDeletingLastPathComponent];
+        if ([exeDir.lastPathComponent isEqualToString:@"build"] && parent.length) {
+            rootDir = parent;
+        } else {
+            rootDir = exeDir;
+        }
+    } else if ([fm fileExistsAtPath:@"shaders.manifest.json"]) {
+        rootDir = @".";
+        manifestPath = @"shaders.manifest.json";
+    }
+
+    SpConfig sc = sp_default_config();
+    sc.root_dir = rootDir.UTF8String;
+    sc.manifest_path = manifestPath ? manifestPath.UTF8String : NULL;
+    sc.cache_dir = "~/Library/Caches/bow/shaders";
+    sc.enable_archive = true;
+    sc.enable_hot_reload = (!_headless && _cfg.no_hot_reload == 0u);
+
+    NSError *err = nil;
+    _sp = sp_create(_dev, &sc, &err);
+    if (!_sp) {
+        fprintf(stderr, "bow: [ShaderForge] sp_create failed (%s): %s\n",
+                manifestPath ? manifestPath.UTF8String : "build/shaders.manifest.json",
+                err ? err.localizedDescription.UTF8String : "unknown error");
+        return NO;
+    }
+
+    if (_shaderHint) {
+        if (![_shaderHint hasSuffix:@".metallib"]) {
+            fprintf(stderr, "bow: --shader expects a .metallib when using ShaderForge (got %s)\n", _shaderHint.UTF8String);
+            return NO;
+        }
+        if (!sp_load_library(_sp, "bow", _shaderHint.UTF8String, NULL, &err)) {
+            fprintf(stderr, "bow: [ShaderForge] failed loading --shader %s: %s\n",
+                    _shaderHint.UTF8String, err ? err.localizedDescription.UTF8String : "unknown error");
+            return NO;
         }
     }
-    NSString *src = [NSString stringWithContentsOfFile:@"shaders/bow.metal" encoding:NSUTF8StringEncoding error:&err];
-    if (src) {
-        MTLCompileOptions *opt = [MTLCompileOptions new];
-        opt.mathMode = MTLMathModeFast;
-        _lib = [_dev newLibraryWithSource:src options:opt error:&err];
+
+    _lib = sp_get_library(_sp, "bow");
+    if (!_lib) {
+        NSString *bp = [self findMetallibPathNamed:@"bow.metallib"];
+        if (bp && sp_load_library(_sp, "bow", bp.UTF8String, NULL, &err)) {
+            _lib = sp_get_library(_sp, "bow");
+        }
     }
-    if (!_lib) fprintf(stderr, "bow: no shader library found (%s)\n", err.localizedDescription.UTF8String);
-    return _lib != nil;
+    if (!_lib) {
+        fprintf(stderr, "bow: [ShaderForge] missing bow.metallib\n");
+        return NO;
+    }
+
+    _pbrLib = sp_get_library(_sp, "pbr");
+    if (!_pbrLib) {
+        NSString *pp = [self findMetallibPathNamed:@"pbr.metallib"];
+        if (pp && sp_load_library(_sp, "pbr", pp.UTF8String, NULL, &err)) {
+            _pbrLib = sp_get_library(_sp, "pbr");
+        }
+    }
+    if (!_pbrLib) {
+        fprintf(stderr, "bow: [ShaderForge] missing pbr.metallib\n");
+        return NO;
+    }
+
+    _vfxLib = sp_get_library(_sp, "vfx");
+    _hordeLib = sp_get_library(_sp, "horde");
+    SpStats st = sp_get_stats(_sp);
+    _spReloadGen = st.reload_gen;
+    _spReloadErrors = st.reload_errors;
+    return YES;
 }
 
-- (id<MTLRenderPipelineState>)makePSO:(NSString *)vs fs:(NSString *)fs
-                                color:(MTLPixelFormat)cfmt depth:(MTLPixelFormat)dfmt
-                              samples:(NSUInteger)samples blend:(int)blend rgbOnly:(BOOL)rgbOnly {
+- (SpPsoHandle)registerRenderPSO:(const char *)label
+                              vs:(const char *)vs
+                              fs:(const char *)fs
+                           color:(MTLPixelFormat)cfmt
+                           depth:(MTLPixelFormat)dfmt
+                         samples:(NSUInteger)samples
+                           blend:(int)blend
+                         rgbOnly:(BOOL)rgbOnly
+                    hasDebugView:(BOOL)hasDebugView
+                       debugView:(uint32_t)debugView {
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-    d.vertexFunction = [_lib newFunctionWithName:vs];
-    if (fs) d.fragmentFunction = [_lib newFunctionWithName:fs];
-    if (!d.vertexFunction || (fs && !d.fragmentFunction)) {
-        fprintf(stderr, "bow: missing shader fn %s / %s\n", vs.UTF8String, fs ? fs.UTF8String : "(none)");
-        return nil;
-    }
+    d.label = [NSString stringWithUTF8String:label];
     d.rasterSampleCount = samples;
     d.depthAttachmentPixelFormat = dfmt;
+    d.alphaToCoverageEnabled = NO;
     if (cfmt != MTLPixelFormatInvalid) {
         MTLRenderPipelineColorAttachmentDescriptor *ca = d.colorAttachments[0];
         ca.pixelFormat = cfmt;
@@ -842,10 +837,91 @@ static MeshBuf build_viewmodel_mesh(void) {
             ca.destinationAlphaBlendFactor = MTLBlendFactorOne;
         }
     }
-    NSError *err = nil;
-    id<MTLRenderPipelineState> pso = [_dev newRenderPipelineStateWithDescriptor:d error:&err];
-    if (!pso) fprintf(stderr, "bow: PSO %s/%s failed: %s\n", vs.UTF8String, fs ? fs.UTF8String : "-", err.localizedDescription.UTF8String);
-    return pso;
+    SpConstVal fc = sp_const_u32(BOW_FC_DEBUG_VIEW, debugView);
+    SpRenderDesc rd = {
+        .label       = label,
+        .lib         = "bow",
+        .vs          = vs,
+        .fs          = fs,
+        .desc        = d,
+        .consts      = hasDebugView ? &fc : NULL,
+        .const_count = hasDebugView ? 1u : 0u,
+        .fallback    = SP_INVALID_HANDLE,
+        .priority    = SP_PRIO_BOOT,
+    };
+    SpPsoHandle h = sp_register_render(_sp, &rd, false);
+    if (h == SP_INVALID_HANDLE) {
+        const char *e = sp_last_error(_sp);
+        fprintf(stderr, "bow: [ShaderForge] PSO %s (%s/%s dv=%u) failed: %s\n",
+                label, vs, fs ? fs : "-", debugView, (e && e[0]) ? e : "unknown");
+    }
+    return h;
+}
+
+- (SpPsoHandle)registerComputePSO:(const char *)label lib:(const char *)lib fn:(const char *)fn {
+    SpComputeDesc cd = {
+        .label               = label,
+        .lib                 = lib,
+        .fn                  = fn,
+        .min_tg_size         = 256u,
+        .tg_multiple_of_simd = true,
+        .priority            = SP_PRIO_BOOT,
+    };
+    SpPsoHandle h = sp_register_compute(_sp, &cd, false);
+    if (h == SP_INVALID_HANDLE) {
+        const char *e = sp_last_error(_sp);
+        fprintf(stderr, "bow: [ShaderForge] compute PSO %s (%s::%s) failed: %s\n",
+                label, lib, fn, (e && e[0]) ? e : "unknown");
+    }
+    return h;
+}
+
+- (BOOL)ensureDebugViewPSOs:(uint32_t)dv {
+    if (dv >= BOW_DBG_VIEW_COUNT) return NO;
+    const MTLPixelFormat hdr = MTLPixelFormatRGBA16Float;
+    const MTLPixelFormat dep = MTLPixelFormatDepth32Float;
+    if (!_hSky[dv])     _hSky[dv]     = [self registerRenderPSO:"bow.sky"        vs:"sky_vs"        fs:"sky_fs"        color:hdr depth:dep samples:4 blend:0 rgbOnly:NO  hasDebugView:YES debugView:dv];
+    if (!_hTerrain[dv]) _hTerrain[dv] = [self registerRenderPSO:"bow.terrain"    vs:"terrain_vs"    fs:"terrain_fs"    color:hdr depth:dep samples:4 blend:0 rgbOnly:NO  hasDebugView:YES debugView:dv];
+    if (!_hProp[dv])    _hProp[dv]    = [self registerRenderPSO:"bow.prop_v5"    vs:"prop_v5_vs"    fs:"prop_v5_fs"    color:hdr depth:dep samples:4 blend:0 rgbOnly:NO  hasDebugView:YES debugView:dv];
+    if (!_hFol[dv])     _hFol[dv]     = [self registerRenderPSO:"bow.foliage_v5" vs:"foliage_v5_vs" fs:"foliage_v5_fs" color:hdr depth:dep samples:4 blend:0 rgbOnly:NO  hasDebugView:YES debugView:dv];
+    if (!_hPlat[dv])    _hPlat[dv]    = [self registerRenderPSO:"bow.platform"   vs:"platform_vs"   fs:"platform_fs"   color:hdr depth:dep samples:4 blend:0 rgbOnly:NO  hasDebugView:YES debugView:dv];
+    if (!_hArrow[dv])   _hArrow[dv]   = [self registerRenderPSO:"bow.arrow"      vs:"arrow_vs"      fs:"arrow_fs"      color:hdr depth:dep samples:4 blend:0 rgbOnly:NO  hasDebugView:YES debugView:dv];
+    if (!_hGrass[dv])   _hGrass[dv]   = [self registerRenderPSO:"bow.grass"      vs:"grass_vs"      fs:"grass_fs"      color:hdr depth:dep samples:4 blend:0 rgbOnly:NO  hasDebugView:YES debugView:dv];
+    if (!_hWater[dv])   _hWater[dv]   = [self registerRenderPSO:"bow.water"      vs:"water_vs"      fs:"water_fs"      color:hdr depth:dep samples:4 blend:1 rgbOnly:YES hasDebugView:YES debugView:dv];
+    if (!_hVm[dv])      _hVm[dv]      = [self registerRenderPSO:"bow.viewmodel"  vs:"viewmodel_vs"  fs:"viewmodel_fs"  color:hdr depth:dep samples:4 blend:0 rgbOnly:NO  hasDebugView:YES debugView:dv];
+    if (!_hComp[dv])    _hComp[dv]    = [self registerRenderPSO:"bow.composite"  vs:"fullscreen_vs" fs:"composite_fs"  color:MTLPixelFormatBGRA8Unorm_sRGB depth:MTLPixelFormatInvalid samples:1 blend:0 rgbOnly:NO hasDebugView:YES debugView:dv];
+    return _hSky[dv] && _hTerrain[dv] && _hProp[dv] && _hFol[dv] && _hPlat[dv] &&
+           _hArrow[dv] && _hGrass[dv] && _hWater[dv] && _hVm[dv] && _hComp[dv];
+}
+
+- (void)refreshActivePSOs {
+    const uint32_t dv = _debugView;
+    _pTerrShadow  = sp_get_render(_sp, _hTerrShadow);
+    _pPropShadow  = sp_get_render(_sp, _hPropShadow);
+    _pFolShadow   = sp_get_render(_sp, _hFolShadow);
+    _pPlatShadow  = sp_get_render(_sp, _hPlatShadow);
+    _pArrowShadow = sp_get_render(_sp, _hArrowShadow);
+    _pPollen      = sp_get_render(_sp, _hPollen);
+    _pTrail       = sp_get_render(_sp, _hTrail);
+    _pBurst       = sp_get_render(_sp, _hBurst);
+    _pBloomDown   = sp_get_render(_sp, _hBloomDown);
+    _pBloomUp     = sp_get_render(_sp, _hBloomUp);
+
+    _pSky     = sp_get_render(_sp, _hSky[dv]);
+    _pTerrain = sp_get_render(_sp, _hTerrain[dv]);
+    _pProp    = sp_get_render(_sp, _hProp[dv]);
+    _pFol     = sp_get_render(_sp, _hFol[dv]);
+    _pPlat    = sp_get_render(_sp, _hPlat[dv]);
+    _pArrow   = sp_get_render(_sp, _hArrow[dv]);
+    _pGrass   = sp_get_render(_sp, _hGrass[dv]);
+    _pWater   = sp_get_render(_sp, _hWater[dv]);
+    _pVm      = sp_get_render(_sp, _hVm[dv]);
+    _pComp    = sp_get_render(_sp, _hComp[dv]);
+
+    _pGtaoMain = _hGtaoMain ? sp_get_compute(_sp, _hGtaoMain) : nil;
+    _pGtaoBlur = _hGtaoBlur ? sp_get_compute(_sp, _hGtaoBlur) : nil;
+    _pVolSun   = _hVolSun   ? sp_get_compute(_sp, _hVolSun)   : nil;
+    _pVolBlur  = _hVolBlur  ? sp_get_compute(_sp, _hVolBlur)  : nil;
 }
 
 - (BOOL)makeDummies {
@@ -876,6 +952,19 @@ static MeshBuf build_viewmodel_mesh(void) {
     _dummyDistortTex = [_dev newTextureWithDescriptor:td];
     if (!_dummyDistortTex) return NO;
     [_dummyDistortTex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:zero8 bytesPerRow:8];
+
+    // gtaoTex fallback: 1x1 RG16Float, neutral = (1.0, 1000.0) in IEEE-754 binary16.
+    td.pixelFormat = MTLPixelFormatRG16Float;
+    _dummyGtaoTex = [_dev newTextureWithDescriptor:td];
+    if (!_dummyGtaoTex) return NO;
+    const uint16_t gtaoNeutral[2] = { 0x3C00u, 0x63D0u };
+    [_dummyGtaoTex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:gtaoNeutral bytesPerRow:4];
+
+    // volSunTex fallback: 1x1 RGBA16Float, neutral = (0, 0, 0, 0).
+    td.pixelFormat = MTLPixelFormatRGBA16Float;
+    _dummyVolTex = [_dev newTextureWithDescriptor:td];
+    if (!_dummyVolTex) return NO;
+    [_dummyVolTex replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:zero8 bytesPerRow:8];
 
     // depthTex fallback: 1x1 Depth32Float, cleared to 1.0.
     MTLTextureDescriptor *dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:1 height:1 mipmapped:NO];
@@ -935,7 +1024,11 @@ static MeshBuf build_viewmodel_mesh(void) {
     _terrIdxCount = k;
     free(tv); free(ti);
 
-    // 2. Deterministic props from bow_core, bucketed by kind.
+    // 2. Deterministic props from bow_core, bucketed by kind + v5 UV/tangent-framed mesh bank.
+    if (!world_meshes_v5_build(_dev, &_worldMesh)) {
+        fprintf(stderr, "bow: world_meshes_v5_build failed\n");
+        return NO;
+    }
     BowProp all[BOW_MAX_PROPS];
     _totalProps = bow_v3_fill_props(_world, all, BOW_MAX_PROPS);
     BowProp buckets[PROP_KIND_COUNT][BOW_MAX_PROPS];
@@ -945,10 +1038,6 @@ static MeshBuf build_viewmodel_mesh(void) {
         if (kd < PROP_KIND_COUNT) buckets[kd][bcnt[kd]++] = all[i];
     }
     for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
-        MeshBuf mb = build_prop_mesh(kd);
-        _propVertCount[kd] = mb.len;
-        if (mb.len) _propVB[kd] = [_dev newBufferWithBytes:mb.v length:sizeof(MeshVert) * mb.len options:MTLResourceStorageModeShared];
-        free(mb.v);
         _propInstCount[kd] = bcnt[kd];
         if (bcnt[kd]) _propInst[kd] = [_dev newBufferWithBytes:buckets[kd] length:sizeof(BowProp) * bcnt[kd] options:MTLResourceStorageModeShared];
     }
@@ -961,43 +1050,38 @@ static MeshBuf build_viewmodel_mesh(void) {
         return NO;
     }
 
-    // 3. ~45,000 wind-swaying grass blades scattered on meadow terrain within r < 68 m.
+    // 3. ~85,000 wind-swaying grass blades, denser near the clearing/path/pond.
     GrassInst *gi = malloc(sizeof(GrassInst) * BOW_GRASS_TARGET);
     if (!gi) return NO;
     uint32_t rng = _cfg.seed ^ 0x67A55EEDu;
     uint32_t gc = 0, tries = 0;
-    while (gc < BOW_GRASS_TARGET && tries < BOW_GRASS_TARGET * 6u) {
+    while (gc < BOW_GRASS_TARGET && tries < BOW_GRASS_TARGET * 7u) {
         tries++;
-        float u = rng_f32(&rng);
-        float r = (gc < 16000u) ? (sqrtf(u) * 44.0f) : (sqrtf(u) * 68.0f);
-        float a = rng_f32(&rng) * BOW_TAU;
-        float x = cosf(a) * r, z = sinf(a) * r;
-        float y = bow_terrain_height(x, z);
-        if (y < 0.55f || y > 16.0f) continue;
-        if (bow_path_factor(x, z) > 0.16f) continue;
-        BOOL inPlat = NO;
-        for (uint32_t pi = 0u; pi < _platCount; pi++) {
-            const BowPlatform *pl = &_plats[pi];
-            if (pl->kind == PLAT_TOWER || pl->kind == PLAT_STEP) {
-                if (fabsf(x - pl->cx) <= pl->hx + 0.40f && fabsf(z - pl->cz) <= pl->hz + 0.40f) {
-                    inPlat = YES;
-                    break;
-                }
-            } else if (pl->kind == PLAT_JUMPPAD) {
-                float pr = fmaxf(pl->hx, pl->hz) * 1.12f + 0.25f;
-                float dx = x - pl->cx, dz = z - pl->cz;
-                if (dx * dx + dz * dz <= pr * pr) {
-                    inPlat = YES;
-                    break;
-                }
-            }
+        float x = 0.0f, z = 0.0f;
+        if (gc < 32000u) {
+            float r = sqrtf(rng_f32(&rng)) * 42.0f;
+            float a = rng_f32(&rng) * BOW_TAU;
+            x = cosf(a) * r;
+            z = sinf(a) * r + 4.0f;
+        } else if (gc < 46000u) {
+            /* Extra lush density along the spawn -> pond -> clearing corridor. */
+            x = -26.0f + rng_f32(&rng) * 52.0f;
+            z = -28.0f + rng_f32(&rng) * 68.0f;
+        } else {
+            float r = sqrtf(rng_f32(&rng)) * 72.0f;
+            float a = rng_f32(&rng) * BOW_TAU;
+            x = cosf(a) * r;
+            z = sinf(a) * r;
         }
-        if (inPlat) continue;
+        float y = bow_terrain_height(x, z);
+        if (y < 0.45f || y > 16.0f) continue;
+        if (bow_path_factor(x, z) > 0.16f) continue;
+        if (point_in_platform(x, z, _plats, _platCount, 0.40f)) continue;
         float hx = (bow_terrain_height(x + 0.6f, z) - bow_terrain_height(x - 0.6f, z)) / 1.2f;
         float hz = (bow_terrain_height(x, z + 0.6f) - bow_terrain_height(x, z - 0.6f)) / 1.2f;
         if (hx * hx + hz * hz > 0.18f) continue;
-        float h = 0.30f + rng_f32(&rng) * 0.36f;
-        float w = 0.080f + rng_f32(&rng) * 0.050f;
+        float h = 0.30f + rng_f32(&rng) * 0.38f;
+        float w = 0.080f + rng_f32(&rng) * 0.052f;
         gi[gc++] = (GrassInst){
             x, y - 0.03f, z,
             rng_f32(&rng) * BOW_TAU,
@@ -1009,6 +1093,110 @@ static MeshBuf build_viewmodel_mesh(void) {
     _grassCount = gc;
     _grassBuf = [_dev newBufferWithBytes:gi length:sizeof(GrassInst) * (size_t)gc options:MTLResourceStorageModeShared];
     free(gi);
+
+    // 3b. ~5,000 meadow wildflowers (FOL_WILDFLOWER, r < 75 m, organic drifts).
+    {
+        BowProp *wf = malloc(sizeof(BowProp) * BOW_WILDFLOWER_TARGET);
+        if (!wf) return NO;
+        uint32_t wrng = _cfg.seed ^ 0xF10E25A1u;
+        uint32_t wc = 0u, wtries = 0u;
+        while (wc < BOW_WILDFLOWER_TARGET && wtries < BOW_WILDFLOWER_TARGET * 14u) {
+            wtries++;
+            float maxR = (wc < 2600u) ? 46.0f : 75.0f;
+            float r = sqrtf(rng_f32(&wrng)) * maxR;
+            float a = rng_f32(&wrng) * BOW_TAU;
+            float x = cosf(a) * r, z = sinf(a) * r;
+            float pdx = x - BOW_POND_X, pdz = z - BOW_POND_Z;
+            if (pdx * pdx + pdz * pdz < 15.5f * 15.5f) continue;
+            float y = bow_terrain_height(x, z);
+            if (y < 0.70f || y > 15.0f) continue;
+            if (bow_path_factor(x, z) > 0.14f) continue;
+            /* Soft patch mask so flowers gather in natural sunlit meadow drifts. */
+            float patch = 0.5f + 0.5f * sinf(x * 0.17f + 0.6f) * cosf(z * 0.15f - 0.4f);
+            if (rng_f32(&wrng) > 0.18f + 0.82f * patch * patch) continue;
+            if (point_in_platform(x, z, _plats, _platCount, 0.50f)) continue;
+            float hx = (bow_terrain_height(x + 0.6f, z) - bow_terrain_height(x - 0.6f, z)) / 1.2f;
+            float hz = (bow_terrain_height(x, z + 0.6f) - bow_terrain_height(x, z - 0.6f)) / 1.2f;
+            if (hx * hx + hz * hz > 0.16f) continue;
+            float sc = 0.65f + rng_f32(&wrng) * 0.70f;
+            wf[wc++] = (BowProp){
+                .x = x, .y = y - 0.03f, .z = z,
+                .scale = sc,
+                .yaw = rng_f32(&wrng) * BOW_TAU,
+                .kind = FOL_WILDFLOWER,
+                .tint = rng_f32(&wrng),
+                .radius = 0.35f * sc,
+            };
+        }
+        _scatterCount[WV5_SCATTER_WILDFLOWER] = wc;
+        if (wc > 0u) {
+            _scatterInst[WV5_SCATTER_WILDFLOWER] = [_dev newBufferWithBytes:wf length:sizeof(BowProp) * (size_t)wc options:MTLResourceStorageModeShared];
+        }
+        free(wf);
+    }
+
+    // 3c. ~2,800 pond-shore reeds & scattered meadow tall-grass tufts (FOL_GRASS_REED).
+    {
+        BowProp *rd = malloc(sizeof(BowProp) * BOW_REED_TARGET);
+        if (!rd) return NO;
+        uint32_t rrng = _cfg.seed ^ 0x2EED5B07u;
+        uint32_t rc = 0u, rtries = 0u;
+        const uint32_t shoreTarget = 2000u;
+        while (rc < shoreTarget && rtries < shoreTarget * 18u) {
+            rtries++;
+            float a = rng_f32(&rrng) * BOW_TAU;
+            /* Organic shoreline clumping leaving natural open sightlines to the water. */
+            float clump = 0.5f + 0.5f * sinf(a * 5.0f + 0.8f) * cosf(a * 3.0f - 0.3f);
+            if (rng_f32(&rrng) > 0.22f + 0.78f * clump) continue;
+            float r = 7.0f + rng_f32(&rrng) * 16.0f;
+            float x = BOW_POND_X + cosf(a) * r;
+            float z = BOW_POND_Z + sinf(a) * r;
+            float y = bow_terrain_height(x, z);
+            if (y < -0.25f || y > 0.85f) continue;
+            if (bow_path_factor(x, z) > 0.20f) continue;
+            if (point_in_platform(x, z, _plats, _platCount, 0.35f)) continue;
+            float hx = (bow_terrain_height(x + 0.5f, z) - bow_terrain_height(x - 0.5f, z)) / 1.0f;
+            float hz = (bow_terrain_height(x, z + 0.5f) - bow_terrain_height(x, z - 0.5f)) / 1.0f;
+            if (hx * hx + hz * hz > 0.48f) continue;
+            float sc = 0.75f + rng_f32(&rrng) * 0.80f;
+            rd[rc++] = (BowProp){
+                .x = x, .y = y - 0.04f, .z = z,
+                .scale = sc,
+                .yaw = rng_f32(&rrng) * BOW_TAU,
+                .kind = FOL_GRASS_REED,
+                .tint = rng_f32(&rrng),
+                .radius = 0.40f * sc,
+            };
+        }
+        rtries = 0u;
+        while (rc < BOW_REED_TARGET && rtries < BOW_REED_TARGET * 10u) {
+            rtries++;
+            float r = sqrtf(rng_f32(&rrng)) * 68.0f;
+            float a = rng_f32(&rrng) * BOW_TAU;
+            float x = cosf(a) * r, z = sinf(a) * r;
+            float y = bow_terrain_height(x, z);
+            if (y < 0.55f || y > 14.0f) continue;
+            if (bow_path_factor(x, z) > 0.16f) continue;
+            if (point_in_platform(x, z, _plats, _platCount, 0.45f)) continue;
+            float hx = (bow_terrain_height(x + 0.6f, z) - bow_terrain_height(x - 0.6f, z)) / 1.2f;
+            float hz = (bow_terrain_height(x, z + 0.6f) - bow_terrain_height(x, z - 0.6f)) / 1.2f;
+            if (hx * hx + hz * hz > 0.20f) continue;
+            float sc = 0.65f + rng_f32(&rrng) * 0.60f;
+            rd[rc++] = (BowProp){
+                .x = x, .y = y - 0.03f, .z = z,
+                .scale = sc,
+                .yaw = rng_f32(&rrng) * BOW_TAU,
+                .kind = FOL_GRASS_REED,
+                .tint = rng_f32(&rrng),
+                .radius = 0.35f * sc,
+            };
+        }
+        _scatterCount[WV5_SCATTER_REED] = rc;
+        if (rc > 0u) {
+            _scatterInst[WV5_SCATTER_REED] = [_dev newBufferWithBytes:rd length:sizeof(BowProp) * (size_t)rc options:MTLResourceStorageModeShared];
+        }
+        free(rd);
+    }
 
     // 4. Subdivided reflective pond water quad covering (-11, -6) basin.
     const uint32_t WN = 64u, WV = WN + 1u;
@@ -1087,6 +1275,23 @@ static MeshBuf build_viewmodel_mesh(void) {
     dd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
     _depthTex = [_dev newTextureWithDescriptor:dd];
 
+    // Half-res GTAO (RG16Float) & quarter-res volumetric sun shafts (RGBA16Float).
+    const uint32_t aoW = MAX(rw / 2u, 1u), aoH = MAX(rh / 2u, 1u);
+    MTLTextureDescriptor *gd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG16Float width:aoW height:aoH mipmapped:NO];
+    gd.storageMode = MTLStorageModePrivate;
+    gd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    _gtaoA = [_dev newTextureWithDescriptor:gd];
+    _gtaoB = [_dev newTextureWithDescriptor:gd];
+    if (!_gtaoA || !_gtaoB) return NO;
+
+    const uint32_t volW = MAX(rw / 4u, 1u), volH = MAX(rh / 4u, 1u);
+    MTLTextureDescriptor *vd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:volW height:volH mipmapped:NO];
+    vd.storageMode = MTLStorageModePrivate;
+    vd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+    _volA = [_dev newTextureWithDescriptor:vd];
+    _volB = [_dev newTextureWithDescriptor:vd];
+    if (!_volA || !_volB) return NO;
+
     uint32_t bw = rw, bh = rh;
     for (int i = 0; i < 3; i++) {
         bw = MAX(bw / 2u, 1u); bh = MAX(bh / 2u, 1u);
@@ -1156,32 +1361,51 @@ static MeshBuf build_viewmodel_mesh(void) {
     _dev = MTLCreateSystemDefaultDevice();
     if (!_dev) return NO;
     _queue = [_dev newCommandQueue];
-    if (!_queue || ![self loadLibrary]) return NO;
+    if (!_queue || ![self loadShaderPipeline]) return NO;
 
     MTLPixelFormat hdr = MTLPixelFormatRGBA16Float;
     MTLPixelFormat dep = MTLPixelFormatDepth32Float;
     MTLPixelFormat shFmt = MTLPixelFormatDepth16Unorm;
-    _pTerrShadow  = [self makePSO:@"terrain_shadow_vs" fs:nil color:MTLPixelFormatInvalid depth:shFmt samples:1 blend:0 rgbOnly:NO];
-    _pPropShadow  = [self makePSO:@"prop_shadow_vs"     fs:nil color:MTLPixelFormatInvalid depth:shFmt samples:1 blend:0 rgbOnly:NO];
-    _pPlatShadow  = [self makePSO:@"platform_shadow_vs" fs:nil color:MTLPixelFormatInvalid depth:shFmt samples:1 blend:0 rgbOnly:NO];
-    _pArrowShadow = [self makePSO:@"arrow_shadow_vs"    fs:nil color:MTLPixelFormatInvalid depth:shFmt samples:1 blend:0 rgbOnly:NO];
-    _pSky         = [self makePSO:@"sky_vs"      fs:@"sky_fs"      color:hdr depth:dep samples:4 blend:0 rgbOnly:NO];
-    _pTerrain     = [self makePSO:@"terrain_vs"  fs:@"terrain_fs"  color:hdr depth:dep samples:4 blend:0 rgbOnly:NO];
-    _pProp        = [self makePSO:@"prop_vs"     fs:@"prop_fs"     color:hdr depth:dep samples:4 blend:0 rgbOnly:NO];
-    _pPlat        = [self makePSO:@"platform_vs" fs:@"platform_fs" color:hdr depth:dep samples:4 blend:0 rgbOnly:NO];
-    _pArrow       = [self makePSO:@"arrow_vs"   fs:@"arrow_fs"   color:hdr depth:dep samples:4 blend:0 rgbOnly:NO];
-    _pGrass       = [self makePSO:@"grass_vs"   fs:@"grass_fs"   color:hdr depth:dep samples:4 blend:0 rgbOnly:NO];
+    _hTerrShadow  = [self registerRenderPSO:"bow.terrain_shadow"  vs:"terrain_shadow_vs"    fs:NULL                   color:MTLPixelFormatInvalid depth:shFmt samples:1 blend:0 rgbOnly:NO  hasDebugView:NO debugView:0u];
+    _hPropShadow  = [self registerRenderPSO:"bow.prop_v5_shadow"  vs:"prop_v5_shadow_vs"    fs:NULL                   color:MTLPixelFormatInvalid depth:shFmt samples:1 blend:0 rgbOnly:NO  hasDebugView:NO debugView:0u];
+    _hFolShadow   = [self registerRenderPSO:"bow.fol_v5_shadow"   vs:"foliage_v5_shadow_vs" fs:"foliage_v5_shadow_fs" color:MTLPixelFormatInvalid depth:shFmt samples:1 blend:0 rgbOnly:NO  hasDebugView:NO debugView:0u];
+    _hPlatShadow  = [self registerRenderPSO:"bow.platform_shadow" vs:"platform_shadow_vs"   fs:NULL                   color:MTLPixelFormatInvalid depth:shFmt samples:1 blend:0 rgbOnly:NO  hasDebugView:NO debugView:0u];
+    _hArrowShadow = [self registerRenderPSO:"bow.arrow_shadow"    vs:"arrow_shadow_vs"      fs:NULL                   color:MTLPixelFormatInvalid depth:shFmt samples:1 blend:0 rgbOnly:NO  hasDebugView:NO debugView:0u];
     // In-pass transparents write RGB only so _hdrTex.a (+1 viewmodel, -0.7/-1.0 enemy) stays intact.
-    _pWater       = [self makePSO:@"water_vs"   fs:@"water_fs"   color:hdr depth:dep samples:4 blend:1 rgbOnly:YES];
-    _pPollen      = [self makePSO:@"pollen_vs"  fs:@"pollen_fs"  color:hdr depth:dep samples:4 blend:2 rgbOnly:YES];
-    _pTrail       = [self makePSO:@"trail_vs"   fs:@"trail_fs"   color:hdr depth:dep samples:4 blend:2 rgbOnly:YES];
-    _pBurst       = [self makePSO:@"burst_vs"   fs:@"burst_fs"   color:hdr depth:dep samples:4 blend:1 rgbOnly:YES];
-    _pVm          = [self makePSO:@"viewmodel_vs" fs:@"viewmodel_fs" color:hdr depth:dep samples:4 blend:0 rgbOnly:NO];
-    _pBloomDown   = [self makePSO:@"fullscreen_vs" fs:@"bloom_down_fs" color:hdr depth:MTLPixelFormatInvalid samples:1 blend:0 rgbOnly:NO];
-    _pBloomUp     = [self makePSO:@"fullscreen_vs" fs:@"bloom_up_fs"   color:hdr depth:MTLPixelFormatInvalid samples:1 blend:2 rgbOnly:NO];
-    _pComp        = [self makePSO:@"fullscreen_vs" fs:@"composite_fs"  color:MTLPixelFormatBGRA8Unorm_sRGB depth:MTLPixelFormatInvalid samples:1 blend:0 rgbOnly:NO];
-    if (!_pTerrShadow || !_pPropShadow || !_pPlatShadow || !_pArrowShadow || !_pSky || !_pTerrain || !_pProp || !_pPlat || !_pArrow ||
-        !_pGrass || !_pWater || !_pPollen || !_pTrail || !_pBurst || !_pVm || !_pBloomDown || !_pBloomUp || !_pComp) return NO;
+    _hPollen      = [self registerRenderPSO:"bow.pollen"          vs:"pollen_vs"            fs:"pollen_fs"            color:hdr depth:dep samples:4 blend:2 rgbOnly:YES hasDebugView:NO debugView:0u];
+    _hTrail       = [self registerRenderPSO:"bow.trail"           vs:"trail_vs"             fs:"trail_fs"             color:hdr depth:dep samples:4 blend:2 rgbOnly:YES hasDebugView:NO debugView:0u];
+    _hBurst       = [self registerRenderPSO:"bow.burst"           vs:"burst_vs"             fs:"burst_fs"             color:hdr depth:dep samples:4 blend:1 rgbOnly:YES hasDebugView:NO debugView:0u];
+    _hBloomDown   = [self registerRenderPSO:"bow.bloom_down"      vs:"fullscreen_vs"        fs:"bloom_down_fs"        color:hdr depth:MTLPixelFormatInvalid samples:1 blend:0 rgbOnly:NO hasDebugView:NO debugView:0u];
+    _hBloomUp     = [self registerRenderPSO:"bow.bloom_up"        vs:"fullscreen_vs"        fs:"bloom_up_fs"          color:hdr depth:MTLPixelFormatInvalid samples:1 blend:2 rgbOnly:NO hasDebugView:NO debugView:0u];
+    if (!_hTerrShadow || !_hPropShadow || !_hFolShadow || !_hPlatShadow || !_hArrowShadow ||
+        !_hPollen || !_hTrail || !_hBurst || !_hBloomDown || !_hBloomUp) return NO;
+    if (![self ensureDebugViewPSOs:_debugView]) return NO;
+
+    if (_cfg.no_gtao == 0u) {
+        _hGtaoMain = [self registerComputePSO:"bow.gtao_main" lib:"pbr" fn:"gtao_main_cs"];
+        _hGtaoBlur = [self registerComputePSO:"bow.gtao_blur" lib:"pbr" fn:"gtao_blur_cs"];
+        if (!_hGtaoMain || !_hGtaoBlur) return NO;
+    }
+    if (_cfg.no_vol == 0u) {
+        _hVolSun  = [self registerComputePSO:"bow.vol_sun"  lib:"pbr" fn:"vol_sun_cs"];
+        _hVolBlur = [self registerComputePSO:"bow.vol_blur" lib:"pbr" fn:"vol_blur_cs"];
+        if (!_hVolSun || !_hVolBlur) return NO;
+    }
+    [self refreshActivePSOs];
+    sp_flush_archives(_sp, false);
+
+    if (!pbr_textures_bake(_dev, _queue, _pbrLib, BOW_SUN_X, BOW_SUN_Y, BOW_SUN_Z, &_pbr)) {
+        fprintf(stderr, "bow: pbr_textures_bake failed\n");
+        return NO;
+    }
+    if (_dumpPbrPath) {
+        if (!pbr_textures_dump_sheet(_dev, _queue, &_pbr, _dumpPbrPath.UTF8String)) {
+            fprintf(stderr, "bow: pbr_textures_dump_sheet(%s) failed\n", _dumpPbrPath.UTF8String);
+            return NO;
+        }
+        printf("pbr_sheet %s\n", _dumpPbrPath.UTF8String);
+        fflush(stdout);
+    }
 
     MTLDepthStencilDescriptor *ds = [MTLDepthStencilDescriptor new];
     ds.depthCompareFunction = MTLCompareFunctionLess; ds.depthWriteEnabled = YES;
@@ -1208,9 +1432,10 @@ static MeshBuf build_viewmodel_mesh(void) {
     _fHorde = [_dev newFence];
     _fPre   = [_dev newFence];
     _fScene = [_dev newFence];
+    _fAoVol = [_dev newFence];
     _fLod4  = [_dev newFence];
     _fVfx   = [_dev newFence];
-    if (!_fHorde || !_fPre || !_fScene || !_fLod4 || !_fVfx) return NO;
+    if (!_fHorde || !_fPre || !_fScene || !_fAoVol || !_fLod4 || !_fVfx) return NO;
 
     if (![self makeDummies]) return NO;
 
@@ -1226,7 +1451,7 @@ static MeshBuf build_viewmodel_mesh(void) {
 
     // Boot VFX subsystem (unless --no-vfx).
     if (!_cfg.no_vfx) {
-        _vfxLib = [self loadMetallibNamed:@"vfx.metallib"];
+        if (!_vfxLib) _vfxLib = [self loadMetallibNamed:@"vfx.metallib"];
         if (!_vfxLib) return NO;
         float *hData = malloc(sizeof(float) * (size_t)VFX_HEIGHT_RES * VFX_HEIGHT_RES);
         uint8_t *bData = malloc((size_t)VFX_BIOME_RES * VFX_BIOME_RES * 4u);
@@ -1260,7 +1485,7 @@ static MeshBuf build_viewmodel_mesh(void) {
 
     // Boot Horde subsystem (unless --no-horde).
     if (!_cfg.no_horde) {
-        _hordeLib = [self loadMetallibNamed:@"horde.metallib"];
+        if (!_hordeLib) _hordeLib = [self loadMetallibNamed:@"horde.metallib"];
         if (!_hordeLib) return NO;
         _flowBuf = malloc(BOW_FLOW_BYTES);
         float *sdfData = malloc(sizeof(float) * (size_t)HORDE_SDF_DIM * HORDE_SDF_DIM * 4u);
@@ -1538,6 +1763,17 @@ static MeshBuf build_viewmodel_mesh(void) {
     [enc setFragmentBytes:orrery length:sizeof(*orrery) atIndex:11];
     [enc setFragmentTexture:aoTex atIndex:4];
     [enc setFragmentTexture:rippleTex atIndex:5];
+
+    // Locked bow v5 PBR & IBL slots (texture 6..12, sampler 2..3).
+    [enc setFragmentTexture:_pbr.pbrAlbedoAo atIndex:6];
+    [enc setFragmentTexture:_pbr.pbrNrmRh    atIndex:7];
+    [enc setFragmentTexture:_pbr.folAlbedoA  atIndex:8];
+    [enc setFragmentTexture:_pbr.folNrmRt    atIndex:9];
+    [enc setFragmentTexture:_pbr.detailNrm   atIndex:10];
+    [enc setFragmentTexture:_pbr.brdfLut     atIndex:11];
+    [enc setFragmentTexture:_pbr.skyIbl      atIndex:12];
+    [enc setFragmentSamplerState:_pbr.anisoSampler atIndex:2];
+    [enc setFragmentSamplerState:_pbr.clampSampler atIndex:3];
 }
 
 - (void)encodeOffscreen:(id<MTLCommandBuffer>)cb slot:(NSUInteger)slot {
@@ -1622,12 +1858,21 @@ static MeshBuf build_viewmodel_mesh(void) {
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_platMesh.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_platMesh.ib indexBufferOffset:0];
         }
 
+        // Opaque v5 props (backface-culled, depth-only).
         [enc setRenderPipelineState:_pPropShadow];
+        [enc setVertexBuffer:_worldMesh.vb offset:0 atIndex:1];
         for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
-            if (!_propInstCount[kd] || !_propVertCount[kd]) continue;
-            [enc setVertexBuffer:_propVB[kd] offset:0 atIndex:1];
-            [enc setVertexBuffer:_propInst[kd] offset:0 atIndex:2];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_propVertCount[kd] instanceCount:_propInstCount[kd]];
+            draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.opaque[kd], _propInst[kd], _propInstCount[kd]);
+        }
+
+        // Alpha-cutout v5 foliage card shadows (double-sided).
+        [enc setCullMode:MTLCullModeNone];
+        [enc setRenderPipelineState:_pFolShadow];
+        [enc setFragmentTexture:_pbr.folAlbedoA atIndex:8];
+        [enc setFragmentSamplerState:_pbr.anisoSampler atIndex:2];
+        [enc setFragmentSamplerState:_pbr.clampSampler atIndex:3];
+        for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
+            draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.foliage[kd], _propInst[kd], _propInstCount[kd]);
         }
         if (ac > 0u) {
             [enc setCullMode:MTLCullModeNone];
@@ -1684,13 +1929,11 @@ static MeshBuf build_viewmodel_mesh(void) {
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_platMesh.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_platMesh.ib indexBufferOffset:0];
         }
 
-        // Instanced props
+        // Instanced opaque v5 props (MTLCullModeBack, zero discard for full TBDR HSR).
         [enc setRenderPipelineState:_pProp];
+        [enc setVertexBuffer:_worldMesh.vb offset:0 atIndex:1];
         for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
-            if (!_propInstCount[kd] || !_propVertCount[kd]) continue;
-            [enc setVertexBuffer:_propVB[kd] offset:0 atIndex:1];
-            [enc setVertexBuffer:_propInst[kd] offset:0 atIndex:2];
-            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:_propVertCount[kd] instanceCount:_propInstCount[kd]];
+            draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.opaque[kd], _propInst[kd], _propInstCount[kd]);
         }
 
         // Instanced 3D world arrows (double-sided for fletching vanes)
@@ -1720,7 +1963,20 @@ static MeshBuf build_viewmodel_mesh(void) {
                       clusterBuf:clusterBuf orrery:&orrery contactAoTex:aoTex rippleTex:rippleTex];
         }
 
-        // Sky dome at z = 1.0 (after opaques for early-Z savings)
+        // Alpha-cutout v5 foliage cards + wildflower/reed scatter (after all opaques for TBDR HSR, _hdrTex.a = 0).
+        [enc setCullMode:MTLCullModeNone];
+        [enc setDepthStencilState:_dsWrite];
+        [enc setRenderPipelineState:_pFol];
+        [enc setVertexBuffer:_worldMesh.vb offset:0 atIndex:1];
+        for (uint32_t kd = 0; kd < PROP_KIND_COUNT; kd++) {
+            draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.foliage[kd], _propInst[kd], _propInstCount[kd]);
+        }
+        draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.wildflower,
+                       _scatterInst[WV5_SCATTER_WILDFLOWER], _scatterCount[WV5_SCATTER_WILDFLOWER]);
+        draw_wv5_slice(enc, _worldMesh.ib, _worldMesh.reed,
+                       _scatterInst[WV5_SCATTER_REED], _scatterCount[WV5_SCATTER_REED]);
+
+        // Sky dome at z = 1.0 (after opaques & foliage for early-Z savings)
         [enc setCullMode:MTLCullModeNone];
         [enc setDepthStencilState:_dsSky];
         [enc setRenderPipelineState:_pSky];
@@ -1770,6 +2026,89 @@ static MeshBuf build_viewmodel_mesh(void) {
 
         [enc updateFence:_fScene afterStages:MTLRenderStageFragment];
         [enc endEncoding];
+    }
+
+    // P2b: Half-res GTAO + quarter-res volumetric sun shafts (post_gtao_vol.metal).
+    const BOOL gtaoOn = (_cfg.no_gtao == 0u) && _pGtaoMain && _pGtaoBlur && _gtaoA && _gtaoB;
+    const BOOL volOn  = (_cfg.no_vol  == 0u) && _pVolSun   && _pVolBlur  && _volA  && _volB;
+    _slotGtaoOn[slot] = gtaoOn;
+    _slotVolOn[slot]  = volOn;
+    if (gtaoOn || volOn) {
+        const BowFrame *fr = (const BowFrame *)((const uint8_t *)_frameRing.contents + foff);
+        float invP0 = fabsf(fr->proj_mat[0]) > 1e-6f
+            ? (1.0f / fr->proj_mat[0])
+            : (tanf(fr->fov_rad * 0.5f) * fr->aspect);
+        float invP5 = fabsf(fr->proj_mat[5]) > 1e-6f
+            ? (1.0f / fr->proj_mat[5])
+            : tanf(fr->fov_rad * 0.5f);
+        PostAoVolUniforms u = {
+            .cam_pos_time        = { fr->cam_x, fr->cam_y, fr->cam_z, fr->time },
+            .sun_dir_water_y     = { fr->sun_x, fr->sun_y, fr->sun_z, fr->water_y },
+            .sun_color_intensity = { 3.25f, 1.98f, 0.92f, volOn ? 0.55f : 0.0f },
+            .proj_params         = { invP0, invP5, VFX_NEAR_Z, VFX_FAR_Z },
+            .gtao_params         = { 1.6f, 1.65f, gtaoOn ? 1.0f : 0.0f, 1.0f },
+            .gtao_fade           = { 80.0f, 180.0f, 0.615f, 128.0f },
+            .vol_params          = { 0.0045f, 0.065f, 0.72f, 160.0f },
+            .frame_flags         = { fr->tick, 0u, 0u, 0u },
+        };
+        memcpy(u.inv_view_proj, fr->inv_view_proj, sizeof(u.inv_view_proj));
+        memcpy(u.light_view_proj, fr->light_view_proj, sizeof(u.light_view_proj));
+
+        id<MTLComputeCommandEncoder> cenc = [cb computeCommandEncoder];
+        cenc.label = @"bow.P2b.gtao_vol";
+        [cenc waitForFence:_fScene];
+        const MTLSize tg = MTLSizeMake(16u, 16u, 1u);
+        const int32_t dirH[2] = { 1, 0 };
+        const int32_t dirV[2] = { 0, 1 };
+
+        if (gtaoOn) {
+            const MTLSize grid = MTLSizeMake((_gtaoA.width + 15u) / 16u, (_gtaoA.height + 15u) / 16u, 1u);
+            [cenc setComputePipelineState:_pGtaoMain];
+            [cenc setBytes:&u length:sizeof(u) atIndex:0];
+            [cenc setTexture:_depthTex atIndex:0];
+            [cenc setTexture:_gtaoA atIndex:1];
+            [cenc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+
+            [cenc setComputePipelineState:_pGtaoBlur];
+            [cenc setBytes:&u length:sizeof(u) atIndex:0];
+            [cenc setBytes:dirH length:sizeof(dirH) atIndex:1];
+            [cenc setTexture:_gtaoA atIndex:0];
+            [cenc setTexture:_gtaoB atIndex:1];
+            [cenc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+
+            [cenc setBytes:dirV length:sizeof(dirV) atIndex:1];
+            [cenc setTexture:_gtaoB atIndex:0];
+            [cenc setTexture:_gtaoA atIndex:1];
+            [cenc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+        }
+
+        if (volOn) {
+            const MTLSize grid = MTLSizeMake((_volA.width + 15u) / 16u, (_volA.height + 15u) / 16u, 1u);
+            [cenc setComputePipelineState:_pVolSun];
+            [cenc setBytes:&u length:sizeof(u) atIndex:0];
+            [cenc setTexture:_depthTex atIndex:0];
+            [cenc setTexture:_shadowTex atIndex:1];
+            [cenc setTexture:_volA atIndex:2];
+            [cenc setSamplerState:_sampShadow atIndex:0];
+            [cenc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+
+            [cenc setComputePipelineState:_pVolBlur];
+            [cenc setBytes:&u length:sizeof(u) atIndex:0];
+            [cenc setBytes:dirH length:sizeof(dirH) atIndex:1];
+            [cenc setTexture:_volA atIndex:0];
+            [cenc setTexture:_depthTex atIndex:1];
+            [cenc setTexture:_volB atIndex:2];
+            [cenc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+
+            [cenc setBytes:dirV length:sizeof(dirV) atIndex:1];
+            [cenc setTexture:_volB atIndex:0];
+            [cenc setTexture:_depthTex atIndex:1];
+            [cenc setTexture:_volA atIndex:2];
+            [cenc dispatchThreadgroups:grid threadsPerThreadgroup:tg];
+        }
+
+        [cenc updateFence:_fAoVol];
+        [cenc endEncoding];
     }
 
     // P3-P7: Horde LOD4 1x splat resolve + VFX post (or legacy 3-mip bloom when VFX is OFF).
@@ -1842,6 +2181,9 @@ static MeshBuf build_viewmodel_mesh(void) {
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
     enc.label = @"bow.P8.composite";
     [enc waitForFence:_fVfx beforeStages:MTLRenderStageFragment];
+    if (_slotGtaoOn[slot] || _slotVolOn[slot]) {
+        [enc waitForFence:_fAoVol beforeStages:MTLRenderStageFragment];
+    }
     [enc setViewport:(MTLViewport){0, 0, (double)target.width, (double)target.height, 0.0, 1.0}];
     [enc setRenderPipelineState:_pComp];
     [enc setDepthStencilState:_dsNone];
@@ -1851,6 +2193,8 @@ static MeshBuf build_viewmodel_mesh(void) {
     [enc setFragmentTexture:(_slotBloomTex[slot] ? _slotBloomTex[slot] : _bloom[0]) atIndex:1];
     [enc setFragmentTexture:(_slotDistortTex[slot] ? _slotDistortTex[slot] : _dummyDistortTex) atIndex:2];
     [enc setFragmentTexture:(_depthTex ? _depthTex : _dummyDepthTex) atIndex:3];
+    [enc setFragmentTexture:(_slotGtaoOn[slot] ? _gtaoA : _dummyGtaoTex) atIndex:6];
+    [enc setFragmentTexture:(_slotVolOn[slot]  ? _volA  : _dummyVolTex)  atIndex:7];
     [enc setFragmentSamplerState:_sampLinear atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
@@ -1874,6 +2218,31 @@ static MeshBuf build_viewmodel_mesh(void) {
         _lastStats.dropped_frames++;
         return;
     }
+    if (_sp && _cfg.no_hot_reload == 0u) {
+        uint32_t gen = sp_poll_reload(_sp, CACurrentMediaTime());
+        SpStats st = sp_get_stats(_sp);
+        if (gen != _spReloadGen) {
+            _spReloadGen = gen;
+            [self refreshActivePSOs];
+            fprintf(stderr, "bow: [ShaderForge] hot-reloaded shaders (gen=%u, reloads=%u, %.1f ms)\n",
+                    gen, st.reload_count, st.last_compile_ms);
+        }
+        if (st.reload_errors != _spReloadErrors) {
+            _spReloadErrors = st.reload_errors;
+            const char *e = sp_last_error(_sp);
+            fprintf(stderr, "bow: [ShaderForge] reload error #%u: %s\n",
+                    st.reload_errors, (e && e[0]) ? e : "(unknown)");
+        }
+    }
+    if ([_view consumeDebugViewCycle]) {
+        uint32_t nextDv = (_debugView + 1u) % BOW_DBG_CYCLE_COUNT;
+        if ([self ensureDebugViewPSOs:nextDv]) {
+            _debugView = nextDv;
+            [self refreshActivePSOs];
+            fprintf(stderr, "bow: debug view -> %u (%s)\n", _debugView, debug_view_label(_debugView));
+        }
+    }
+
     uint32_t slot = _frameIdx % 3u;
     _frameIdx++;
 
@@ -1920,9 +2289,11 @@ static MeshBuf build_viewmodel_mesh(void) {
         _lastStats.fps = _fps;
         uint32_t combo = frame->combo > 0u ? frame->combo : 1u;
         const char *godTag = (frame->flags & FLAG_GOD_MODE) ? "[GOD] " : "";
+        char dbgTag[32] = "";
+        if (_debugView != 0u) snprintf(dbgTag, sizeof(dbgTag), "[DBG:%s] ", debug_view_label(_debugView));
         _window.title = [NSString stringWithFormat:
-            @"bow %s— %.1f fps | GPU %.1f ms | horde %u | kills %u (x%u) | %s | score %u | 1-4 arrow, -/= horde, H refill, G fly, Esc cursor",
-            godTag, _fps, _lastStats.gpu_ms, frame->horde_alive, frame->kills, combo,
+            @"bow %s%s— %.1f fps | GPU %.1f ms | horde %u | kills %u (x%u) | %s | score %u | 1-4 arrow, -/= horde, H refill, G fly, B dbg, Esc cursor",
+            godTag, dbgTag, _fps, _lastStats.gpu_ms, frame->horde_alive, frame->kills, combo,
             arrow_kind_label(frame->arrow_kind), frame->score];
     }
 }
@@ -1993,6 +2364,9 @@ static MeshBuf build_viewmodel_mesh(void) {
     }
     for (int i = 0; i < 3; i++) { _slotBloomTex[i] = nil; _slotDistortTex[i] = nil; }
     platform_mesh_release(&_platMesh);
+    world_meshes_v5_release(&_worldMesh);
+    pbr_textures_release(&_pbr);
+    if (_sp) { sp_flush_archives(_sp, true); sp_destroy(_sp); _sp = NULL; }
     if (_vfx) { vfx_destroy(_vfx); _vfx = NULL; }
     if (_horde) { horde_destroy(_horde); _horde = NULL; }
     if (_world) { bow_v3_destroy(_world); _world = 0u; }
@@ -2220,6 +2594,10 @@ static MeshBuf build_viewmodel_mesh(void) {
 }
 
 - (int32_t)runHeadlessInner {
+    if (_dumpPbrPath && !_shotPath && !_cfg.bench && !_benchHordeCsv &&
+        !_cfg.demo_orrery && !_cfg.demo_blast && !_cfg.demo_shoot && !_cfg.has_draw && _cfg.frames == 0u) {
+        return 0;
+    }
     if (![self makeTargetsForDrawW:_drawW height:_drawH]) return 2;
     if (_benchHordeCsv) {
         return [self runBenchHorde];
@@ -2374,7 +2752,8 @@ int32_t bow_mac_run(const BowConfig *cfg) {
         BowRunner *r = [[BowRunner alloc] initWithConfig:cfg];
         if (![r setup]) { fprintf(stderr, "bow: setup failed\n"); return 1; }
         BOOL headless = (cfg->headless || cfg->bench || cfg->demo_orrery || cfg->demo_blast ||
-                         (cfg->bench_horde_csv && cfg->bench_horde_csv[0])) ? YES : NO;
+                         (cfg->bench_horde_csv && cfg->bench_horde_csv[0]) ||
+                         (cfg->dump_pbr_path && cfg->dump_pbr_path[0])) ? YES : NO;
         return headless ? [r runHeadless] : [r runWindowed];
     }
 }
