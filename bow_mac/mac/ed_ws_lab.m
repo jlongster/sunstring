@@ -36,9 +36,13 @@
 #include <string.h>
 
 #include "ed_core.h"
+#include "ed_bow_tuner.h"
 #include "ed_graph.h"
 #include "creature_pack.h"
 #include "enemy_meshes.h"
+
+void ed_ws_lab_open_bow_tuner(void);
+EdBowTuner *ed_ws_lab_get_bow_tuner(void);
 
 /* -------------------------------------------------------------------------- */
 /* Constants (mirrors shaders/lab_stage.metal EdLabStageGpu.flags)             */
@@ -137,7 +141,9 @@ typedef struct LabState {
     uint32_t hero_state;
     uint32_t hero_prev_state;
     float    hero_state_timer_s;
-    int      bottom_tab;     /* 0=Actions, 1=AI FSM Graph */
+    int      bottom_tab;     /* 0=Actions, 1=AI FSM Graph, 2=Bow Tuner */
+    bool     bow_expand_req;
+    float    saved_bottom_h;
     int      force_lod;      /* 0=Auto, 1..4=LOD0..3 */
     int      arrow_kind;     /* ARROW_KIND_* */
 
@@ -180,9 +186,29 @@ typedef struct LabState {
     EdHostBridge *last_host;
 } LabState;
 
-static LabState g_lab;
-static EdGraph  g_lab_ai_graph;
-static bool     g_lab_ai_graph_inited;
+static LabState   g_lab;
+static EdGraph    g_lab_ai_graph;
+static bool       g_lab_ai_graph_inited;
+static EdBowTuner g_lab_bow_tuner;
+static bool       g_lab_bow_tuner_inited;
+
+static void lab_ensure_bow_tuner(const EdHostBridge *host) {
+    if (g_lab_bow_tuner_inited) return;
+    char path[ED_BOW_PATH_MAX];
+    const char *path_arg = NULL;
+    if (host && host->assets_dir && host->assets_dir[0]) {
+        snprintf(path, sizeof(path), "%s/bow_tuning.json", host->assets_dir);
+        path_arg = path;
+    }
+    ed_bow_tuner_init(&g_lab_bow_tuner, path_arg);
+    if (g_lab_bow_tuner.file_path[0]) {
+        NSString *ns = [NSString stringWithUTF8String:g_lab_bow_tuner.file_path];
+        if (ns && [[NSFileManager defaultManager] fileExistsAtPath:ns]) {
+            (void)ed_bow_tuner_load(&g_lab_bow_tuner, NULL);
+        }
+    }
+    g_lab_bow_tuner_inited = true;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Helpers: Defaults, BCR1 Header Read, Lighting & Stage GPU                  */
@@ -946,8 +972,24 @@ static void lab_draw_bottom_dock(EdWsCtx *ctx) {
     bool is_fsm = (g_lab.bottom_tab == 1);
     if (!ed_ui_panel_begin("Action Strip", ctx->bottom_pt, !is_fsm)) return;
 
-    static const char *const kLabBTabs[2] = { "Actions", "AI FSM Graph" };
-    g_lab.bottom_tab = ed_ui_tabs("lab_btabs", kLabBTabs, 2, g_lab.bottom_tab);
+    static const char *const kLabBTabs[3] = { "Actions", "AI FSM Graph", "Bow Tuner" };
+    int prev_tab = g_lab.bottom_tab;
+    g_lab.bottom_tab = ed_ui_tabs("lab_btabs", kLabBTabs, 3, g_lab.bottom_tab);
+    if (g_lab.bottom_tab != prev_tab) {
+        if (g_lab.bottom_tab == 2) {
+            g_lab.bow_expand_req = true;
+        } else if (prev_tab == 2 && ctx->dock && g_lab.saved_bottom_h > 0.0f) {
+            ctx->dock->bottom_h = g_lab.saved_bottom_h;
+            g_lab.saved_bottom_h = 0.0f;
+        }
+    }
+    if (g_lab.bottom_tab == 2) {
+        lab_ensure_bow_tuner(ctx->host);
+        ed_ui_spacing(4.0f);
+        (void)ed_bow_tuner_draw_contents(&g_lab_bow_tuner);
+        ed_ui_panel_end();
+        return;
+    }
     if (g_lab.bottom_tab == 1) {
         if (!g_lab_ai_graph_inited) {
             ed_graph_init(&g_lab_ai_graph);
@@ -1331,6 +1373,7 @@ void ed_ws_lab_init(EdHostBridge *host) {
     g_lab.hero_prev_state = ED_GRAPH_ID_NONE;
     ed_graph_init(&g_lab_ai_graph);
     g_lab_ai_graph_inited = true;
+    lab_ensure_bow_tuner(host);
     g_lab.lure_on         = true;
     g_lab.lure_pos_r[0]   = 0.0f;
     g_lab.lure_pos_r[1]   = 0.0f;
@@ -1362,6 +1405,7 @@ void ed_ws_lab_shutdown(void) {
     g_lab.active = false;
     g_lab.jump_in = false;
     g_lab.initialized = false;
+    g_lab_bow_tuner_inited = false;
 }
 
 void ed_ws_lab_enter(EdWsCtx *ctx) {
@@ -1415,6 +1459,16 @@ void ed_ws_lab_draw(EdWsCtx *ctx) {
         }
     }
 
+    if (g_lab.bow_expand_req && ctx->dock) {
+        if (ctx->dock->bottom_h < 360.0f) {
+            if (g_lab.saved_bottom_h <= 0.0f) g_lab.saved_bottom_h = ctx->dock->bottom_h;
+            ctx->dock->bottom_h = 360.0f;
+        }
+        ctx->dock->has_bottom  = true;
+        ctx->dock->bottom_open = true;
+        g_lab.bow_expand_req   = false;
+    }
+
     if (g_lab.jump_in) {
         /* Slim exit pill while shooting live in the lab */
         if (ctx->vp_pt.w > 220.0f) {
@@ -1465,4 +1519,15 @@ void ed_ws_lab_select_arch(uint32_t arch) {
     if (arch < ED_MAX_ARCHES) {
         g_lab.sel_arch = arch;
     }
+}
+
+void ed_ws_lab_open_bow_tuner(void) {
+    lab_ensure_bow_tuner(g_lab.last_host);
+    g_lab.bottom_tab     = 2;
+    g_lab.bow_expand_req = true;
+}
+
+EdBowTuner *ed_ws_lab_get_bow_tuner(void) {
+    lab_ensure_bow_tuner(g_lab.last_host);
+    return &g_lab_bow_tuner;
 }

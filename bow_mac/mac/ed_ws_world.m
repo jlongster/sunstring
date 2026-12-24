@@ -20,6 +20,7 @@
 #include "ed_core.h"
 #include "ed_terrain.h"
 #include "ed_world_gen.h"
+#include "ed_level_doctor.h"
 #include "ed_prefabs.h"
 #include "ed_assets.h"
 
@@ -147,8 +148,8 @@ typedef struct EdWorldState {
     /* Outliner & UI state */
     char              search[64];
     int               filter_cat;      /* -1 = All, 0..6 = EdWorldCat */
-    int               left_tab;        /* 0 = Outliner, 1 = Prefabs, 2 = Assets */
-    int               right_tab;       /* 0 = Inspect, 1 = Sky & ToD, 2 = Gen */
+    int               left_tab;        /* 0 = Outliner, 1 = Prefabs, 2 = Assets, 3 = Map */
+    int               right_tab;       /* 0 = Inspect, 1 = Sky & ToD, 2 = Gen, 3 = Check */
     int               brush_tab;       /* 0 = Brush, 1 = Gen */
     int               palette_tab;     /* 0 = Props, 1 = Platforms, 2 = World */
     float             tod_hours;       /* 0..24 h convenience slider */
@@ -179,6 +180,8 @@ static bool           g_assets_inited;
 static bool           g_assets_scanned;
 static EdWorldGen     g_world_gen;
 static bool           g_world_gen_inited;
+static EdLevelDoctor  g_level_doctor;
+static bool           g_level_doctor_inited;
 
 static const char *const kPropKindNames[PROP_KIND_COUNT] = {
     "Pine", "Autumn Birch", "Boulder", "Arch", "Standing Stone", "Target"
@@ -1829,11 +1832,13 @@ static void ws_draw_assets_tab(EdWsCtx *ctx) {
 static void ws_draw_left_dock(EdWsCtx *ctx) {
     if (ctx->left_pt.w < 120.0f || ctx->left_pt.h < 80.0f) return;
     const char *title = (g_ws.left_tab == 1) ? "Prefabs"
-                      : (g_ws.left_tab == 2) ? "Assets" : "World Outliner";
-    if (!ed_ui_panel_begin(title, ctx->left_pt, g_ws.left_tab != 0)) return;
+                      : (g_ws.left_tab == 2) ? "Assets"
+                      : (g_ws.left_tab == 3) ? "Tactical Map" : "World Outliner";
+    bool scroll_left = (g_ws.left_tab == 1 || g_ws.left_tab == 2);
+    if (!ed_ui_panel_begin(title, ctx->left_pt, scroll_left)) return;
 
-    static const char *const kLeftTabs[3] = { "Outliner", "Prefabs", "Assets" };
-    g_ws.left_tab = ed_ui_tabs("ws_w_ltab", kLeftTabs, 3, g_ws.left_tab);
+    static const char *const kLeftTabs[4] = { "Outliner", "Prefabs", "Assets", "Map" };
+    g_ws.left_tab = ed_ui_tabs("ws_w_ltab", kLeftTabs, 4, g_ws.left_tab);
     ed_ui_spacing(4.0f);
 
     if (g_ws.left_tab == 1) {
@@ -1843,6 +1848,22 @@ static void ws_draw_left_dock(EdWsCtx *ctx) {
     }
     if (g_ws.left_tab == 2) {
         ws_draw_assets_tab(ctx);
+        ed_ui_panel_end();
+        return;
+    }
+    if (g_ws.left_tab == 3) {
+        EdTacticalMap *tm = ed_core_tactical_map();
+        if (tm) {
+            EdTMapScene sc;
+            ed_core_fill_tmap_scene(&sc);
+            EdTMapClickKind prev_mode = tm->click_mode;
+            tm->click_mode = ED_TMAP_CLICK_FOCUS;
+            EdRect avail = ed_ui_avail_rect();
+            if (avail.w > 40.0f && avail.h > 40.0f) {
+                (void)ed_tactical_map_draw_embedded(tm, &sc, avail, true);
+            }
+            tm->click_mode = prev_mode;
+        }
         ed_ui_panel_end();
         return;
     }
@@ -2428,10 +2449,131 @@ static void ws_draw_world_gen_tab(EdWsCtx *ctx) {
     }
 }
 
+static void ws_ensure_level_doctor(void) {
+    if (g_level_doctor_inited) return;
+    ed_level_doctor_init(&g_level_doctor);
+    g_level_doctor_inited = true;
+}
+
+static float ws_doc_terrain_height(float x, float z, void *user) {
+    (void)user;
+    return bow_terrain_height(x, z);
+}
+
+static void ws_doc_on_focus(float x, float y, float z, void *user) {
+    EdWsCtx *ctx = (EdWsCtx *)user;
+    if (!ctx || !ctx->cam) return;
+    float bmin[4] = { x - 2.0f, y - 1.0f, z - 2.0f, 1.0f };
+    float bmax[4] = { x + 2.0f, y + 3.0f, z + 2.0f, 1.0f };
+    ed_gizmo_cam_focus_aabb(ctx->cam, bmin, bmax);
+}
+
+static void ws_draw_level_doctor_tab(EdWsCtx *ctx) {
+    if (!ctx || !ctx->doc) return;
+    ws_ensure_level_doctor();
+    EdDocument *doc = ctx->doc;
+
+    BowShrine shrines[ED_MAX_SHRINES];
+    uint32_t shrine_n = 0u;
+    bool shrines_from_doc = false;
+    if (doc->shrine_count > 0u) {
+        shrine_n = doc->shrine_count < ED_MAX_SHRINES ? doc->shrine_count : ED_MAX_SHRINES;
+        memset(shrines, 0, sizeof(BowShrine) * (size_t)shrine_n);
+        for (uint32_t i = 0u; i < shrine_n; ++i) {
+            const BowEdShrine *s = &doc->shrines[i];
+            shrines[i].px = s->x;
+            shrines[i].py = s->y;
+            shrines[i].pz = s->z;
+            shrines[i].yaw = s->yaw;
+            shrines[i].radius = s->radius > 0.0f ? s->radius : 3.5f;
+            shrines[i].id = i;
+            shrines[i].flags = s->flags;
+        }
+        shrines_from_doc = true;
+    } else if (ctx->host && ctx->host->tmap_shrines && ctx->host->tmap_shrine_count > 0u) {
+        shrine_n = ctx->host->tmap_shrine_count < ED_MAX_SHRINES
+                 ? ctx->host->tmap_shrine_count : ED_MAX_SHRINES;
+        memcpy(shrines, ctx->host->tmap_shrines, sizeof(BowShrine) * (size_t)shrine_n);
+    }
+
+    BowRelic relics[ED_MAX_RELICS];
+    uint32_t relic_n = 0u;
+    bool relics_from_ws = false;
+    if (g_ws.relic_count > 0u) {
+        relic_n = g_ws.relic_count < ED_MAX_RELICS ? g_ws.relic_count : ED_MAX_RELICS;
+        memset(relics, 0, sizeof(BowRelic) * (size_t)relic_n);
+        for (uint32_t i = 0u; i < relic_n; ++i) {
+            const EdWorldRelic *r = &g_ws.relics[i];
+            relics[i].px = r->pos[0];
+            relics[i].py = r->pos[1];
+            relics[i].pz = r->pos[2];
+            relics[i].pickup_r = 2.0f;
+            relics[i].yaw = r->yaw;
+            relics[i].hit_r = 0.8f;
+            relics[i].id = i;
+            relics[i].kind = r->kind;
+            relics[i].lore_id = r->lore_id;
+            relics[i].flags = r->flags;
+        }
+        relics_from_ws = true;
+    } else if (ctx->host && ctx->host->tmap_relics && ctx->host->tmap_relic_count > 0u) {
+        relic_n = ctx->host->tmap_relic_count < ED_MAX_RELICS
+                ? ctx->host->tmap_relic_count : ED_MAX_RELICS;
+        memcpy(relics, ctx->host->tmap_relics, sizeof(BowRelic) * (size_t)relic_n);
+    }
+
+    EdLevelDoctorScene scene = {
+        .props          = doc->props,
+        .prop_count     = &doc->prop_count,
+        .prop_uids      = doc->prop_uids,
+        .prop_groups    = doc->prop_groups,
+        .platforms      = doc->platforms,
+        .platform_count = doc->platform_count,
+        .shrines        = shrine_n > 0u ? shrines : NULL,
+        .shrine_count   = shrine_n,
+        .relics         = relic_n > 0u ? relics : NULL,
+        .relic_count    = relic_n,
+        .terrain_height = ws_doc_terrain_height,
+        .terrain_user   = NULL,
+        .on_focus       = ws_doc_on_focus,
+        .on_changed     = NULL,
+        .user           = ctx,
+    };
+
+    if (!g_level_doctor.has_run) {
+        (void)ed_level_doctor_scan(&g_level_doctor, &scene);
+    }
+
+    EdRect avail = ed_ui_avail_rect();
+    if (avail.w <= 40.0f || avail.h <= 60.0f) return;
+    uint32_t acts = ed_level_doctor_draw_panel(&g_level_doctor, avail, &scene);
+    if ((acts & ED_DOC_ACT_FIXED) != 0u) {
+        if (shrines_from_doc) {
+            for (uint32_t i = 0u; i < shrine_n; ++i) {
+                doc->shrines[i].x = shrines[i].px;
+                doc->shrines[i].y = shrines[i].py;
+                doc->shrines[i].z = shrines[i].pz;
+                doc->shrines[i].radius = shrines[i].radius;
+            }
+        }
+        if (relics_from_ws) {
+            for (uint32_t i = 0u; i < relic_n; ++i) {
+                g_ws.relics[i].pos[0] = relics[i].px;
+                g_ws.relics[i].pos[1] = relics[i].py;
+                g_ws.relics[i].pos[2] = relics[i].pz;
+            }
+        }
+        ws_ensure_uids(doc);
+        ws_sel_revalidate(doc, ctx->sel);
+        ws_sync_host(ctx->host, doc, ED_WM_PROPS | ED_WM_PLATFORMS | ED_WM_SHRINES, true);
+    }
+}
+
 static void ws_draw_right_dock(EdWsCtx *ctx) {
     if (ctx->right_pt.w < 140.0f || ctx->right_pt.h < 80.0f) return;
     const char *title = g_ws.brush_active ? "Terrain Brush" : "Inspector";
-    if (!ed_ui_panel_begin(title, ctx->right_pt, true)) return;
+    bool scroll_right = g_ws.brush_active || (g_ws.right_tab != 3);
+    if (!ed_ui_panel_begin(title, ctx->right_pt, scroll_right)) return;
 
     if (g_ws.brush_active) {
         static const char *const kBTabs[2] = { "Brush", "Gen" };
@@ -2443,16 +2585,18 @@ static void ws_draw_right_dock(EdWsCtx *ctx) {
             ws_draw_world_gen_tab(ctx);
         }
     } else {
-        static const char *const kRTabs[3] = { "Inspect", "Sky & ToD", "Gen" };
-        g_ws.right_tab = ed_ui_tabs("ws_w_rtab", kRTabs, 3, g_ws.right_tab);
+        static const char *const kRTabs[4] = { "Inspect", "Sky & ToD", "Gen", "Check" };
+        g_ws.right_tab = ed_ui_tabs("ws_w_rtab", kRTabs, 4, g_ws.right_tab);
         ed_ui_spacing(4.0f);
         if (g_ws.right_tab == 0) {
             ws_draw_item_inspector(ctx);
         } else if (g_ws.right_tab == 1) {
             ws_draw_sky_tod_section(ctx, true);
             ws_draw_level_io_section(ctx);
-        } else {
+        } else if (g_ws.right_tab == 2) {
             ws_draw_world_gen_tab(ctx);
+        } else {
+            ws_draw_level_doctor_tab(ctx);
         }
     }
     ed_ui_panel_end();
@@ -2642,6 +2786,7 @@ void ed_ws_world_init(EdHostBridge *host) {
     g_assets_inited   = false;
     g_assets_scanned  = false;
     g_world_gen_inited = false;
+    g_level_doctor_inited = false;
     ed_undo_register_domain(ED_DOM_LEVEL, ws_undo_apply, NULL);
     g_ws.initialized = true;
 }
@@ -2656,6 +2801,7 @@ void ed_ws_world_shutdown(void) {
     g_assets_inited   = false;
     g_assets_scanned  = false;
     g_world_gen_inited = false;
+    g_level_doctor_inited = false;
     memset(&g_ws, 0, sizeof(g_ws));
 }
 
@@ -2666,9 +2812,16 @@ void ed_ws_world_open_gen(void) {
     ws_ensure_world_gen(g_ws.last_doc);
 }
 
+void ed_ws_world_open_doctor(void) {
+    if (!g_ws.initialized) ed_ws_world_init(NULL);
+    g_ws.brush_active = false;
+    g_ws.right_tab = 3;
+    ws_ensure_level_doctor();
+}
+
 void ed_ws_world_set_left_tab(int tab) {
     if (tab < 0) tab = 0;
-    if (tab > 2) tab = 2;
+    if (tab > 3) tab = 3;
     g_ws.left_tab = tab;
 }
 

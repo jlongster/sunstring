@@ -26,6 +26,9 @@
 #include "ed_console.h"
 #include "ed_photo.h"
 #include "ed_profiler.h"
+#include "ed_codex.h"
+#include "ed_settings.h"
+#include "ed_tactical_map.h"
 #include "ed_gizmo.h"
 #include "ed_rig.h"
 #include "host_mac.h"
@@ -190,7 +193,15 @@ typedef enum : uint8_t {
     ED_SHOT_SHADER_CODE = 12u,
     ED_SHOT_WORLD_GEN   = 13u,
     ED_SHOT_WAVES       = 14u,
-    ED_SHOT_PHOTO       = 15u
+    ED_SHOT_PHOTO       = 15u,
+    ED_SHOT_TACMAP      = 16u,
+    ED_SHOT_SETTINGS    = 17u,
+    ED_SHOT_DOCTOR      = 18u,
+    ED_SHOT_ATMOS       = 19u,
+    ED_SHOT_BOW_TUNER   = 20u,
+    ED_SHOT_ANIM_QA     = 21u,
+    ED_SHOT_CODEX       = 22u,
+    ED_SHOT_BESTIARY    = 23u
 } EdShotTarget;
 
 /* -------------------------------------------------------------------------- */
@@ -473,6 +484,29 @@ typedef struct EdHostBridge {
     /* Optional shader reload & GPU drain */
     void (*drain_gpu)(void *user);
     void (*request_quit)(void *user);
+
+    /* Optional live world snapshot for Tactical Map & Settings (nullable) */
+    const BowPlatform    *tmap_platforms;
+    uint32_t              tmap_platform_count;
+    const BowShrine      *tmap_shrines;
+    uint32_t              tmap_shrine_count;
+    const BowRelic       *tmap_relics;
+    uint32_t              tmap_relic_count;
+    const int8_t         *tmap_flow_rg8;
+    uint32_t              tmap_flow_dim;
+    uint32_t              tmap_ally_alive;
+    bool                  tmap_can_teleport; /* Sandbox or God Mode */
+    bool                  headless;          /* --shot / --bench (never overwrite settings.json) */
+    uint8_t               tmap_pad0, tmap_pad1;
+    const char           *gpu_name;          /* nullable; shown in Settings -> Graphics */
+
+    /* Optional live snapshot for Lore Codex & Bestiary (nullable) */
+    const BowHudState    *codex_hud;
+    const HordeArchSpec  *codex_arch_specs;
+    uint32_t              codex_arch_spec_count;
+    bool                  codex_is_sandbox;
+    bool                  codex_strict_story;
+    uint8_t               codex_pad0, codex_pad1;
 } EdHostBridge;
 
 /* Per-frame context passed to every workspace's draw / handle_key. */
@@ -556,8 +590,29 @@ EdProfiler           *ed_core_profiler(void);
 EdPhotoState         *ed_core_photo(void);
 void                  ed_core_toggle_photo(void);
 
+/* Interactive 2D Tactical Map (M in Play mode, World -> Map tab, or Cmd+K) */
+EdTacticalMap        *ed_core_tactical_map(void);
+void                  ed_core_toggle_tactical_map(void);
+void                  ed_core_open_tactical_map(bool open);
+bool                  ed_core_is_tactical_map_open(void);
+void                  ed_core_fill_tmap_scene(EdTMapScene *out);
+
+/* Persistent Settings Modal (Cmd+, / Cmd+K / Pause menu) */
+EdSettingsState      *ed_core_settings(void);
+void                  ed_core_toggle_settings(void);
+void                  ed_core_open_settings(bool open);
+bool                  ed_core_is_settings_open(void);
+
+/* In-game Lore Codex, Quiver/Combo Compendium & Bestiary (J in Play mode, or Cmd+K) */
+EdCodex              *ed_core_codex(void);
+void                  ed_core_toggle_codex(void);
+void                  ed_core_open_codex(bool open, EdCodexTab tab);
+bool                  ed_core_is_codex_open(void);
+void                  ed_core_fill_codex_snapshot(EdCodexSnapshot *out);
+
 struct EdReplay;
 struct EdMatStudio;
+struct EdAtmosState;
 
 /* Undo / Redo (128-step ring + 16 MiB circular arena, persistent uint64_t uid) */
 typedef void (*EdUndoApplyFn)(void *user, const EdUndoEntry *e,
@@ -624,8 +679,9 @@ bool ed_ws_world_load(EdHostBridge *host, EdDocument *doc);
 bool ed_ws_world_load_file(EdHostBridge *host, EdDocument *doc, const char *filename);
 void ed_ws_world_get_brush_gpu(EdTerrainBrushGpu *out);
 void ed_ws_world_set_brush_active(bool active);
-void ed_ws_world_set_left_tab(int tab); /* 0=Outliner, 1=Prefabs, 2=Assets */
+void ed_ws_world_set_left_tab(int tab); /* 0=Outliner, 1=Prefabs, 2=Assets, 3=Map */
 void ed_ws_world_open_gen(void);
+void ed_ws_world_open_doctor(void);
 
 /* Cmd+2: ECS Inspector, 131k GPU Horde Pick, Systems & Profiler */
 void ed_ws_ecs_init(EdHostBridge *host);
@@ -657,6 +713,7 @@ bool ed_ws_lab_is_studio(void);
 bool ed_ws_lab_is_jump_in(void);
 uint32_t ed_ws_lab_selected_arch(void);
 void ed_ws_lab_select_arch(uint32_t arch);
+void ed_ws_lab_open_bow_tuner(void);
 
 /* Cmd+4: Animate & Rigging Studio (Pose/Bind/Weight, Timeline/Dope/Curves) */
 void ed_ws_anim_init(EdHostBridge *host);
@@ -674,6 +731,7 @@ bool ed_ws_anim_get_overlay_desc(EdAnimOverlayDesc *out);
 EdRig *ed_ws_anim_active_rig(void);
 void ed_ws_anim_open_tools(int sub_tab); /* 0=Poses, 1=Reduce, 2=Retarget, 3=Events */
 void ed_ws_anim_open_graph(void);
+void ed_ws_anim_open_doctor(void);
 
 /* Cmd+5: VFX, Orrery, Moods & ShaderForge */
 void ed_ws_vfx_init(EdHostBridge *host);
@@ -690,6 +748,8 @@ void ed_ws_vfx_open_materials(void);
 bool ed_ws_vfx_is_materials_open(void);
 struct EdMatStudio *ed_ws_vfx_get_mat_studio(void);
 void ed_ws_vfx_open_code(void);
+void ed_ws_vfx_open_atmos(void);
+struct EdAtmosState *ed_ws_vfx_get_atmos(void);
 bool ed_ws_vfx_wants_text(void);
 
 /* Cmd+6: Story, Shrines/Relics, Audio Mixer/Soundboard & CamSeq */

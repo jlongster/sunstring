@@ -1,0 +1,350 @@
+/// Deterministic seeded property-based tests for vfx_core (xorshift64*).
+/// Pure Blood 0.0.21, caps: [], zero std.Unsafe.
+/// Note: the GPU frame-time EMA/AIMD loop (`vfx_update_governor`) lives in
+/// `bow_mac/mac/vfx_mac.m`, and the 32-entry game catalog (`fill_vfx_catalog`)
+/// lives in `bow_core/src/vfx_catalog.blood` (tested in `bow_core/src/pbt_tests.blood`).
+namespace vfx_core;
+
+@overflow(wrap)
+priv fn vpbt_next_u64(mut s: u64) -> u64 {
+    let x: u64 = s
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    s = x
+    x * 0x2545_F491_4F6C_DD1Du64
+}
+
+priv fn vpbt_next_u32(mut s: u64) -> u32 {
+    (vpbt_next_u64(mut s) >> 32u64).to_u32()
+}
+
+priv fn vpbt_bound_u32(mut s: u64, n: u32) -> u32 {
+    vpbt_next_u32(mut s) % n
+}
+
+priv fn vpbt_f32_01(mut s: u64) -> f32 {
+    (vpbt_next_u32(mut s) & 0x00FF_FFFFu32).to_f32() / 16777215.0f32
+}
+
+test "pbt_vfx: governor scale monotonicity/bounds & step_carry frame-time spikes (1,500+ ops, seed=0x123456789ABCDEF1)" {
+    let rng: u64 = 0x1234_5678_9ABC_DEF1u64
+    let b: VfxBatch = VfxBatch.zero()
+    let st: VfxState = VfxState.init(0xBEEFu32, 0u32)
+
+    // 1) 1,000 random budget_q pairs (incl. 0, 1, out-of-range, NaN, +/-Inf).
+    let i: u32 = 0u32
+    while i < 1_000u32 {
+        let raw: f32 = if i == 0u32 {
+            0.0f32
+        } else if i == 1u32 {
+            1.0f32
+        } else if i == 2u32 {
+            std.f32.NAN
+        } else if i == 3u32 {
+            std.f32.INFINITY
+        } else if i == 4u32 {
+            std.f32.NEG_INFINITY
+        } else if (i & 15u32) == 5u32 {
+            (vpbt_f32_01(mut rng) - 0.5f32) * 20.0f32
+        } else {
+            vpbt_f32_01(mut rng)
+        }
+
+        VfxBatch.begin(mut b, i, 1.0f32 / 120.0f32, 0.0f32, 0u32, raw)
+        assert vfx_is_finite(b.header.budget_q)
+        assert b.header.budget_q >= 0.0f32 && b.header.budget_q <= 1.0f32
+
+        let s_amb: f32 = vfx_governor_scale(VFX_PRIO_AMBIENT, raw)
+        let s_hrd: f32 = vfx_governor_scale(VFX_PRIO_HORDE, raw)
+        let s_her: f32 = vfx_governor_scale(VFX_PRIO_HERO, raw)
+        assert vfx_is_finite(s_amb) && s_amb >= 0.0f32 && s_amb <= 1.0f32
+        assert vfx_is_finite(s_hrd) && s_hrd >= 0.0f32 && s_hrd <= 1.0f32
+        assert vfx_is_finite(s_her) && s_her >= 0.75f32 && s_her <= 1.0f32
+
+        // Monotonicity for any ordered pair q0 <= q1 in [0, 1].
+        let qa: f32 = vpbt_f32_01(mut rng)
+        let qb: f32 = vpbt_f32_01(mut rng)
+        let q0: f32 = if qa <= qb { qa } else { qb }
+        let q1: f32 = if qa <= qb { qb } else { qa }
+        assert vfx_governor_scale(VFX_PRIO_AMBIENT, q0) <= vfx_governor_scale(VFX_PRIO_AMBIENT, q1)
+        assert vfx_governor_scale(VFX_PRIO_HORDE, q0) <= vfx_governor_scale(VFX_PRIO_HORDE, q1)
+        assert vfx_governor_scale(VFX_PRIO_HERO, q0) <= vfx_governor_scale(VFX_PRIO_HERO, q1)
+        if q0 <= 0.30f32 { assert vfx_governor_scale(VFX_PRIO_AMBIENT, q0) == 0.0f32 }
+        if q1 >= 0.90f32 { assert vfx_governor_scale(VFX_PRIO_AMBIENT, q1) == 1.0f32 }
+
+        // apply_budget_q never increases counts and stays monotonic in q.
+        let cnt: u32 = 1u32 + vpbt_bound_u32(mut rng, 50_000u32)
+        let prio: u32 = vpbt_bound_u32(mut rng, 3u32)
+        VfxBatch.begin(mut b, i, 0.008f32, 0.0f32, 0u32, q0)
+        assert VfxBatch.push_burst(
+            mut b, mut st, 0u32, cnt, prio, 0u32, 0u32,
+            0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        )
+        VfxBatch.apply_budget_q(mut b)
+        let c0: u32 = b.cmds[0u64].count
+        VfxBatch.begin(mut b, i, 0.008f32, 0.0f32, 0u32, q1)
+        assert VfxBatch.push_burst(
+            mut b, mut st, 0u32, cnt, prio, 0u32, 0u32,
+            0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32,
+            0.0f32, 0.0f32, 0.0f32, 1.0f32,
+            0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        )
+        VfxBatch.apply_budget_q(mut b)
+        let c1: u32 = b.cmds[0u64].count
+        assert c0 <= c1 && c1 <= cnt
+        i += 1u32
+    }
+
+    // 2) 1,000 random frame-time spikes (0.0, 0.1..100 ms, steady 120 Hz, NaN/Inf) on step_carry.
+    let k: u32 = 0u32
+    while k < 1_000u32 {
+        let dt: f32 = if k == 0u32 {
+            0.0f32
+        } else if k == 1u32 {
+            std.f32.NAN
+        } else if k == 2u32 {
+            std.f32.INFINITY
+        } else if k < 200u32 {
+            1.0f32 / 120.0f32
+        } else {
+            0.0001f32 + vpbt_f32_01(mut rng) * 0.0999f32
+        }
+        let slot: u32 = vpbt_bound_u32(mut rng, VFX_STATE_CARRY_SLOTS + 4u32)
+        let rate: f32 = vpbt_f32_01(mut rng) * 5_000_000.0f32
+        let emitted: u32 = VfxState.step_carry(mut st, slot, rate, dt)
+        assert emitted <= VFX_MAX_CPU_SPAWN
+        if slot < VFX_STATE_CARRY_SLOTS {
+            let rem: f32 = st.carry[slot.to_u64()]
+            assert vfx_is_finite(rem) && rem >= 0.0f32 && rem < 1.0f32
+        } else {
+            assert emitted == 0u32
+        }
+        k += 1u32
+    }
+}
+
+test "pbt_vfx: emitter batch capacity, HERO tail, scaling & prefix sum (2,400+ bursts, seed=0xFEDCBA9876543210)" {
+    let rng: u64 = 0xFEDC_BA98_7654_3210u64
+    let b: VfxBatch = VfxBatch.zero()
+    let st: VfxState = VfxState.init(42u32, 0u32)
+
+    let frame: u32 = 0u32
+    while frame < 6u32 {
+        let q: f32 = vpbt_f32_01(mut rng)
+        VfxBatch.begin(mut b, frame, 0.008333f32, frame.to_f32() * 0.008333f32, 0u32, q)
+        let dropped_before: u32 = st.dropped_cmds
+        let exp_dropped: u32 = 0u32
+        let n_sub: u32 = if frame < 4u32 { 600u32 } else { 200u32 }
+
+        let s: u32 = 0u32
+        while s < n_sub {
+            let prio: u32 = vpbt_bound_u32(mut rng, 3u32)
+            let fx: u32 = if (s % 37u32) == 0u32 { VFX_MAX_EFFECTS + 5u32 } else { vpbt_bound_u32(mut rng, VFX_MAX_EFFECTS) }
+            let cnt: u32 = if (s % 29u32) == 0u32 {
+                0u32
+            } else if frame == 4u32 {
+                // Stress u64 overflow safety in finalize() proportional scaling.
+                100_000u32 + vpbt_bound_u32(mut rng, 50_000_000u32)
+            } else {
+                1u32 + vpbt_bound_u32(mut rng, 2_000u32)
+            }
+            let prev_n: u32 = b.header.cmd_count
+            let ok: bool = if (s & 1u32) == 0u32 {
+                VfxBatch.push_burst(
+                    mut b, mut st, fx, cnt, prio, s % 10u32, 0u32,
+                    0.0f32, 1.0f32, 0.0f32, 0.5f32, 1.0f32,
+                    0.0f32, 0.0f32, 0.0f32, 1.0f32,
+                    0.0f32, 1.0f32, 0.0f32, 0.5f32,
+                )
+            } else {
+                VfxBatch.push_swept(
+                    mut b, mut st, fx, cnt, prio, s % 10u32, 0u32,
+                    0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32,
+                    0.1f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32,
+                    0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32,
+                )
+            }
+            let cap: u32 = if prio >= VFX_PRIO_HERO { VFX_MAX_CMDS } else { VFX_HERO_CMD_BASE }
+            if cnt == 0u32 {
+                assert !ok && b.header.cmd_count == prev_n
+            } else if fx >= VFX_MAX_EFFECTS || prev_n >= cap {
+                assert !ok && b.header.cmd_count == prev_n
+                exp_dropped += 1u32
+            } else {
+                assert ok && b.header.cmd_count == prev_n + 1u32
+                if prev_n >= VFX_HERO_CMD_BASE {
+                    assert prio >= VFX_PRIO_HERO
+                }
+            }
+            assert b.header.cmd_count <= VFX_MAX_CMDS
+
+            // Also push forces and distorters past capacity.
+            if s < 80u32 {
+                let _f: bool = VfxBatch.push_force(mut b, VfxForceField.attract(0.0f32, 0.0f32, 0.0f32, 5.0f32, 1.0f32, VFX_POOL_MASK_ALL))
+                let _d: bool = VfxBatch.push_distorter(mut b, VfxDistorter.shockwave(0.0f32, 0.0f32, 0.0f32, 5.0f32, 0.1f32, 1.0f32, 0.01f32, 0.1f32, 0.5f32, s))
+                assert b.header.force_count <= VFX_MAX_FORCES
+                assert b.header.dist_count <= VFX_MAX_DISTORTERS
+            }
+            s += 1u32
+        }
+        assert st.dropped_cmds - dropped_before == exp_dropped
+
+        // Snapshot pre-finalize hero/other sums.
+        let hero_pre: u64 = 0u64
+        let n: u32 = b.header.cmd_count
+        let i: u32 = 0u32
+        while i < n {
+            if vfx_cmd_prio(b.cmds[i.to_u64()].meta) >= VFX_PRIO_HERO {
+                hero_pre += b.cmds[i.to_u64()].count.to_u64()
+            }
+            i += 1u32
+        }
+
+        let total: u32 = VfxBatch.finalize(mut b)
+        assert total <= VFX_MAX_CPU_SPAWN
+
+        let run: u32 = 0u32
+        let hero_post: u64 = 0u64
+        let other_post: u64 = 0u64
+        let p: u32 = 0u32
+        while p < n {
+            let c: VfxEmitterCmd = b.cmds[p.to_u64()]
+            run += c.count
+            assert b.cmd_prefix[p.to_u64()] == run
+            if vfx_cmd_prio(c.meta) >= VFX_PRIO_HERO { hero_post += c.count.to_u64() }
+            else { other_post += c.count.to_u64() }
+            p += 1u32
+        }
+        assert run == total
+        if hero_pre <= VFX_MAX_CPU_SPAWN.to_u64() {
+            assert hero_post == hero_pre
+        } else {
+            assert other_post == 0u64
+        }
+        frame += 1u32
+    }
+}
+
+test "pbt_vfx: proxy-light slot reservation, scored eviction & sort (1,000 ops, seed=0x0F1E2D3C4B5A6978)" {
+    let rng: u64 = 0x0F1E_2D3C_4B5A_6978u64
+    let b: VfxBatch = VfxBatch.zero()
+    VfxBatch.begin(mut b, 1u32, 0.008f32, 0.0f32, 0u32, 1.0f32)
+    let cx: f32 = 3.0f32; let cy: f32 = 4.0f32; let cz: f32 = -5.0f32
+
+    assert VfxBatch.set_orrery_core_light(mut b, VfxProxyLight.make(0.0f32, 28.5f32, -48.0f32, 200.0f32, 9.0f32, 8.0f32, 7.0f32, 8.0f32))
+    let core_saved: VfxProxyLight = b.lights[0u64]
+
+    let i: u32 = 0u32
+    while i < 1_000u32 {
+        let op: u32 = vpbt_bound_u32(mut rng, 10u32)
+        let lx: f32 = (vpbt_f32_01(mut rng) - 0.5f32) * 100.0f32
+        let ly: f32 = vpbt_f32_01(mut rng) * 40.0f32
+        let lz: f32 = (vpbt_f32_01(mut rng) - 0.5f32) * 100.0f32
+        let rad: f32 = 0.5f32 + vpbt_f32_01(mut rng) * 30.0f32
+        let inten: f32 = vpbt_f32_01(mut rng) * 50.0f32
+        let lgt: VfxProxyLight = VfxProxyLight.make(lx, ly, lz, rad, inten, inten * 0.8f32, inten * 0.5f32, 0.3f32)
+
+        if op == 0u32 {
+            let ridx: u32 = vpbt_bound_u32(mut rng, 5u32)
+            let ok: bool = VfxBatch.set_orrery_ring_light(mut b, ridx, lgt)
+            assert ok == (ridx < 3u32)
+        } else if op < 3u32 {
+            let _ok: bool = VfxBatch.push_arrow_light(mut b, lgt)
+        } else if op < 6u32 {
+            let _ok: bool = VfxBatch.push_light(mut b, lgt)
+        } else if op < 9u32 {
+            let _ok: bool = VfxBatch.push_light_scored(mut b, lgt, cx, cy, cz)
+        } else {
+            VfxBatch.sort_dynamic_lights(mut b, cx, cy, cz)
+            let s: u32 = 20u32
+            while s + 1u32 < b.header.light_count {
+                let sc0: f32 = vfx_light_score(b.lights[s.to_u64()], cx, cy, cz)
+                let sc1: f32 = vfx_light_score(b.lights[(s + 1u32).to_u64()], cx, cy, cz)
+                assert sc0 >= sc1
+                s += 1u32
+            }
+        }
+        assert b.header.light_count <= VFX_MAX_LIGHTS
+        // Slot 0 (Orrery core) must never be overwritten by ring/arrow/dynamic ops.
+        assert b.lights[0u64].src_radius == core_saved.src_radius && b.lights[0u64].r == core_saved.r
+        i += 1u32
+    }
+
+    let _tot: u32 = VfxBatch.finalize(mut b)
+    assert b.header.light_count <= VFX_MAX_LIGHTS
+    if b.header.light_count > 0u32 {
+        assert b.lights[(b.header.light_count - 1u32).to_u64()].inv_r > 0.0f32
+    }
+}
+
+test "pbt_vfx: descriptor validation, catalog hash & bit-pack/oct round-trips (1,000 ops, seed=0xCAFEBABEDEADBEEF)" {
+    let rng: u64 = 0xCAFE_BABE_DEAD_BEEFu64
+    let cat: [VfxEffectDesc; 128] = vfx_catalog_empty()
+    assert vfx_catalog_is_valid(cat, VFX_MAX_EFFECTS)
+    let h_empty: u32 = vfx_catalog_hash(cat)
+    assert vfx_catalog_hash(cat) == h_empty
+
+    let i: u32 = 0u32
+    while i < 1_000u32 {
+        let pool: u32 = vpbt_bound_u32(mut rng, VFX_POOL_COUNT)
+        let rmode: u32 = vpbt_bound_u32(mut rng, VFX_RENDER_BOLT + 1u32)
+        let l0: f32 = vpbt_f32_01(mut rng) * 5.0f32
+        let l1: f32 = l0 + vpbt_f32_01(mut rng) * 10.0f32
+        let sp0: f32 = (vpbt_f32_01(mut rng) - 0.2f32) * 20.0f32
+        let sp1: f32 = sp0 + vpbt_f32_01(mut rng) * 40.0f32
+        let d: VfxEffectDesc = VfxEffectDesc.defaults(pool, rmode)
+        d = VfxEffectDesc.with_life(d, l0, l1)
+        d = VfxEffectDesc.with_speed(d, sp0, sp1)
+        let child: u32 = if (i & 3u32) == 0u32 { VFX_FX_NONE } else { vpbt_bound_u32(mut rng, VFX_MAX_EFFECTS) }
+        d = VfxEffectDesc.with_atlas_child(
+            d,
+            vpbt_bound_u32(mut rng, 16u32),
+            vpbt_bound_u32(mut rng, VFX_RAMP_H),
+            vpbt_bound_u32(mut rng, VFX_BLEND_OPAQUE + 1u32),
+            child,
+            vpbt_bound_u32(mut rng, 255u32),
+        )
+        assert VfxEffectDesc.is_valid(d)
+        assert d.life_min <= d.life_max && d.speed_min <= d.speed_max
+
+        // Mutate one field to be invalid -> must be rejected.
+        let bad: VfxEffectDesc = d
+        let m: u32 = i % 6u32
+        if m == 0u32 { bad.life_min = bad.life_max + 0.01f32 }
+        else if m == 1u32 { bad.speed_min = bad.speed_max + 0.01f32 }
+        else if m == 2u32 { bad.drag = std.f32.NAN }
+        else if m == 3u32 { bad.size_mid = std.f32.INFINITY }
+        else if m == 4u32 { bad.pool_id = VFX_POOL_COUNT }
+        else { bad.restitution = 1.01f32 }
+        assert !VfxEffectDesc.is_valid(bad)
+
+        // Random cmd_meta & evt_meta round-trips.
+        let fx: u32 = vpbt_bound_u32(mut rng, 256u32)
+        let mat: u32 = vpbt_bound_u32(mut rng, 16u32)
+        let fl: u32 = vpbt_bound_u32(mut rng, 16u32)
+        let pr: u32 = vpbt_bound_u32(mut rng, 4u32)
+        let t0: u32 = vpbt_bound_u32(mut rng, 128u32)
+        let t1: u32 = vpbt_bound_u32(mut rng, 128u32)
+        let cm: u32 = vfx_pack_cmd_meta(fx, mat, fl, pr, t0, t1)
+        assert vfx_cmd_effect_id(cm) == fx && vfx_cmd_mat(cm) == mat
+        assert vfx_cmd_flags(cm) == fl && vfx_cmd_prio(cm) == pr
+        assert vfx_cmd_t0_u7(cm) == t0 && vfx_cmd_t1_u7(cm) == t1
+
+        // Random unit-normal octahedral snorm16 round-trip.
+        let nx: f32 = vpbt_f32_01(mut rng) * 2.0f32 - 1.0f32
+        let ny: f32 = vpbt_f32_01(mut rng) * 2.0f32 - 1.0f32
+        let nz: f32 = vpbt_f32_01(mut rng) * 2.0f32 - 1.0f32
+        let len: f32 = (nx * nx + ny * ny + nz * nz).sqrt()
+        if len > 0.01f32 {
+            let ux: f32 = nx / len; let uy: f32 = ny / len; let uz: f32 = nz / len
+            let dec: (f32, f32, f32) = oct_decode_snorm16(oct_encode_snorm16(ux, uy, uz))
+            let dot: f32 = ux * dec.0 + uy * dec.1 + uz * dec.2
+            assert vfx_is_finite(dot) && dot > 0.9999f32
+        }
+
+        i += 1u32
+    }
+}

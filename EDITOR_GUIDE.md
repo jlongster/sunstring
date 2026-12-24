@@ -235,6 +235,7 @@ Press `?` in-editor at any time for the live cheat sheet (validated conflict-fre
 | `` ` `` | Developer Console (``⇧` `` tall) | `F3` | Cycle Perf Overlay |
 | `⌘Z` / `⇧⌘Z` | Undo / Redo | `Esc` | Cancel / Close / Deselect |
 | `Q` / `W` / `E` / `R` | Select / Move / Rotate / Scale | `F` / `G` | Focus Selection / Game View |
+| `O` / `M` | Photo Mode / Tactical Map | `⌘,` | Settings |
 
 ### World (`⌘1`), ECS (`⌘2`) & Playground (`⌘3`)
 | Context | Key | Action | Context | Key | Action |
@@ -284,4 +285,50 @@ Builds a double-clickable, ad-hoc-signed macOS bundle at `build/Sunstring.app` (
 
 ```bash
 ./tools/package_app.sh [--out PATH] [--icon PNG] [--version X.Y.Z] [--dry-run]
+```
+
+## 16. v8 / v9 Authoring, Diagnostics & Capture Tools
+
+### Photo Mode (`O`)
+- Minimal floating corner drawer (`ed_photo`) with `H` to hide UI, `Enter` / `C` to snap, and `Esc` to exit.
+- Freeze / slow-mo presets (`0.0x`, `0.05x`, `0.25x`, `1.0x`), FOV `24°–105°` with `18 / 35 / 50 / 85 mm` prime chips, camera roll (`±45°`), exposure (`±2 EV`), `BowMood` quick-pick, Hide Bow / Hide HUD toggles, and Rule-of-Thirds, Golden-Ratio, and `2.39:1` letterbox overlays.
+- Captures full-resolution sRGB PNGs via ImageIO to `~/Desktop/sunstring_<YYYYMMDD_HHMMSS>.png` (collision-safe).
+
+### 3D Vertex-Color Paint (`⌘4 Animate`)
+- Live posed-mesh brush (`ed_vpaint`) painting directly onto `EdRig.lods[0]` (`sRGB` color, roughness, emissive, `mat_id` `0..4`, and crevice AO), marking `mesh_dirty_mask` for immediate `Bake -> Horde` (`ed_bcr_splice_pack`).
+- 7 modes: Color, Tint/Multiply, Roughness, Emissive, Material ID, seam-aware Smooth/Blur (via `EdWeldGraph`), and Eyedropper, plus 9 curated palette swatches.
+
+### 3D Mesh Sculpt (`⌘4 Animate`)
+- Seam-safe bind-pose sculpting on posed creatures (`ed_sculpt_mesh`) using `EdWeldGraph` and inverse-LBS delta projection so split UV/hard-edge corners never tear.
+- 6 modes: Grab/Move, Inflate/Deflate, Smooth, Pinch/Crease, Flatten, and Scale-Part, with pose-independent X-Symmetry, Lock Ground (`y >= 0`), Auto-Recompute Normals, 1-click **Propagate -> LOD1/2**, undo snapshot, and Reset to `.cjson`.
+
+### Tactical Map (`M`)
+- Interactive 2D top-down valley map (`ed_tactical_map`) baked once from `[-128, +128] m` terrain into a cached `256×256` hillshaded sRGB texture with `2 m / 10 m` contours, Mirror Tarn shoreline, path, and `115 m` walk-radius ring.
+- Toggleable FlowField arrows, SDF obstacle mask, platforms/jump-pads, shrines (bound/purified), relics, landmarks, Orrery, and player view-cone, with `1×–6×` cursor-anchored zoom, RMB/MMB pan, hover tooltips, and click-to-focus/teleport.
+
+### Settings (`⌘,`)
+- Persistent preferences (`ed_settings`) saved atomically to `~/Library/Application Support/bow/settings.json`.
+- Covers **Graphics** (quality presets, internal resolution, GTAO, volumetric sun, bloom, VFX, `budget_q` lock, VSync), **Controls** (sensitivity, invert Y, base FOV, weakpoint magnetism, head-bob, shake, damage popups), **Audio** (Master/SFX/Music/Ambience/Reverb + mute), **Editor** (UI scale, auto-save, shader hot-reload, grid snap), and **Keybinds** (click-to-rebind with conflict detection and per-tab reset).
+
+### Level Doctor (`⌘1 World`)
+- 1-click map check (`ed_level_doctor`) scanning props, platforms, shrines, relics, and the spawn-to-arch sightline corridor for up to 256 categorized Error / Warning / Info findings with 1-click auto-fixes (Ground, Clamp, Nudge, Remove, Boost).
+- Catches floating/buried, out-of-bounds, NaN/degenerate, and duplicate/overlapping props, shrine/relic grounding and counts, and jump-pad reachability (analytical apex + 120 Hz ballistic arc).
+
+### Atmosphere & Color-Grading Studio (`⌘5 → Mood → Atmos`)
+- Embedded in the VFX right-dock **Mood** tab (`ed_atmos_studio`) alongside an **Atmos / Raw** toggle (keeping the Helion Orrery tuner and raw `BowEdMood` sliders one click away).
+- Features an interactive 2D polar Sun-Arc / Sky-Dome dial, `0..24 h` Time-of-Day scrubber with live **Animate Cycle**, 6 cinematic presets (Golden Hour, Amber Dusk, Storm Twilight, Blood Eclipse, Radiant Dawn, Ash & Ember), a 2-mood blend scrubber (slerp sun dir, log-EV exposure), 3-way Lift/Gamma/Gain wheels + Temp/Tint/Sat/Contrast/EV and atmosphere trims, and atomic Save/Load to `assets/moods.json` (bit-exact identity when untouched).
+
+### Bow & Ballistics Tuner (`⌘3 → Bow Tuner`)
+- Bottom-dock tab in Playground (`ed_bow_tuner`, alongside **Actions** and **AI FSM Graph**; auto-expands the bottom dock to `360 pt` when active) for tuning all 6 arrows (Starlight, Solar, Vortex, Gale Volley, Storm Arc, Astral-Rime).
+- Includes 3 quick presets (Balanced, Longbow Sniper, Unhinged Arcade), a live `120 m` 2D ballistic trajectory canvas (`25% / 60% / 100% / Perfect` arcs, drop-at-`50 m`, flight time, apex, hover probe, AoE blast circle), draw-tension response curves (Linear, Ease-Out, Compound-Bow Let-Off), and atomic Save/Load to `assets/bow_tuning.json`.
+
+### Animation Quality Doctor (`⌘4 → Tools`)
+- Clip diagnostics and diff analyzer (`ed_anim_compare`) across all 8 creature archetypes: foot-skate detector (1-click **Plant Feet**), ground-penetration check (1-click **Lift to Floor**), loop-seam continuity score `0..100` / `A+–C` (1-click **Heal Seam**), and `>3σ` pop/jerk spike detector with **Jump to Frame**.
+- Also provides side-by-side 2-clip velocity/energy/angular sparklines and a BAT memory & FP16 quantization-error budget (`bones * frames * 24 B`).
+
+### Full Asset Validator (`tools/validate_all_assets.py`)
+Pure Python 3 stdlib check covering every file under `bow/assets/` (`.cjson`, `.pjson`, `.glb` + `import_glb.py` smoke test, `creatures.bcr`, `.prefab.json`, levels, `waves.json`, `lore.json`, `sunstring_trailer.json`, `.blend` headers, and stray/unaccounted files):
+
+```bash
+python3 bow/tools/validate_all_assets.py [--json] [--skip-smoke]
 ```

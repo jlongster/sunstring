@@ -113,6 +113,7 @@ typedef enum BowHudAction {
     HUD_ACT_TOGGLE_MUTE  = 6,
     HUD_ACT_RETURN_TITLE = 7,
     HUD_ACT_QUIT         = 8,
+    HUD_ACT_SETTINGS     = 9,
 } BowHudAction;
 
 typedef struct BowHudMenuItem {

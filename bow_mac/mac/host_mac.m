@@ -27,6 +27,7 @@
 #include "prop_loader.h"
 #include "creature_pack.h"
 #include "ed_core.h"
+#include "ed_atmos_studio.h"
 #include "ed_mat_studio.h"
 #include "ed_terrain.h"
 #include "ed_replay.h"
@@ -97,7 +98,7 @@ _Static_assert(sizeof(BowFrame) <= BOW_FRAME_STRIDE && (BOW_FRAME_STRIDE % 256u)
 #define BOW_ORB_STRIDE ((uint32_t)(BOW_MAX_ORBS * sizeof(BowOrb)))
 #define BOW_WEATHER_MOTE_COUNT 16384u
 #define BOW_ALLY_VOLLEY_COUNT 384u
-#define BOW_RUIN_KIND_COUNT 12u
+#define BOW_RUIN_KIND_COUNT 16u
 #define BOW_RUIN_MAX_INST 12u
 #define BOW_MAX_SCRIPT_KEYS 256u
 
@@ -136,6 +137,10 @@ enum {
     RUIN_WATCHER_CAIRN          = 9u,
     RUIN_OBSIDIAN_SPIRE_CLUSTER = 10u,
     RUIN_ANCIENT_SUNDIAL        = 11u,
+    RUIN_DAWN_BALLISTA          = 12u,
+    RUIN_FALLEN_ORRERY_GEAR     = 13u,
+    RUIN_WATCHER_BELL_FRAME     = 14u,
+    RUIN_MAGMA_FISSURE_VENT     = 15u,
 };
 
 typedef struct WbBeamParams {
@@ -1224,7 +1229,9 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
             else if ([s isEqualToString:@"="] || [s isEqualToString:@"+"]) _edges |= BTN_HORDE_UP;
             else if ([s isEqualToString:@"h"]) _edges |= BTN_HORDE_CYCLE;
             else if ([s isEqualToString:@"0"]) _edges |= BTN_HORDE_CLEAR;
-            else if ([s isEqualToString:@"m"]) _edges |= BTN_MAGNET;
+            else if ([s isEqualToString:@"m"]) {
+                if ((e.modifierFlags & NSEventModifierFlagShift) != 0) _edges |= BTN_MAGNET;
+            }
             else if ([s isEqualToString:@"v"]) _edges |= BTN_VFX_TOGGLE;
             else if ([s isEqualToString:@"g"]) _edges |= BTN_GOD_MODE;
             else if ([s isEqualToString:@"b"]) _cycleDebugView = YES;
@@ -1406,6 +1413,7 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
     uint32_t _shotWPt, _shotHPt;
     float _shotDpr, _edLastDpr, _edTimeScale, _lastCpuMs;
     EdHostBridge _edBridge;
+    HordeArchSpec _edCodexArchSpecs[HORDE_ARCH_COUNT];
     EdProfilerSnap _edProfSnap;
     EdRetireQueue _edRetire;
     CreaturePack _edCreaturePack;
@@ -1434,6 +1442,10 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
     uint64_t _edFrameCounter;
     EdReplay _edCliReplay;
     BOOL _edCliReplayActive, _edCliRecordActive, _edPendingCancelDraw;
+    uint32_t _edLastSlot;
+    BOOL _hasLiveSet, _suppressEdP8;
+    EdSettings _liveSet;
+    char _gpuNameC[128];
 
     BOOL _headless, _quit, _didInitialLock, _didShutdown;
 
@@ -2214,6 +2226,10 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
         @"assets/props_ruins/watcher_cairn.pjson",
         @"assets/props_ruins/obsidian_spire_cluster.pjson",
         @"assets/props_ruins/ancient_sundial.pjson",
+        @"assets/props_ruins/dawn_ballista.pjson",
+        @"assets/props_ruins/fallen_orrery_gear.pjson",
+        @"assets/props_ruins/watcher_bell_frame.pjson",
+        @"assets/props_ruins/magma_fissure_vent.pjson",
     };
     WbHeroPropVert *rv[BOW_RUIN_KIND_COUNT] = {0};
     uint32_t *ri[BOW_RUIN_KIND_COUNT] = {0};
@@ -2462,6 +2478,89 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
         };
     }
     _ruinInstCount[RUIN_ANCIENT_SUNDIAL] = 2u;
+
+    /* 13. Dawn Ballistas (4): mounted on forward-facing corners of 4 watchtower decks
+     *     at exact platform.top_y, facing north toward the Meridian Arch / Orrery (0, -48),
+     *     clear of jump-pad landing zones, steps, relics, and sky-bridge entrances. */
+    const float ballistas[4][6] = {
+        /* x,      z,      tower_cx, tower_cz, fallback_h, scale */
+        {  11.4f,  21.3f,  13.0f,    23.0f,    5.2f,       0.85f }, /* T1 Spawn-East NW corner */
+        {  22.8f,  -1.0f,  21.0f,     1.0f,    6.4f,       0.85f }, /* T3 East Meadow NE corner */
+        { -25.5f,  -8.6f, -28.0f,    -7.0f,    6.0f,       0.85f }, /* T4 Pond-West NE corner */
+        { -23.4f, -32.6f, -22.0f,   -31.0f,    7.8f,       0.85f }, /* T7 Arch-West NW corner */
+    };
+    for (uint32_t i = 0u; i < 4u; i++) {
+        float x = ballistas[i][0], z = ballistas[i][1];
+        float tcx = ballistas[i][2], tcz = ballistas[i][3];
+        float deck_y = bow_terrain_height(tcx, tcz) + ballistas[i][4];
+        for (uint32_t p = 0u; p < _platCount; p++) {
+            if (_plats[p].kind == PLAT_TOWER &&
+                fabsf(_plats[p].cx - tcx) < 0.5f &&
+                fabsf(_plats[p].cz - tcz) < 0.5f) {
+                deck_y = _plats[p].top_y;
+                break;
+            }
+        }
+        /* Local +Z is the ballista's forward bow-arm nose; wb_rot_y maps +Z -> (sin, 0, cos). */
+        float yaw = atan2f(0.0f - x, -48.0f - z);
+        _ruinInst[RUIN_DAWN_BALLISTA][i] = (WbHeroPropInst){
+            .px = x, .py = deck_y, .pz = z, .scale = ballistas[i][5],
+            .yaw = yaw, .purity = 0.92f, .pulse = 0.08f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 1300u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_DAWN_BALLISTA] = 4u;
+
+    /* 14. Fallen Orrery Gears (3): half-buried shattered golden astrolabe cogwheels (sink 0.30 m). */
+    const float gears[3][4] = {
+        {  15.0f, -21.0f, -0.52f, 1.00f },
+        { -30.5f, -38.0f,  0.68f, 1.05f },
+        {  28.5f,  -6.5f, -1.12f, 0.95f },
+    };
+    for (uint32_t i = 0u; i < 3u; i++) {
+        float x = gears[i][0], z = gears[i][1];
+        _ruinInst[RUIN_FALLEN_ORRERY_GEAR][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.30f, .pz = z, .scale = gears[i][3],
+            .yaw = gears[i][2], .purity = 0.78f, .pulse = 0.10f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 1400u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_FALLEN_ORRERY_GEAR] = 3u;
+
+    /* 15. Watcher Bell Frames (2): gilded-bronze sanctuary vigil-bells (east Amber Grove & west Tarn). */
+    const float bells[2][4] = {
+        {  21.5f, 15.8f, -0.75f, 1.00f },
+        { -23.0f, 15.5f,  0.82f, 1.00f },
+    };
+    for (uint32_t i = 0u; i < 2u; i++) {
+        float x = bells[i][0], z = bells[i][1];
+        _ruinInst[RUIN_WATCHER_BELL_FRAME][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.12f, .pz = z, .scale = bells[i][3],
+            .yaw = bells[i][2], .purity = 0.88f, .pulse = 0.06f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 1500u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_WATCHER_BELL_FRAME] = 2u;
+
+    /* 16. Magma Fissure Vents (6): molten-crimson volcanic vents in the northern Rift sanctum
+     *     (z in [-70, -40], |x| in [10, 44], central arch |x| < 9 open, sink 0.25 m). */
+    const float vents[6][4] = {
+        { -11.5f, -60.0f,  0.35f, 1.00f },
+        {  11.5f, -60.0f, -0.40f, 1.00f },
+        { -25.0f, -54.5f,  1.15f, 1.10f },
+        {  25.0f, -54.5f, -1.05f, 1.05f },
+        { -34.5f, -46.5f,  0.72f, 1.00f },
+        {  34.5f, -46.5f, -0.80f, 1.05f },
+    };
+    for (uint32_t i = 0u; i < 6u; i++) {
+        float x = vents[i][0], z = vents[i][1];
+        _ruinInst[RUIN_MAGMA_FISSURE_VENT][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.25f, .pz = z, .scale = vents[i][3],
+            .yaw = vents[i][2], .purity = 0.0f, .pulse = 0.45f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = WB_PROP_FLAG_ACTIVE, .seed = 1600u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_MAGMA_FISSURE_VENT] = 6u;
     return YES;
 }
 
@@ -2644,6 +2743,16 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
         case HUD_ACT_TOGGLE_MUTE:
             _muted = !_muted;
             if (_audio) audio_mac_set_muted(_audio, _muted ? true : false);
+            if (_edReady) {
+                EdSettingsState *sst = ed_core_settings();
+                if (sst) { sst->cur.audio_muted = (_muted ? true : false); _liveSet.audio_muted = sst->cur.audio_muted; }
+            }
+            break;
+        case HUD_ACT_SETTINGS:
+            if (_edReady) {
+                ed_core_open_settings(true);
+                [_view setCursorLocked:NO];
+            }
             break;
         case HUD_ACT_RETURN_TITLE:
             [self saveProgress];
@@ -3259,6 +3368,39 @@ static void ed_story_preview_lore(void *u, uint32_t entry_id) {
     const BowLoreEntry *e = bow_lore_find(&r->_lore, entry_id);
     if (e) ed_core_log(ED_CON_LVL_INFO, ED_CON_CAT_GEN, "Lore [%u] %s: %s", entry_id, e->title, e->line);
 }
+static void ed_cb_apply_settings(const EdSettings *s, uint32_t act_mask, void *u) {
+    BowRunner *r = ed_runner(u);
+    if (!r || !s) return;
+    r->_liveSet = *s;
+    r->_hasLiveSet = YES;
+    if ((act_mask & (ED_SET_ACT_AUDIO | ED_SET_ACT_RELOADED | ED_SET_ACT_RESET)) != 0u) {
+        r->_edBusSavedGain[ED_BUS_MASTER] = s->audio_master;
+        r->_edBusSavedGain[ED_BUS_SFX]    = s->audio_sfx;
+        r->_edBusSavedGain[ED_BUS_MUSIC]  = s->audio_music;
+        r->_edBusSavedGain[ED_BUS_AMB]    = s->audio_ambience;
+        r->_edBusSavedGain[ED_BUS_REVERB] = s->audio_reverb;
+        r->_muted = s->audio_muted ? YES : NO;
+        r->_edBusMute[ED_BUS_MASTER] = r->_muted;
+        if (r->_audio) {
+            BowAudioMix m = audio_mix_default();
+            audio_mac_get_mix(r->_audio, &m);
+            m.master   = s->audio_master;
+            m.sfx      = r->_edBusMute[ED_BUS_SFX]    ? 0.0f : s->audio_sfx;
+            m.music    = r->_edBusMute[ED_BUS_MUSIC]  ? 0.0f : s->audio_music;
+            m.ambience = r->_edBusMute[ED_BUS_AMB]    ? 0.0f : s->audio_ambience;
+            m.reverb   = r->_edBusMute[ED_BUS_REVERB] ? 0.0f : s->audio_reverb;
+            audio_mac_set_mix(r->_audio, &m);
+            audio_mac_set_muted(r->_audio, s->audio_muted);
+        }
+    }
+    if (s->budget_q_lock) {
+        r->_vfxBudgetQ = clampf_bow(s->budget_q, ED_SET_BUDGET_Q_MIN, ED_SET_BUDGET_Q_MAX);
+    }
+    if (r->_layer && (act_mask & (ED_SET_ACT_GRAPHICS | ED_SET_ACT_RELOADED | ED_SET_ACT_RESET)) != 0u) {
+        r->_layer.displaySyncEnabled = s->vsync ? YES : NO;
+    }
+}
+
 static void ed_story_teleport_player(void *u, const float pos[4], float yaw_rad) {
     BowRunner *r = ed_runner(u);
     if (!r->_world || !pos) return;
@@ -3989,12 +4131,28 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     _edBridge.pie_reset_gpu_pools = ed_cb_pie_reset_gpu_pools;
     _edBridge.drain_gpu = ed_cb_drain_gpu;
     _edBridge.request_quit = ed_cb_request_quit;
+    _edBridge.headless = _headless ? true : false;
+    snprintf(_gpuNameC, sizeof(_gpuNameC), "%s", (_dev && _dev.name) ? _dev.name.UTF8String : "Apple GPU");
+    _edBridge.gpu_name = _gpuNameC;
+    _edBridge.tmap_platforms = _plats;
+    _edBridge.tmap_platform_count = _platCount;
 
     if (!ed_core_init(&_edBridge)) {
         fprintf(stderr, "bow: ed_core_init failed\n");
         return NO;
     }
     _edReady = YES;
+    {
+        EdSettingsState *sst = ed_core_settings();
+        if (sst) {
+            sst->auto_persist = !_headless;
+            ed_settings_set_apply_cb(sst, ed_cb_apply_settings, u);
+            ed_cb_apply_settings(&sst->cur,
+                                 ED_SET_ACT_CHANGED | ED_SET_ACT_GRAPHICS |
+                                 ED_SET_ACT_CONTROLS | ED_SET_ACT_AUDIO |
+                                 ED_SET_ACT_EDITOR, u);
+        }
+    }
 
     /* Seed initial document props/platforms/arch_specs if empty. */
     EdDocument *doc = ed_core_get_doc();
@@ -4218,10 +4376,45 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     _edProfSnap.slc_hot_bytes = slcHot;
 }
 
+- (void)syncEdBridgeSnapshot {
+    uint32_t s = _edLastSlot % 3u;
+    _edBridge.tmap_platforms      = _plats;
+    _edBridge.tmap_platform_count = _platCount;
+    _edBridge.tmap_shrines        = _slotShrines[s];
+    _edBridge.tmap_shrine_count   = _slotShrineCount[s];
+    _edBridge.tmap_relics         = _slotRelics[s];
+    _edBridge.tmap_relic_count    = _slotRelicCount[s];
+    _edBridge.tmap_flow_rg8       = (const int8_t *)_flowBuf;
+    _edBridge.tmap_flow_dim       = _flowBuf ? HORDE_FLOW_DIM : 0u;
+    _edBridge.tmap_ally_alive     = MAX(_slotHud[s].ally_count, _slotAudioFrame[s].ally_alive);
+    _edBridge.tmap_can_teleport   = (_curMode == BOW_MODE_SANDBOX) ||
+                                    ((_edLastFrame.flags & FLAG_GOD_MODE) != 0u) ||
+                                    (_cfg.god_mode != 0u);
+    _edBridge.headless            = _headless ? true : false;
+    _edBridge.gpu_name            = _gpuNameC;
+    _edBridge.codex_hud           = &_slotHud[s];
+    if (_horde) {
+        horde_get_arch_specs(_horde, _edCodexArchSpecs, HORDE_ARCH_COUNT);
+        _edBridge.codex_arch_specs      = _edCodexArchSpecs;
+        _edBridge.codex_arch_spec_count = HORDE_ARCH_COUNT;
+    } else {
+        _edBridge.codex_arch_specs      = NULL;
+        _edBridge.codex_arch_spec_count = 0u;
+    }
+    _edBridge.codex_is_sandbox    = (_curMode == BOW_MODE_SANDBOX);
+    _edBridge.codex_strict_story  = (_curMode == BOW_MODE_STORY);
+}
+
 - (void)feedGpuMs:(float)ms {
     if (!(ms > 0.0f && ms < 1000.0f)) return;
     _lastStats.gpu_ms = ms;
-    if (_vfx)   _vfxBudgetQ   = vfx_update_governor(_vfx, ms);
+    if (_vfx) {
+        if (_hasLiveSet && _liveSet.budget_q_lock) {
+            _vfxBudgetQ = clampf_bow(_liveSet.budget_q, ED_SET_BUDGET_Q_MIN, ED_SET_BUDGET_Q_MAX);
+        } else {
+            _vfxBudgetQ = vfx_update_governor(_vfx, ms);
+        }
+    }
     if (_horde) _hordeLodBias = horde_update_governor(_horde, ms);
 }
 
@@ -4310,6 +4503,12 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     if (_edTimeScale != 1.0f) {
         stepIn.dt_raw *= _edTimeScale;
     }
+    EdPhotoState *photoPre = _edReady ? ed_core_photo() : NULL;
+    const BOOL photoActive = (photoPre && photoPre->active) ? YES : NO;
+    const float photoScale = photoActive ? ed_photo_time_scale(photoPre) : 1.0f;
+    if (photoActive) {
+        stepIn.dt_raw *= photoScale;
+    }
     if (_pendingReset) {
         stepIn.buttons |= BTN_RESET;
         _pendingReset = NO;
@@ -4337,24 +4536,56 @@ static bool ed_con_stats(void *u, EdConsole *con) {
                       vfxBatch,
                       hordeBatch);
 
-    /* Optional --script FOV override (RH-ZO forward-Z perspective). */
-    if (_scriptFovDeg > 1.0f && frame->aspect > 1e-4f) {
-        float fovRad = _scriptFovDeg * (BOW_PI / 180.0f);
-        float f = 1.0f / tanf(fovRad * 0.5f);
-        const float zn = VFX_NEAR_Z, zf = VFX_FAR_Z;
-        float pm[16] = {0};
-        pm[0] = f / frame->aspect;
-        pm[5] = f;
-        pm[10] = zf / (zn - zf);
-        pm[11] = -1.0f;
-        pm[14] = (zn * zf) / (zn - zf);
-        float vp[16], ivp[16];
-        mat4_mul_col(pm, frame->view_mat, vp);
-        if (mat4_inv_col(vp, ivp)) {
-            frame->fov_rad = fovRad;
-            memcpy(frame->proj_mat, pm, sizeof(pm));
-            memcpy(frame->view_proj, vp, sizeof(vp));
-            memcpy(frame->inv_view_proj, ivp, sizeof(ivp));
+    if (photoActive && photoScale <= 0.0f) {
+        frame->sim_dt = 0.0f;
+        if (hordeBatch) hordeBatch->header.flags |= HORDE_BATCH_PAUSE_SIM;
+    }
+    if (_hasLiveSet) {
+        float bobK = _liveSet.head_bob ? _liveSet.head_bob_scale : 0.0f;
+        frame->bob_x *= bobK;
+        frame->bob_y *= bobK;
+        float shakeK = _liveSet.screen_shake ? _liveSet.screen_shake_scale : 0.0f;
+        frame->tremor *= shakeK;
+    }
+
+    /* Optional Photo Mode / --script / Settings base FOV & Photo roll (RH-ZO forward-Z). */
+    if (frame->aspect > 1e-4f) {
+        BOOL rebuildProj = NO;
+        float fovRad = frame->fov_rad;
+        if (photoActive) {
+            fovRad = clampf_bow(photoPre->fov_deg, ED_PHOTO_FOV_MIN_DEG, ED_PHOTO_FOV_MAX_DEG) * (BOW_PI / 180.0f);
+            if (fabsf(photoPre->roll_deg) > 1e-3f) {
+                float rm[16], vm[16];
+                ed_photo_build_roll_mat4(photoPre->roll_deg, rm);
+                mat4_mul_col(rm, frame->view_mat, vm);
+                memcpy(frame->view_mat, vm, sizeof(vm));
+            }
+            rebuildProj = YES;
+        } else if (_scriptFovDeg > 1.0f) {
+            fovRad = _scriptFovDeg * (BOW_PI / 180.0f);
+            rebuildProj = YES;
+        } else if (_hasLiveSet && fabsf(_liveSet.base_fov_deg - 72.0f) > 0.05f) {
+            fovRad = clampf_bow(frame->fov_rad * (_liveSet.base_fov_deg / 72.0f),
+                                20.0f * (BOW_PI / 180.0f), 110.0f * (BOW_PI / 180.0f));
+            rebuildProj = YES;
+        }
+        if (rebuildProj) {
+            float f = 1.0f / tanf(fovRad * 0.5f);
+            const float zn = VFX_NEAR_Z, zf = VFX_FAR_Z;
+            float pm[16] = {0};
+            pm[0] = f / frame->aspect;
+            pm[5] = f;
+            pm[10] = zf / (zn - zf);
+            pm[11] = -1.0f;
+            pm[14] = (zn * zf) / (zn - zf);
+            float vp[16], ivp[16];
+            mat4_mul_col(pm, frame->view_mat, vp);
+            if (mat4_inv_col(vp, ivp)) {
+                frame->fov_rad = fovRad;
+                memcpy(frame->proj_mat, pm, sizeof(pm));
+                memcpy(frame->view_proj, vp, sizeof(vp));
+                memcpy(frame->inv_view_proj, ivp, sizeof(ivp));
+            }
         }
     }
 
@@ -4458,6 +4689,19 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     _slotRelicCount[slot]  = MIN(bow_v6_fill_relics(_world, _slotRelics[slot], BOW_MAX_RELICS), BOW_MAX_RELICS);
     _slotOrbCount[slot]    = MIN(bow_v6_fill_orbs(_world, orbDst, BOW_MAX_ORBS), BOW_MAX_ORBS);
     _slotPopupCount[slot]  = MIN(bow_v6_fill_popups(_world, _slotPopups[slot], BOW_MAX_POPUPS), BOW_MAX_POPUPS);
+    if (_hasLiveSet) {
+        if (_liveSet.damage_popups == ED_POPUP_OFF) {
+            _slotPopupCount[slot] = 0u;
+        } else if (_liveSet.damage_popups == ED_POPUP_CRITS) {
+            uint32_t keep = 0u;
+            for (uint32_t pi = 0u; pi < _slotPopupCount[slot]; pi++) {
+                if (_slotPopups[slot][pi].kind != POPUP_KIND_DAMAGE) {
+                    _slotPopups[slot][keep++] = _slotPopups[slot][pi];
+                }
+            }
+            _slotPopupCount[slot] = keep;
+        }
+    }
 
     /* Atomic save on shrine purify, victory, or explicit SAVE_DIRTY. */
     if (!_headless) {
@@ -4508,6 +4752,17 @@ static bool ed_con_stats(void *u, EdConsole *con) {
         bm->wind_params[2] = em->wind_speed;
         bm->wind_params[3] = em->wind_gust;
     }
+    if (_edReady) {
+        EdAtmosState *atmos = ed_ws_vfx_get_atmos();
+        if (atmos) {
+            if (atmos->animate_cycle) {
+                ed_atmos_tick(atmos, stepIn.dt_raw);
+            }
+            if (!ed_atmos_is_identity(atmos)) {
+                ed_atmos_apply_to_mood(atmos, &_slotMood[slot]);
+            }
+        }
+    }
     EdPhotoState *photo = _edReady ? ed_core_photo() : NULL;
     BOOL photoHideHud = (photo && ed_photo_should_hide_hud(photo)) ? YES : NO;
     if (photo && photo->active) {
@@ -4516,9 +4771,12 @@ static bool ed_con_stats(void *u, EdConsole *con) {
         }
         ed_photo_apply_mood(photo, &_slotMood[slot]);
     }
+    if (_hasLiveSet && !_liveSet.bloom) {
+        _slotMood[slot].post_params[2] = 0.0f;
+    }
     _slotDt[slot] = stepIn.dt_raw;
     _slotHideHud[slot] = _hideHud || photoHideHud || (edInEdit && !edJumpIn);
-    _slotHideBow[slot] = _hideBow || (_curMode == BOW_MODE_TITLE) ||
+    _slotHideBow[slot] = _hideBow || is_menu_mode(_curMode) ||
                          (_edReady && ed_core_should_hide_viewmodel() && !edJumpIn);
 
     if (_forceHordeClear && hordeBatch) {
@@ -4572,9 +4830,11 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     float pitchDelta = _hasPrevCam ? (frame->pitch - _prevPitch) : 0.0f;
     const float flickRad = 8.0f * (BOW_PI / 180.0f);
     BOOL camFlick = _hasPrevCam && (fabsf(yawDelta) > flickRad || fabsf(pitchDelta) > flickRad);
-    float simDt = frame->sim_dt >= 0.0f ? frame->sim_dt : in->dt_raw;
+    float simDt = frame->sim_dt >= 0.0f ? frame->sim_dt : stepIn.dt_raw;
+    if (photoActive && photoScale <= 0.0f) simDt = 0.0f;
 
-    BOOL vfxOn = (_vfx != NULL) && ((frame->flags & FLAG_VFX_ON) != 0u);
+    BOOL vfxOn = (_vfx != NULL) && ((frame->flags & FLAG_VFX_ON) != 0u) &&
+                 (!_hasLiveSet || _liveSet.vfx);
     BOOL hordeOn = (_horde != NULL) && (
         ((frame->flags & FLAG_HORDE_ON) != 0u) ||
         frame->horde_target > 0u ||
@@ -4679,6 +4939,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     _hasPrevCam = YES;
     _forceVfxReset = NO;
     _edLastFrame = *frame;
+    _edLastSlot = (uint32_t)slot;
     return frame;
 }
 
@@ -4872,8 +5133,20 @@ static bool ed_con_stats(void *u, EdConsole *con) {
 
     /* 1. Shrine sky-beams, Orrery tether chains & relic discovery pillars. */
     if (_pShrineBeam && _slotShrineCount[slot] > 0u) {
-        BOOL eclipseLock = (boss->phase >= BOSS_PHASE_ECLIPSE && boss->phase <= BOSS_PHASE_FINAL_SHOT);
+        const BOOL isVictory = (hud->mode == BOW_MODE_VICTORY);
+        BOOL eclipseLock = !isVictory && (boss->phase >= BOSS_PHASE_ECLIPSE && boss->phase <= BOSS_PHASE_FINAL_SHOT);
         float flare = (_windPulseAge < 2.6f) ? clampf_bow(1.0f - _windPulseAge / 2.6f, 0.0f, 1.0f) : 0.0f;
+        BowShrine beamShrines[BOW_MAX_SHRINES];
+        const BowShrine *shrineSrc = _slotShrines[slot];
+        if (isVictory) {
+            memcpy(beamShrines, _slotShrines[slot], sizeof(beamShrines));
+            for (uint32_t si = 0u; si < BOW_MAX_SHRINES; si++) {
+                beamShrines[si].phase  = SHRINE_PHASE_LIT;
+                beamShrines[si].purity = 1.0f;
+                beamShrines[si].beam_t = 1.0f;
+            }
+            shrineSrc = beamShrines;
+        }
         WbBeamParams bp = {
             .intensity = 1.0f,
             .wind_flare = flare,
@@ -4886,7 +5159,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
             .pad0 = 0u,
         };
         [enc setRenderPipelineState:_pShrineBeam];
-        [enc setVertexBytes:_slotShrines[slot] length:sizeof(BowShrine) * BOW_MAX_SHRINES atIndex:2];
+        [enc setVertexBytes:shrineSrc length:sizeof(BowShrine) * BOW_MAX_SHRINES atIndex:2];
         [enc setVertexBytes:_slotRelics[slot] length:sizeof(BowRelic) * BOW_MAX_RELICS atIndex:3];
         [enc setVertexBytes:&bp length:sizeof(bp) atIndex:4];
         NSUInteger instCnt = (_slotRelicCount[slot] > 0u) ? 18u : 8u;
@@ -5289,8 +5562,10 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     }
 
     // P2b: Half-res GTAO + quarter-res volumetric sun shafts (post_gtao_vol.metal).
-    const BOOL gtaoOn = (_cfg.no_gtao == 0u) && _pGtaoMain && _pGtaoBlur && _gtaoA && _gtaoB;
-    const BOOL volOn  = (_cfg.no_vol  == 0u) && !_slotEdStudio[slot] && _pVolSun && _pVolBlur && _volA && _volB;
+    const BOOL gtaoOn = (_cfg.no_gtao == 0u) && (!_hasLiveSet || _liveSet.gtao) &&
+                        _pGtaoMain && _pGtaoBlur && _gtaoA && _gtaoB;
+    const BOOL volOn  = (_cfg.no_vol  == 0u) && (!_hasLiveSet || _liveSet.volumetric_sun) &&
+                        !_slotEdStudio[slot] && _pVolSun && _pVolBlur && _volA && _volB;
     _slotGtaoOn[slot] = gtaoOn;
     _slotVolOn[slot]  = volOn;
     if (gtaoOn || volOn) {
@@ -5512,10 +5787,13 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     [enc endEncoding];
 
     /* v7 P8b: full-native-Retina editor pass (terrain brush, anim overlay, gizmos, ed_ui, console). */
-    if (_edReady && _edMetalReady) {
+    if (_edReady && _edMetalReady && !_suppressEdP8) {
         BOOL needEdP8 = (ed_core_get_mode() != ED_MODE_PLAY) ||
                         ed_console_is_visible(ed_core_console()) ||
                         (ed_core_photo()->active) ||
+                        ed_core_is_tactical_map_open() ||
+                        ed_core_is_settings_open() ||
+                        ed_core_is_codex_open() ||
                         ed_core_get_capture().want_mouse ||
                         ed_pie_is_active() ||
                         (ed_core_get_audit().prim_count > 0u) ||
@@ -5618,12 +5896,17 @@ static bool ed_con_stats(void *u, EdConsole *con) {
         _edBridge.frame = &_edLastFrame;
         _edBridge.stats = &_lastStats;
         _edBridge.profiler = &_edProfSnap;
+        [self syncEdBridgeSnapshot];
         ed_core_tick(&_edBridge, &edIn, wPt, hPt, dpr, _drawW, _drawH, _renderW, _renderH, dt, cpuT0);
         if (_edBridge.world_handle != 0u) _world = _edBridge.world_handle;
         [self syncEditorTerrainIfDirty];
 
         EdMode curEdMode = ed_core_get_mode();
-        BOOL conOpen = (ed_console_is_open(ed_core_console()) || ed_core_photo()->active) ? YES : NO;
+        BOOL conOpen = (ed_console_is_open(ed_core_console()) ||
+                        ed_core_photo()->active ||
+                        ed_core_is_tactical_map_open() ||
+                        ed_core_is_settings_open() ||
+                        ed_core_is_codex_open()) ? YES : NO;
         BOOL jumpIn = (curEdMode != ED_MODE_PLAY && ed_core_get_workspace() == ED_WS_PLAYGROUND && ed_ws_lab_is_jump_in());
         edActive = (curEdMode != ED_MODE_PLAY && !jumpIn);
         edCap = ed_core_get_capture();
@@ -5693,7 +5976,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
             [_view setMenuMode:YES];
             float mx = 0.0f, my = 0.0f;
             BOOL mclick = NO;
-            if ([_view consumeMenuMouseX:&mx y:&my clicked:&mclick] && _hudReady) {
+            if ([_view consumeMenuMouseX:&mx y:&my clicked:&mclick] && _hudReady && !edCap.want_mouse) {
                 int32_t prevHov = _hud.st.hovered_idx;
                 BowHudAction act = bow_hud_handle_mouse(&_hud, mx, my, mclick ? true : false);
                 if (_hud.st.hovered_idx >= 0 && _hud.st.hovered_idx != prevHov) {
@@ -5734,6 +6017,10 @@ static bool ed_con_stats(void *u, EdConsole *con) {
             in.buttons &= BTN_QUIT;
         }
     }
+    if (_hasLiveSet) {
+        in.look_dx *= _liveSet.mouse_sens;
+        in.look_dy *= _liveSet.mouse_sens * (_liveSet.invert_y ? -1.0f : 1.0f);
+    }
     if (is_menu_mode(_curMode)) {
         in.look_dx = 0.0f; in.look_dy = 0.0f; in.reserved0 = 0.0f;
         in.buttons &= BTN_QUIT;
@@ -5750,6 +6037,28 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     if (_edReady) ed_profiler_frame_begin(ed_core_profiler());
     id<MTLCommandBuffer> cb = [_queue commandBuffer];
     [self encodeOffscreen:cb slot:slot];
+
+    // Optional 1-shot Photo Mode full-res clean PNG capture (drawable is framebufferOnly).
+    EdPhotoState *photoCap = _edReady ? ed_core_photo() : NULL;
+    const BOOL wantPhotoCap = (photoCap && photoCap->active && photoCap->capture_pending) ? YES : NO;
+    id<MTLTexture> photoCapTex = nil;
+    if (wantPhotoCap) {
+        uint32_t cw = MAX(_drawW, 1u), ch = MAX(_drawH, 1u);
+        MTLTextureDescriptor *cd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB
+                                                                                      width:cw
+                                                                                     height:ch
+                                                                                  mipmapped:NO];
+        cd.storageMode = MTLStorageModeShared;
+        cd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        photoCapTex = [_dev newTextureWithDescriptor:cd];
+        if (photoCapTex) {
+            _suppressEdP8 = YES;
+            [self encodeComposite:cb slot:slot target:photoCapTex];
+            _suppressEdP8 = NO;
+        } else {
+            photoCap->capture_pending = false;
+        }
+    }
 
     // P8: Acquire drawable LAST to minimize presentation latency at 120 Hz.
     id<CAMetalDrawable> drawable = [_layer nextDrawable];
@@ -5773,6 +6082,13 @@ static bool ed_con_stats(void *u, EdConsole *con) {
         dispatch_semaphore_signal(sem);
     }];
     [cb commit];
+    if (photoCapTex && photoCap) {
+        [cb waitUntilCompleted];
+        char savedPath[ED_PHOTO_PATH_CAP] = {0};
+        bool bakeLb = photoCap->letterbox && photoCap->bake_letterbox_png;
+        (void)ed_photo_capture_texture(photoCap, photoCapTex, _queue, bakeLb, NULL,
+                                       savedPath, sizeof(savedPath));
+    }
     if (_edReady) ed_profiler_frame_end(ed_core_profiler());
 
     double now = CACurrentMediaTime();
@@ -6298,6 +6614,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
             _edBridge.frame = &_edLastFrame;
             _edBridge.stats = &_lastStats;
             _edBridge.profiler = &_edProfSnap;
+            [self syncEdBridgeSnapshot];
             ed_core_tick(&_edBridge, &edIn, wPt, hPt, dpr, _drawW, _drawH, _renderW, _renderH, dt, (double)i * (double)dt);
             if (isConsole) {
                 EdConsole *con = ed_core_console();

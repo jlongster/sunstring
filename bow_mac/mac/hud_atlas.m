@@ -45,6 +45,7 @@ static inline uint32_t col_a(uint32_t rgb, float alpha) {
 #define RGB_SUNFIRE    0x00B8F0FFu /* #FFF0B8 */
 #define RGB_BRONZE     0x004A84A8u /* #A8844A */
 #define RGB_UMBER      0x00080A0Eu /* #0E0A08 */
+#define RGB_OBSIDIAN   0x000A080Au /* #0A080A — rgba(10, 8, 10) */
 #define RGB_CRIMSON    0x002832B8u /* #B83228 */
 #define RGB_EMBER      0x00245DE8u /* #E85D24 */
 #define RGB_AMBER      0x003C9AE5u /* #E59A3C */
@@ -464,16 +465,22 @@ static inline void emit_q(HudEmit *e, BowHudQuad q) {
     e->quads[e->count++] = q;
 }
 
-static void emit_scrim(HudEmit *e, float x, float y, float w, float h,
-                       uint32_t mode, float fx, float fy, float alpha, bool fullbleed) {
+static void emit_scrim_col(HudEmit *e, float x, float y, float w, float h,
+                           uint32_t mode, float fx, float fy, uint32_t rgb,
+                           float alpha, bool fullbleed) {
     if (alpha <= 0.002f) return;
     BowHudQuad q;
     memset(&q, 0, sizeof(q));
     q.rect[0] = x; q.rect[1] = y; q.rect[2] = w; q.rect[3] = h;
     q.params[0] = (float)mode; q.params[1] = fx; q.params[2] = fy;
-    q.color_rgba8 = col_a(RGB_UMBER, alpha);
+    q.color_rgba8 = col_a(rgb, alpha);
     q.kind_flags = HUD_Q_SCRIM | (fullbleed ? (HUD_QF_FULLBLEED << 16u) : 0u);
     emit_q(e, q);
+}
+
+static void emit_scrim(HudEmit *e, float x, float y, float w, float h,
+                       uint32_t mode, float fx, float fy, float alpha, bool fullbleed) {
+    emit_scrim_col(e, x, y, w, h, mode, fx, fy, RGB_UMBER, alpha, fullbleed);
 }
 
 static void emit_rule(HudEmit *e, float cx, float cy, float w,
@@ -1313,23 +1320,25 @@ static void build_pause_menu(HudEmit *e, BowHudAnimState *st,
     bool muted = in->muted || ((in->hud->hud_flags & HUD_FLAG_MUTED) != 0u);
     bool from_sandbox = (in->hud->prev_mode == BOW_MODE_SANDBOX);
 
-    const char *labels[6] = {
+    const char *labels[7] = {
         "RESUME",
         "RESTART",
         from_sandbox ? "STORY MODE" : "SANDBOX",
+        "SETTINGS",
         "EDITOR [TAB]",
         muted ? "MUTE: ON" : "MUTE: OFF",
         "QUIT",
     };
-    const BowHudAction actions[6] = {
+    const BowHudAction actions[7] = {
         HUD_ACT_RESUME,
         HUD_ACT_RESTART,
         from_sandbox ? HUD_ACT_PLAY_STORY : HUD_ACT_PLAY_SANDBOX,
+        HUD_ACT_SETTINGS,
         HUD_ACT_OPEN_EDITOR,
         HUD_ACT_TOGGLE_MUTE,
         HUD_ACT_QUIT,
     };
-    emit_menu_list(e, st, labels, actions, 6u, lx - 6.0f, 386.0f, 48.0f, 300.0f, false, a, dt);
+    emit_menu_list(e, st, labels, actions, 7u, lx - 6.0f, 386.0f, 46.0f, 300.0f, false, a, dt);
 }
 
 static void build_end_card(HudEmit *e, BowHudAnimState *st,
@@ -1338,8 +1347,30 @@ static void build_end_card(HudEmit *e, BowHudAnimState *st,
     float a = st->menu_fade;
     if (a <= 0.002f) return;
 
-    emit_scrim(e, 0.0f, 0.0f, 1.0f, 1.0f, HUD_SCRIM_VEIL, 0.22f, 1.0f, 0.58f * a, true);
-    emit_scrim(e, 960.0f - 520.0f, 110.0f, 1040.0f, 860.0f, HUD_SCRIM_ELLIPSE, 0.95f, 1.0f, 0.72f * a, false);
+    /* Soft full-screen vignette + dark-obsidian translucent center card with
+     * hairline antique-gold border (linear-space alpha tuned for BGRA8_sRGB so
+     * every line stays razor-sharp even over bright Radiant Dawn sky). */
+    const float card_w = victory ? 740.0f : 940.0f, card_h = 710.0f;
+    const float card_x = 960.0f - card_w * 0.5f;
+    const float card_y = 166.0f;
+    const float halo_w = card_w + 180.0f;
+    const uint32_t border_rgb = victory ? RGB_GOLD : RGB_BRONZE;
+    emit_scrim_col(e, 0.0f, 0.0f, 1.0f, 1.0f, HUD_SCRIM_VEIL, 0.35f, 1.0f,
+                   RGB_OBSIDIAN, 0.50f * a, true);
+    emit_scrim_col(e, 960.0f - halo_w * 0.5f, 110.0f, halo_w, 820.0f, HUD_SCRIM_ELLIPSE, 0.90f, 1.0f,
+                   RGB_OBSIDIAN, 0.46f * a, false);
+    emit_scrim_col(e, card_x, card_y, card_w, card_h, HUD_SCRIM_PILL, 0.012f, 0.012f,
+                   RGB_OBSIDIAN, 0.80f * a, false);
+    emit_rule(e, 960.0f, card_y, card_w, 1.15f, 0.06f, 4.0f, border_rgb, 0.64f * a);
+    emit_rule(e, 960.0f, card_y + card_h, card_w, 1.15f, 0.06f, 4.0f, border_rgb, 0.64f * a);
+    emit_scrim_col(e, card_x, card_y, 1.35f, card_h, HUD_SCRIM_PILL, 0.25f, 0.04f,
+                   border_rgb, 0.46f * a, false);
+    emit_scrim_col(e, card_x + card_w - 1.35f, card_y, 1.35f, card_h, HUD_SCRIM_PILL, 0.25f, 0.04f,
+                   border_rgb, 0.46f * a, false);
+    emit_shape(e, card_x, card_y, 8.5f, HUD_SHAPE_DIAMOND, 1.0f, 0.35f, 0.0f, border_rgb, 0.62f * a);
+    emit_shape(e, card_x + card_w, card_y, 8.5f, HUD_SHAPE_DIAMOND, 1.0f, 0.35f, 0.0f, border_rgb, 0.62f * a);
+    emit_shape(e, card_x, card_y + card_h, 8.5f, HUD_SHAPE_DIAMOND, 1.0f, 0.35f, 0.0f, border_rgb, 0.62f * a);
+    emit_shape(e, card_x + card_w, card_y + card_h, 8.5f, HUD_SHAPE_DIAMOND, 1.0f, 0.35f, 0.0f, border_rgb, 0.62f * a);
 
     const char *title = victory ? lore->victory_title : lore->defeat_title;
     const char *sub   = victory ? lore->victory_sub   : lore->defeat_sub;
@@ -1565,10 +1596,14 @@ uint32_t bow_hud_build(BowHudRenderer *r, const BowHudFrameInput *in, uint32_t s
     const BowLoreTable *lore = in->lore ? in->lore : &r->fallbackLore;
 
     if (hud->mode != st->last_mode) {
+        bool initial_menu = (st->last_mode == 0xFFFFFFFFu) &&
+                            (hud->mode == BOW_MODE_PAUSED ||
+                             hud->mode == BOW_MODE_VICTORY ||
+                             hud->mode == BOW_MODE_DEFEAT);
         st->last_mode = hud->mode;
         st->selected_idx = 0u;
         st->hovered_idx = -1;
-        st->menu_fade = 0.0f;
+        st->menu_fade = initial_menu ? 1.0f : 0.0f;
         memset(st->item_hover, 0, sizeof(st->item_hover));
     }
     st->menu_fade = h_damp(st->menu_fade, 1.0f, 6.5f, dt);

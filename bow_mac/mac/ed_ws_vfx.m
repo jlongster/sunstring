@@ -39,6 +39,7 @@
 #include <string.h>
 
 #include "ed_core.h"
+#include "ed_atmos_studio.h"
 #include "ed_mat_studio.h"
 #include "ed_shader_editor.h"
 
@@ -46,6 +47,8 @@
 void ed_ws_vfx_get_orrery_tuning(uint32_t *out_tier, float *out_hit_age,
                                  float out_ring_speeds[4], float *out_recoil_m,
                                  float *out_core_scale, float *out_spin_mult);
+EdAtmosState *ed_ws_vfx_get_atmos(void);
+void ed_ws_vfx_open_atmos(void);
 
 /* -------------------------------------------------------------------------- */
 /* Constants & Tables                                                         */
@@ -235,6 +238,7 @@ typedef struct VfxWsState {
     float         orr_light_i;
 
     /* Atmosphere BowEdMood A/B blend */
+    int           mood_subtab; /* 0 = Atmos Studio, 1 = Raw / Orrery */
     uint32_t      mood_b;
     float         mood_blend;
     bool          mood_live;
@@ -256,6 +260,27 @@ typedef struct VfxWsState {
     char          compiler_ver[96];
     char          manifest_hash8[12];
 } VfxWsState;
+
+static EdAtmosState      g_atmos;
+static bool              g_atmos_inited;
+
+static void vx_ensure_atmos(const EdHostBridge *host) {
+    if (g_atmos_inited) return;
+    char path[ED_ATMOS_PATH_CAP];
+    const char *path_arg = NULL;
+    if (host && host->assets_dir && host->assets_dir[0]) {
+        snprintf(path, sizeof(path), "%s/moods.json", host->assets_dir);
+        path_arg = path;
+    }
+    ed_atmos_init(&g_atmos, path_arg);
+    if (g_atmos.json_path[0]) {
+        NSString *ns = [NSString stringWithUTF8String:g_atmos.json_path];
+        if (ns && [[NSFileManager defaultManager] fileExistsAtPath:ns]) {
+            (void)ed_atmos_load(&g_atmos, NULL);
+        }
+    }
+    g_atmos_inited = true;
+}
 
 static EdMatStudio       g_mat_studio;
 static bool              g_mat_cpu_inited;
@@ -1336,6 +1361,7 @@ void ed_ws_vfx_init(EdHostBridge *host) {
     ed_undo_register_domain(ED_DOM_VFX, vx_undo_apply, NULL);
     vx_refresh_manifest(host);
     vx_ensure_mat_cpu(host);
+    vx_ensure_atmos(host);
 
     if (!g_vfx.inited) {
         /* Register Cmd+K palette commands (actions, moods, debug views). */
@@ -1438,6 +1464,7 @@ void ed_ws_vfx_shutdown(void) {
     g_vfx.code_wants_text = false;
     g_mat_last_bank    = NULL;
     g_mat_cpu_inited   = false;
+    g_atmos_inited     = false;
     g_vfx.loop_preview = false;
     g_vfx.fx_tx_open   = false;
     g_vfx.mood_tx_open = false;
@@ -1466,6 +1493,17 @@ bool ed_ws_vfx_is_materials_open(void) {
 EdMatStudio *ed_ws_vfx_get_mat_studio(void) {
     vx_ensure_mat_cpu(g_vfx.last_host);
     return &g_mat_studio;
+}
+
+void ed_ws_vfx_open_atmos(void) {
+    vx_ensure_atmos(g_vfx.last_host);
+    g_vfx.right_tab   = 1;
+    g_vfx.mood_subtab = 0;
+}
+
+EdAtmosState *ed_ws_vfx_get_atmos(void) {
+    vx_ensure_atmos(g_vfx.last_host);
+    return &g_atmos;
 }
 
 bool ed_ws_vfx_init_metal(id<MTLDevice> dev, id<MTLLibrary> lib) {
@@ -2052,9 +2090,39 @@ static void vx_draw_tab_shaderforge(EdWsCtx *ctx) {
 
 static void vx_draw_right_dock(EdWsCtx *ctx) {
     if (ctx->right_pt.w <= ED_UI_RAIL_W + 4.0f || ctx->right_pt.h < 60.0f) return;
+    static const char *const kMoodSubTabs[2] = { "Atmos", "Raw" };
+
+    /* Atmosphere Studio owns its own scrollable panel, so split the dock
+     * cleanly into a compact non-scrolling tab header + the studio below. */
+    if (g_vfx.right_tab == 1 && g_vfx.mood_subtab == 0) {
+        const float top_h = fminf(100.0f, ctx->right_pt.h);
+        EdRect top_r = { ctx->right_pt.x, ctx->right_pt.y, ctx->right_pt.w, top_h };
+        if (ed_ui_panel_begin("VFX & Shaders", top_r, false)) {
+            g_vfx.right_tab = ed_ui_tabs("vfx_rtabs", kRightTabs, 4, g_vfx.right_tab);
+            if (g_vfx.right_tab == 1) {
+                g_vfx.mood_subtab = ed_ui_tabs("vfx_mood_sub", kMoodSubTabs, 2, g_vfx.mood_subtab);
+            }
+            ed_ui_panel_end();
+        }
+        if (ctx->right_pt.h > top_h + 60.0f) {
+            EdRect sub_r = {
+                ctx->right_pt.x,
+                ctx->right_pt.y + top_h,
+                ctx->right_pt.w,
+                ctx->right_pt.h - top_h
+            };
+            vx_ensure_atmos(ctx->host);
+            (void)ed_atmos_draw_panel(&g_atmos, sub_r, NULL);
+        }
+        return;
+    }
+
     if (!ed_ui_panel_begin("VFX & Shaders", ctx->right_pt, true)) return;
 
     g_vfx.right_tab = ed_ui_tabs("vfx_rtabs", kRightTabs, 4, g_vfx.right_tab);
+    if (g_vfx.right_tab == 1) {
+        g_vfx.mood_subtab = ed_ui_tabs("vfx_mood_sub", kMoodSubTabs, 2, g_vfx.mood_subtab);
+    }
     ed_ui_spacing(4.0f);
 
     switch (g_vfx.right_tab) {
@@ -2129,6 +2197,10 @@ static void vx_draw_size_curve(EdWsCtx *ctx, EdRect r, VfxEffectDesc *d, uint32_
     char hdr[64];
     snprintf(hdr, sizeof(hdr), "Size/Life  %.2f -> %.2f (%.0f%%) -> %.2f",
              d->size_birth, d->size_mid, d->size_mid_t * 100.0f, d->size_death);
+    if (ed_ui_measure_text(hdr, ED_FONT_UI_SM) > r.w - 12.0f) {
+        snprintf(hdr, sizeof(hdr), "Size %.2f->%.2f->%.2f",
+                 d->size_birth, d->size_mid, d->size_death);
+    }
     ed_ui_label_at((EdRect){ r.x + 6.0f, r.y + 2.0f, r.w - 12.0f, 16.0f },
                    hdr, ED_FONT_UI_SM, ED_COL_TEXT_SECONDARY, -1);
 
@@ -2271,7 +2343,7 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
                  st.pso_count, g_vfx.total_air_hits,
                  g_vfx.total_air_hits + g_vfx.total_air_misses,
                  has_err ? "ERR" : "OK");
-        float pw = 178.0f;
+        float pw = fmaxf(178.0f, ceilf(ed_ui_measure_text(pill, ED_FONT_MONO) + 14.0f));
         if (x + pw <= xmax) {
             ed_ui_draw_rect((EdRect){ x, bar.y + 1.0f, pw, bar.h - 2.0f }, 4.0f,
                             has_err ? 0x38F87171u : 0x2834D399u, ED_COL_BORDER, 1.0f);
@@ -2281,10 +2353,10 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
         }
 
         /* kBowDebugView 0..10 quick buttons (leave room for Code + Log tabs) */
-        const float code_w = 50.0f;
-        const float log_w  = 40.0f;
+        const float code_w = 52.0f;
+        const float log_w  = 42.0f;
         const float right_reserve = code_w + gap + log_w + 6.0f;
-        const float bw = 42.0f;
+        const float bw = 44.0f;
         for (uint32_t i = 0u; i < VFX_DBG_COUNT; ++i) {
             if (x + bw + right_reserve > xmax) break;
             bool act = (g_vfx.debug_view == i);
@@ -2376,20 +2448,32 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
                 for (int s = 0; s < 4; ++s) {
                     char sl[8];
                     snprintf(sl, sizeof(sl), "C%d", s);
-                    if (ed_ui_button_at((EdRect){ sx, sy, 32.0f, 20.0f }, sl,
+                    if (ed_ui_button_at((EdRect){ sx, sy, 34.0f, 20.0f }, sl,
                                         g_vfx.sel_stop == s ? ED_BTN_PRIMARY : ED_BTN_GHOST)) {
                         g_vfx.sel_stop = s;
                     }
-                    sx += 35.0f;
+                    sx += 37.0f;
                 }
-                char hdr_lbl[64];
-                int ss = g_vfx.sel_stop & 3;
-                snprintf(hdr_lbl, sizeof(hdr_lbl), "HDR %.1f->%.1f  RGBA %.2f %.2f %.2f %.2f",
-                         d->emit_birth, d->emit_death,
-                         stops[ss][0], stops[ss][1], stops[ss][2], stops[ss][3]);
-                if (lr.x + lr.w - sx > 60.0f) {
-                    ed_ui_label_at((EdRect){ sx + 4.0f, sy, lr.x + lr.w - sx - 4.0f, 20.0f },
-                                   hdr_lbl, ED_FONT_MONO, ED_COL_TEXT_SECONDARY, -1);
+                float avail_w = lr.x + lr.w - sx - 4.0f;
+                if (avail_w > 60.0f) {
+                    char hdr_lbl[64];
+                    int ss = g_vfx.sel_stop & 3;
+                    snprintf(hdr_lbl, sizeof(hdr_lbl), "HDR %.1f->%.1f  RGBA %.2f %.2f %.2f %.2f",
+                             d->emit_birth, d->emit_death,
+                             stops[ss][0], stops[ss][1], stops[ss][2], stops[ss][3]);
+                    if (ed_ui_measure_text(hdr_lbl, ED_FONT_MONO) > avail_w) {
+                        snprintf(hdr_lbl, sizeof(hdr_lbl), "HDR %.1f->%.1f  %.1f/%.1f/%.1f/%.1f",
+                                 d->emit_birth, d->emit_death,
+                                 stops[ss][0], stops[ss][1], stops[ss][2], stops[ss][3]);
+                        if (ed_ui_measure_text(hdr_lbl, ED_FONT_MONO) > avail_w) {
+                            snprintf(hdr_lbl, sizeof(hdr_lbl), "HDR %.1f->%.1f",
+                                     d->emit_birth, d->emit_death);
+                        }
+                    }
+                    if (ed_ui_measure_text(hdr_lbl, ED_FONT_MONO) <= avail_w) {
+                        ed_ui_label_at((EdRect){ sx + 4.0f, sy, avail_w, 20.0f },
+                                       hdr_lbl, ED_FONT_MONO, ED_COL_TEXT_SECONDARY, -1);
+                    }
                 }
                 sy += 24.0f;
             }

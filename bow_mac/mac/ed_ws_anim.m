@@ -33,8 +33,10 @@
 #import <QuartzCore/CABase.h>
 
 #include "ed_core.h"
+#include "ed_anim_compare.h"
 #include "ed_anim_tools.h"
 #include "ed_graph.h"
+#include "ed_sculpt_mesh.h"
 #include "ed_vpaint.h"
 
 #include <ctype.h>
@@ -270,10 +272,15 @@ typedef struct AnState {
 } AnState;
 
 static AnState          g_ws;
-static EdAnimToolsState g_anim_tools;
-static bool             g_anim_tools_inited;
+static EdAnimToolsState   g_anim_tools;
+static bool               g_anim_tools_inited;
+static EdAnimCompareState g_anim_compare;
+static bool               g_anim_compare_inited;
+static int                g_tools_sub_tab; /* 0=Anim Tools, 1=Paint, 2=Sculpt, 3=QA */
 static EdVpaint         g_vpaint;
 static bool             g_vpaint_inited;
+static EdSculpt         g_sculpt;
+static bool             g_sculpt_inited;
 static EdGraph          g_anim_graph;
 static bool             g_anim_graph_inited;
 static uint32_t         g_anim_prev_clip    = ED_GRAPH_ID_NONE;
@@ -1102,6 +1109,9 @@ bool ed_ws_anim_open_arch(EdHostBridge *host, uint32_t arch) {
         ed_skin_stroke_free(&g_ws.stroke);
         g_ws.brush_stroking = false;
     }
+    if (g_sculpt_inited && g_sculpt.stroking && g_ws.rig_loaded) {
+        ed_sculpt_stroke_cancel(&g_sculpt, &g_ws.rig);
+    }
     if (g_ws.rig_loaded) {
         ed_rig_free(&g_ws.rig);
         g_ws.rig_loaded = false;
@@ -1155,6 +1165,13 @@ bool ed_ws_anim_open_arch(EdHostBridge *host, uint32_t arch) {
                                                     &g_ws.max_rot_frame);
     if (g_anim_tools_inited) {
         ed_anim_tools_sync_rig(&g_anim_tools, &g_ws.rig, host ? host->assets_dir : NULL);
+    }
+    if (g_anim_compare_inited) {
+        ed_anim_compare_invalidate(&g_anim_compare);
+    }
+    if (g_sculpt_inited) {
+        ed_sculpt_clear_undo(&g_sculpt);
+        (void)ed_sculpt_capture_baseline(&g_sculpt, &g_ws.rig, true);
     }
     an_eval_current_pose(0.0);
     if (g_ws.lens == ED_LENS_WEIGHT) an_seed_weight_preview_ring();
@@ -1236,8 +1253,13 @@ void ed_ws_anim_init(EdHostBridge *host) {
 
     ed_anim_tools_init(&g_anim_tools);
     g_anim_tools_inited = true;
+    ed_anim_compare_init(&g_anim_compare);
+    g_anim_compare_inited = true;
+    g_tools_sub_tab = 0;
     ed_vpaint_init(&g_vpaint);
     g_vpaint_inited = true;
+    ed_sculpt_init(&g_sculpt);
+    g_sculpt_inited = true;
     ed_graph_init(&g_anim_graph);
     g_anim_graph_inited = true;
     g_anim_prev_clip    = ED_GRAPH_ID_NONE;
@@ -1251,9 +1273,15 @@ void ed_ws_anim_shutdown(void) {
         ed_anim_tools_shutdown(&g_anim_tools);
         g_anim_tools_inited = false;
     }
+    g_anim_compare_inited = false;
+    g_tools_sub_tab = 0;
     if (g_vpaint_inited) {
         ed_vpaint_shutdown(&g_vpaint);
         g_vpaint_inited = false;
+    }
+    if (g_sculpt_inited) {
+        ed_sculpt_shutdown(&g_sculpt);
+        g_sculpt_inited = false;
     }
     free(g_at_before);
     g_at_before = NULL;
@@ -1304,6 +1332,9 @@ void ed_ws_anim_leave(EdWsCtx *ctx) {
         ed_skin_stroke_free(&g_ws.stroke);
         g_ws.brush_stroking = false;
     }
+    if (g_sculpt_inited && g_sculpt.stroking && g_ws.rig_loaded) {
+        if (ed_sculpt_stroke_end(&g_sculpt, &g_ws.rig)) g_ws.rig.mesh_dirty_mask |= 1u;
+    }
     g_ws.playing = false;
     g_ws.active = false;
     ed_anim_overlay_set_pose_override(NULL);
@@ -1316,6 +1347,9 @@ void ed_ws_anim_set_lens(EdRigLens lens) {
         an_push_weight_undo("Weight Paint", &g_ws.stroke);
         ed_skin_stroke_free(&g_ws.stroke);
         g_ws.brush_stroking = false;
+    }
+    if (lens == ED_LENS_WEIGHT && g_sculpt_inited && g_sculpt.stroking && g_ws.rig_loaded) {
+        if (ed_sculpt_stroke_end(&g_sculpt, &g_ws.rig)) g_ws.rig.mesh_dirty_mask |= 1u;
     }
     g_ws.lens = lens; /* Selection intentionally preserved! */
     g_ws.right_tab = 0;
@@ -1342,9 +1376,20 @@ void ed_ws_anim_open_tools(int sub_tab) {
         g_anim_tools_inited = true;
     }
     g_ws.right_tab = 2;
+    g_tools_sub_tab = 0;
     if (sub_tab >= 0 && sub_tab <= 3) {
         g_anim_tools.active_tab = sub_tab;
     }
+}
+
+void ed_ws_anim_open_doctor(void) {
+    if (!g_anim_compare_inited) {
+        ed_anim_compare_init(&g_anim_compare);
+        g_anim_compare_inited = true;
+    }
+    g_ws.right_tab = 2;
+    g_tools_sub_tab = 3;
+    g_anim_compare.active_tab = 0;
 }
 
 EdRig *ed_ws_anim_active_rig(void) {
@@ -1600,6 +1645,69 @@ static void an_handle_viewport_3d(EdWsCtx *ctx, EdRect pill_rect) {
         ed_gizmo_sphere(cw, 0.045f, ED_COL_GOLD, false);
         float up[4] = { 0, 1, 0, 0 };
         ed_gizmo_ring(gw, up, 0.09f, cc, 2.0f, false);
+    }
+
+    /* ---- 3D MESH SCULPT BRUSH (when enabled from Tools tab) ---- */
+    if (g_sculpt_inited && g_sculpt.enabled && g_ws.lens != ED_LENS_WEIGHT) {
+        float cam_fwd_w[4] = { 0.0f, 0.0f, -1.0f, 0.0f };
+        if (ctx->cam) {
+            float cp = cosf(ctx->cam->pitch);
+            cam_fwd_w[0] = sinf(ctx->cam->yaw) * cp;
+            cam_fwd_w[1] = sinf(ctx->cam->pitch);
+            cam_fwd_w[2] = -cosf(ctx->cam->yaw) * cp;
+        }
+        float cam_fwd_m[4];
+        an_world_to_model_dir(cam_fwd_w, cam_fwd_m);
+        uint32_t sc_act = ed_sculpt_update_viewport(&g_sculpt, &g_ws.rig, &g_ws.cur_pose,
+                                                    in, ro_m, rd_m, cam_fwd_m, ctx->dt, allow_hit);
+        if ((sc_act & (ED_SCULPT_ACT_MESH_CHANGED | ED_SCULPT_ACT_NORMALS_UPDATED |
+                       ED_SCULPT_ACT_UNDO | ED_SCULPT_ACT_RESET)) != 0u) {
+            g_ws.rig.mesh_dirty_mask |= 1u;
+        }
+        if ((sc_act & ED_SCULPT_ACT_LODS_PROPAGATED) != 0u) {
+            g_ws.rig.mesh_dirty_mask |= 0x7u;
+        }
+        if ((sc_act & ED_SCULPT_ACT_BAKE_REQUESTED) != 0u) {
+            (void)ed_ws_anim_bake_bcr(ctx->host, false, NULL);
+        }
+        if (g_sculpt.hover.valid || g_sculpt.stroking) {
+            const float hsc = g_ws.hero_pos[3] > 0.001f ? g_ws.hero_pos[3] : 1.0f;
+            const float cy = cosf(g_ws.hero_yaw), sy = sinf(g_ws.hero_yaw);
+            const float *pm = (g_sculpt.stroking && g_sculpt.stroke_mode == ED_SCULPT_GRAB)
+                            ? g_sculpt.grab_cur_m : g_sculpt.hover.pos_m;
+            const float *nm = g_sculpt.hover.nrm_m;
+            float pw[4], nw[4], tip[4];
+            an_model_to_world(pm, pw);
+            nw[0] = cy * nm[0] + sy * nm[2];
+            nw[1] = nm[1];
+            nw[2] = -sy * nm[0] + cy * nm[2];
+            nw[3] = 0.0f;
+            float nl = sqrtf(nw[0]*nw[0] + nw[1]*nw[1] + nw[2]*nw[2]);
+            if (nl > 1e-6f) { nw[0] /= nl; nw[1] /= nl; nw[2] /= nl; }
+            else { nw[0] = 0.0f; nw[1] = 1.0f; nw[2] = 0.0f; }
+            float rw = g_sculpt.radius_m * hsc;
+            bool inv = g_sculpt.stroking ? g_sculpt.stroke_invert : g_sculpt.invert;
+            uint32_t col = inv ? ED_COL_WARN : (g_sculpt.stroking ? ED_COL_OK : ED_COL_GOLD);
+            ed_gizmo_ring(pw, nw, rw, col, 2.0f, false);
+            ed_gizmo_ring(pw, nw, rw * fmaxf(0.15f, g_sculpt.strength * 0.65f), col, 1.1f, false);
+            tip[0] = pw[0] + nw[0] * (rw * 0.35f);
+            tip[1] = pw[1] + nw[1] * (rw * 0.35f);
+            tip[2] = pw[2] + nw[2] * (rw * 0.35f);
+            tip[3] = 1.0f;
+            ed_gizmo_line(pw, tip, col, 1.4f, false);
+            if (g_sculpt.mirror_x) {
+                float mpm[4] = { -pm[0], pm[1], pm[2], 1.0f };
+                float mpw[4];
+                an_model_to_world(mpm, mpw);
+                float mnw[4] = { cy * (-nm[0]) + sy * nm[2], nm[1], -sy * (-nm[0]) + cy * nm[2], 0.0f };
+                float mnl = sqrtf(mnw[0]*mnw[0] + mnw[1]*mnw[1] + mnw[2]*mnw[2]);
+                if (mnl > 1e-6f) { mnw[0] /= mnl; mnw[1] /= mnl; mnw[2] /= mnl; }
+                else { mnw[0] = 0.0f; mnw[1] = 1.0f; mnw[2] = 0.0f; }
+                ed_gizmo_ring(mpw, mnw, rw, ED_COL_TEXT_MUTED, 1.3f, false);
+            }
+            ed_ui_set_cursor_hint(ED_CURSOR_CROSSHAIR);
+            return;
+        }
     }
 
     /* ---- VERTEX PAINT BRUSH (when enabled from Tools tab) ---- */
@@ -2814,63 +2922,136 @@ static void an_at_after_edit(void *user, bool cancelled) {
 }
 
 static void an_draw_tools_inspector(EdWsCtx *ctx) {
-    if (!g_anim_tools_inited) {
-        ed_anim_tools_init(&g_anim_tools);
-        g_anim_tools_inited = true;
-    }
-    const char *assets_dir = (ctx && ctx->host) ? ctx->host->assets_dir : NULL;
-    ed_anim_tools_sync_rig(&g_anim_tools, &g_ws.rig, assets_dir);
+    static const char *const kToolTabs[4] = { "Anim Tools", "Paint", "Sculpt", "QA" };
+    g_tools_sub_tab = ed_ui_tabs("anim_tools_sub", kToolTabs, 4, g_tools_sub_tab);
+    ed_ui_spacing(4.0f);
 
-    uint32_t jump_f = an_cur_frame();
-    EdAnimToolsCtx tctx = {
-        .rig            = &g_ws.rig,
-        .assets_dir     = assets_dir,
-        .clip_idx       = g_ws.clip_idx,
-        .frame          = an_cur_frame(),
-        .frame_f        = g_ws.frame_f,
-        .sel_mask       = g_ws.sel_mask,
-        .active_bone    = g_ws.active_bone,
-        .out_jump_frame = &jump_f,
-        .user           = ctx,
-        .on_before_edit = an_at_before_edit,
-        .on_after_edit  = an_at_after_edit,
-    };
-    EdAnimToolsAction act = ed_anim_tools_draw_panel(&g_anim_tools, &tctx);
-    switch (act) {
-        case ED_AT_ACT_POSE_BLENDED:
-        case ED_AT_ACT_KEYS_REDUCED:
-        case ED_AT_ACT_RETARGETED:
-            an_mark_clip_dirty(g_ws.clip_idx);
-            an_eval_current_pose(ctx ? ctx->now_s : 0.0);
-            break;
-        case ED_AT_ACT_JUMP_FRAME:
-            g_ws.frame_f = (float)jump_f;
-            g_ws.playing = false;
-            an_eval_current_pose(ctx ? ctx->now_s : 0.0);
-            break;
-        case ED_AT_ACT_CROSSFADE_CHANGED:
-            ed_anim_overlay_set_pose_override(
-                g_anim_tools.xfade_enabled ? &g_anim_tools.xfade_pose : NULL);
-            break;
-        default:
-            break;
-    }
+    if (g_tools_sub_tab == 0) {
+        if (!g_anim_tools_inited) {
+            ed_anim_tools_init(&g_anim_tools);
+            g_anim_tools_inited = true;
+        }
+        const char *assets_dir = (ctx && ctx->host) ? ctx->host->assets_dir : NULL;
+        ed_anim_tools_sync_rig(&g_anim_tools, &g_ws.rig, assets_dir);
 
-    if (!g_vpaint_inited) {
-        ed_vpaint_init(&g_vpaint);
-        g_vpaint_inited = true;
-    }
-    EdVpaintPanelCtx vpctx = {
-        .user = ctx,
-        .on_before_edit = NULL,
-        .on_after_edit = NULL,
-        .show_bake_button = true,
-        .default_open = false,
-        .pad0 = 0u, .pad1 = 0u,
-    };
-    uint32_t vp_act = ed_vpaint_draw_panel(&g_vpaint, &g_ws.rig, &vpctx);
-    if ((vp_act & ED_VP_ACT_BAKE_REQUESTED) != 0u) {
-        (void)ed_ws_anim_bake_bcr(ctx ? ctx->host : NULL, false, NULL);
+        uint32_t jump_f = an_cur_frame();
+        EdAnimToolsCtx tctx = {
+            .rig            = &g_ws.rig,
+            .assets_dir     = assets_dir,
+            .clip_idx       = g_ws.clip_idx,
+            .frame          = an_cur_frame(),
+            .frame_f        = g_ws.frame_f,
+            .sel_mask       = g_ws.sel_mask,
+            .active_bone    = g_ws.active_bone,
+            .out_jump_frame = &jump_f,
+            .user           = ctx,
+            .on_before_edit = an_at_before_edit,
+            .on_after_edit  = an_at_after_edit,
+        };
+        EdAnimToolsAction act = ed_anim_tools_draw_panel(&g_anim_tools, &tctx);
+        switch (act) {
+            case ED_AT_ACT_POSE_BLENDED:
+            case ED_AT_ACT_KEYS_REDUCED:
+            case ED_AT_ACT_RETARGETED:
+                an_mark_clip_dirty(g_ws.clip_idx);
+                an_eval_current_pose(ctx ? ctx->now_s : 0.0);
+                break;
+            case ED_AT_ACT_JUMP_FRAME:
+                g_ws.frame_f = (float)jump_f;
+                g_ws.playing = false;
+                an_eval_current_pose(ctx ? ctx->now_s : 0.0);
+                break;
+            case ED_AT_ACT_CROSSFADE_CHANGED:
+                ed_anim_overlay_set_pose_override(
+                    g_anim_tools.xfade_enabled ? &g_anim_tools.xfade_pose : NULL);
+                break;
+            default:
+                break;
+        }
+    } else if (g_tools_sub_tab == 1) {
+        if (!g_vpaint_inited) {
+            ed_vpaint_init(&g_vpaint);
+            g_vpaint_inited = true;
+        }
+        EdVpaintPanelCtx vpctx = {
+            .user = ctx,
+            .on_before_edit = NULL,
+            .on_after_edit = NULL,
+            .show_bake_button = true,
+            .default_open = true,
+            .pad0 = 0u, .pad1 = 0u,
+        };
+        uint32_t vp_act = ed_vpaint_draw_panel(&g_vpaint, &g_ws.rig, &vpctx);
+        if ((vp_act & ED_VP_ACT_TOGGLED) != 0u && g_vpaint.enabled && g_sculpt_inited) {
+            if (g_sculpt.stroking) (void)ed_sculpt_stroke_end(&g_sculpt, &g_ws.rig);
+            g_sculpt.enabled = false;
+        }
+        if ((vp_act & ED_VP_ACT_BAKE_REQUESTED) != 0u) {
+            (void)ed_ws_anim_bake_bcr(ctx ? ctx->host : NULL, false, NULL);
+        }
+    } else if (g_tools_sub_tab == 2) {
+        if (!g_sculpt_inited) {
+            ed_sculpt_init(&g_sculpt);
+            g_sculpt_inited = true;
+            if (g_ws.rig_loaded) (void)ed_sculpt_capture_baseline(&g_sculpt, &g_ws.rig, false);
+        }
+        EdSculptPanelCtx sctx = {
+            .user = ctx,
+            .on_before_edit = NULL,
+            .on_after_edit = NULL,
+            .cjson_path = NULL,
+            .active_bone = g_ws.active_bone,
+            .sync_active_bone = (g_ws.active_bone >= 0),
+            .show_bake_button = true,
+            .default_open = true,
+            .pad0 = 0u,
+        };
+        uint32_t sc_act = ed_sculpt_draw_panel(&g_sculpt, &g_ws.rig, &sctx);
+        if ((sc_act & ED_SCULPT_ACT_TOGGLED) != 0u && g_sculpt.enabled && g_vpaint_inited) {
+            g_vpaint.enabled = false;
+        }
+        if ((sc_act & (ED_SCULPT_ACT_MESH_CHANGED | ED_SCULPT_ACT_NORMALS_UPDATED |
+                       ED_SCULPT_ACT_UNDO | ED_SCULPT_ACT_RESET)) != 0u) {
+            g_ws.rig.mesh_dirty_mask |= 1u;
+        }
+        if ((sc_act & ED_SCULPT_ACT_LODS_PROPAGATED) != 0u) {
+            g_ws.rig.mesh_dirty_mask |= 0x7u;
+        }
+        if ((sc_act & ED_SCULPT_ACT_BAKE_REQUESTED) != 0u) {
+            (void)ed_ws_anim_bake_bcr(ctx ? ctx->host : NULL, false, NULL);
+        }
+    } else {
+        if (!g_anim_compare_inited) {
+            ed_anim_compare_init(&g_anim_compare);
+            g_anim_compare_inited = true;
+        }
+        uint32_t jump_f = an_cur_frame();
+        EdAnimCompareCtx cctx = {
+            .rig            = &g_ws.rig,
+            .clip_idx       = g_ws.clip_idx,
+            .frame          = an_cur_frame(),
+            .compare_clip   = NULL,
+            .out_jump_frame = &jump_f,
+            .user           = ctx,
+            .on_before_edit = an_at_before_edit,
+            .on_after_edit  = an_at_after_edit,
+        };
+        EdAnimCompareAction act = ed_anim_compare_draw_panel(&g_anim_compare, &cctx);
+        switch (act) {
+            case ED_AC_ACT_PLANTED_FEET:
+            case ED_AC_ACT_LIFTED_FLOOR:
+            case ED_AC_ACT_HEALED_SEAM:
+                an_mark_clip_dirty(g_ws.clip_idx);
+                an_eval_current_pose(ctx ? ctx->now_s : 0.0);
+                break;
+            case ED_AC_ACT_JUMP_FRAME:
+                g_ws.frame_f = (float)jump_f;
+                g_ws.playing = false;
+                an_eval_current_pose(ctx ? ctx->now_s : 0.0);
+                break;
+            default:
+                break;
+        }
     }
 }
 

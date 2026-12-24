@@ -1,0 +1,422 @@
+/// Deterministic seeded property-based tests for bow_core (xorshift64*).
+/// Pure Blood 0.0.21, caps: [], zero std.Unsafe.
+namespace bow_core;
+
+@overflow(wrap)
+priv fn bpbt_next_u64(mut s: u64) -> u64 {
+    let x: u64 = s
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    s = x
+    x * 0x2545_F491_4F6C_DD1Du64
+}
+
+priv fn bpbt_next_u32(mut s: u64) -> u32 {
+    (bpbt_next_u64(mut s) >> 32u64).to_u32()
+}
+
+priv fn bpbt_bound_u32(mut s: u64, n: u32) -> u32 {
+    bpbt_next_u32(mut s) % n
+}
+
+priv fn bpbt_f32_01(mut s: u64) -> f32 {
+    (bpbt_next_u32(mut s) & 0x00FF_FFFFu32).to_f32() / 16777215.0f32
+}
+
+priv fn bpbt_is_finite(v: f32) -> bool {
+    (v.to_bits() & 0x7F80_0000u32) != 0x7F80_0000u32
+}
+
+priv fn bpbt_flip_f32_bit(v: f32, bit: u32) -> f32 {
+    std.f32.from_bits(v.to_bits() ^ (1u32 << bit))
+}
+
+priv fn bpbt_flip_save_bit(s_in: BowSaveState, word: u32, bit: u32) -> BowSaveState {
+    let s: BowSaveState = s_in
+    let m: u32 = 1u32 << bit
+    if word == 0u32 { s.magic = s.magic ^ m }
+    else if word == 1u32 { s.version = s.version ^ m }
+    else if word == 2u32 { s.seed = s.seed ^ m }
+    else if word == 3u32 { s.mode = s.mode ^ m }
+    else if word == 4u32 { s.shrines_lit = s.shrines_lit ^ m }
+    else if word == 5u32 { s.shrines_puz = s.shrines_puz ^ m }
+    else if word == 6u32 { s.arrow_mask = s.arrow_mask ^ m }
+    else if word == 7u32 { s.relics_mask = s.relics_mask ^ m }
+    else if word == 8u32 { s.secrets_mask = s.secrets_mask ^ m }
+    else if word == 9u32 { s.codex_mask = s.codex_mask ^ m }
+    else if word == 10u32 { s.ever_relics = s.ever_relics ^ m }
+    else if word == 11u32 { s.onboarding_done = s.onboarding_done ^ m }
+    else if word == 12u32 { s.cp_x = bpbt_flip_f32_bit(s.cp_x, bit) }
+    else if word == 13u32 { s.cp_y = bpbt_flip_f32_bit(s.cp_y, bit) }
+    else if word == 14u32 { s.cp_z = bpbt_flip_f32_bit(s.cp_z, bit) }
+    else if word == 15u32 { s.cp_yaw = bpbt_flip_f32_bit(s.cp_yaw, bit) }
+    else if word == 16u32 { s.hp = bpbt_flip_f32_bit(s.hp, bit) }
+    else if word == 17u32 { s.run_time_s = bpbt_flip_f32_bit(s.run_time_s, bit) }
+    else if word == 18u32 { s.score = s.score ^ m }
+    else if word == 19u32 { s.freed = s.freed ^ m }
+    else if word == 20u32 { s.best_score_0 = s.best_score_0 ^ m }
+    else if word == 21u32 { s.best_score_1 = s.best_score_1 ^ m }
+    else if word == 22u32 { s.best_score_2 = s.best_score_2 ^ m }
+    else if word == 23u32 { s.best_grade_medals = s.best_grade_medals ^ m }
+    else if word == 24u32 { s.best_time_ms_0 = s.best_time_ms_0 ^ m }
+    else if word == 25u32 { s.best_time_ms_1 = s.best_time_ms_1 ^ m }
+    else if word == 26u32 { s.best_time_ms_2 = s.best_time_ms_2 ^ m }
+    else if word == 27u32 { s.settings_bits = s.settings_bits ^ m }
+    else if word == 28u32 { s.master_vol = bpbt_flip_f32_bit(s.master_vol, bit) }
+    else if word == 29u32 { s.music_vol = bpbt_flip_f32_bit(s.music_vol, bit) }
+    else if word == 30u32 { s.mouse_sens = bpbt_flip_f32_bit(s.mouse_sens, bit) }
+    else { s.crc32 = s.crc32 ^ m }
+    s
+}
+
+priv fn bpbt_save_bits_eq(a: BowSaveState, b: BowSaveState) -> bool {
+    a.magic == b.magic && a.version == b.version && a.seed == b.seed && a.mode == b.mode
+        && a.shrines_lit == b.shrines_lit && a.shrines_puz == b.shrines_puz
+        && a.arrow_mask == b.arrow_mask && a.relics_mask == b.relics_mask
+        && a.secrets_mask == b.secrets_mask && a.codex_mask == b.codex_mask
+        && a.ever_relics == b.ever_relics && a.onboarding_done == b.onboarding_done
+        && a.cp_x.to_bits() == b.cp_x.to_bits() && a.cp_y.to_bits() == b.cp_y.to_bits()
+        && a.cp_z.to_bits() == b.cp_z.to_bits() && a.cp_yaw.to_bits() == b.cp_yaw.to_bits()
+        && a.hp.to_bits() == b.hp.to_bits() && a.run_time_s.to_bits() == b.run_time_s.to_bits()
+        && a.score == b.score && a.freed == b.freed
+        && a.best_score_0 == b.best_score_0 && a.best_score_1 == b.best_score_1
+        && a.best_score_2 == b.best_score_2 && a.best_grade_medals == b.best_grade_medals
+        && a.best_time_ms_0 == b.best_time_ms_0 && a.best_time_ms_1 == b.best_time_ms_1
+        && a.best_time_ms_2 == b.best_time_ms_2 && a.settings_bits == b.settings_bits
+        && a.master_vol.to_bits() == b.master_vol.to_bits()
+        && a.music_vol.to_bits() == b.music_vol.to_bits()
+        && a.mouse_sens.to_bits() == b.mouse_sens.to_bits()
+        && a.crc32 == b.crc32
+}
+
+priv fn bpbt_step(mut w: WorldV3, inp: BowInput, has_rb: bool, rb: ecs_core.CombatReadback, bq: f32, mut fr: BowFrame) -> u32 {
+    let st: BowStats = zero_stats()
+    WorldV3.step_buffered(mut w, inp, st, has_rb, rb, bq, 0.0f32, mut fr)
+}
+
+test "pbt_bow: terrain height/normal/path finiteness & Lipschitz continuity (2,000 samples, seed=0x5851F42D4C957F2D)" {
+    let rng: u64 = 0x5851_F42D_4C95_7F2Du64
+    let eps: f32 = 0.05f32
+    let lip_max: f32 = 10.0f32
+
+    let i: u32 = 0u32
+    while i < 2_000u32 {
+        let x: f32 = if i == 0u32 { 0.0f32 }
+            else if i == 1u32 { POND_X }
+            else if i == 2u32 { ARCH_X }
+            else if i == 3u32 { SPAWN_X }
+            else if i == 4u32 { 68.0f32 }
+            else if i == 5u32 { 100.0f32 }
+            else { (bpbt_f32_01(mut rng) * 2.0f32 - 1.0f32) * 220.0f32 }
+        let z: f32 = if i == 0u32 { 0.0f32 }
+            else if i == 1u32 { POND_Z }
+            else if i == 2u32 { ARCH_Z }
+            else if i == 3u32 { SPAWN_Z }
+            else if i == 4u32 { 0.0f32 }
+            else if i == 5u32 { -20.0f32 }
+            else { (bpbt_f32_01(mut rng) * 2.0f32 - 1.0f32) * 220.0f32 }
+
+        let h: f32 = terrain_height(x, z)
+        assert bpbt_is_finite(h)
+        assert h >= -10.0f32 && h <= 120.0f32
+
+        let pf: f32 = path_factor(x, z)
+        assert bpbt_is_finite(pf)
+        assert pf >= 0.0f32 && pf <= 1.0f32
+
+        let sl: f32 = terrain_slope(x, z)
+        assert bpbt_is_finite(sl)
+        assert sl >= 0.0f32 && sl <= lip_max
+
+        // Central-difference surface normal: finite, unit-length, upward-pointing.
+        let hx: f32 = (terrain_height(x + eps, z) - terrain_height(x - eps, z)) / (2.0f32 * eps)
+        let hz: f32 = (terrain_height(x, z + eps) - terrain_height(x, z - eps)) / (2.0f32 * eps)
+        let nlen: f32 = (hx * hx + 1.0f32 + hz * hz).sqrt()
+        assert bpbt_is_finite(nlen) && nlen >= 1.0f32
+        let nx: f32 = -hx / nlen
+        let ny: f32 = 1.0f32 / nlen
+        let nz: f32 = -hz / nlen
+        assert bpbt_is_finite(nx) && bpbt_is_finite(ny) && bpbt_is_finite(nz)
+        assert ny > 0.0f32
+        assert ((nx * nx + ny * ny + nz * nz).sqrt() - 1.0f32).abs() < 1.0e-4f32
+
+        // Lipschitz bound along a random direction of step eps.
+        let ang: f32 = bpbt_f32_01(mut rng) * TAU
+        let h2: f32 = terrain_height(x + ang.cos() * eps, z + ang.sin() * eps)
+        assert bpbt_is_finite(h2)
+        assert (h2 - h).abs() <= lip_max * eps
+
+        i += 1u32
+    }
+}
+
+test "pbt_bow: save/load round-trip & single-bit-flip CRC32 rejection (100 saves, seed=0x2545F4914F6CDD1D)" {
+    let rng: u64 = 0x2545_F491_4F6C_DD1Du64
+    let w: WorldV3 = WorldV3.init(0x9001u32, 0u32, 0u32)
+
+    let i: u32 = 0u32
+    while i < 100u32 {
+        let lit: u32 = bpbt_next_u32(mut rng) & SHRINE_ALL_MASK
+        let puz: u32 = (bpbt_next_u32(mut rng) & SHRINE_ALL_MASK) | lit
+        let rel: u32 = bpbt_next_u32(mut rng) & RELIC_ALL_MASK
+        let ever_rel: u32 = (bpbt_next_u32(mut rng) & RELIC_ALL_MASK) | rel
+        let sv: BowSaveState = BowSaveState {
+            magic: 0u32,
+            version: 0u32,
+            seed: bpbt_next_u32(mut rng),
+            mode: bpbt_bound_u32(mut rng, BOW_MODE_COUNT),
+            shrines_lit: lit,
+            shrines_puz: puz,
+            arrow_mask: (bpbt_next_u32(mut rng) & BOW_ARROW_MASK_ALL) | (1u32 << ARROW_STARLIGHT),
+            relics_mask: rel,
+            secrets_mask: bpbt_next_u32(mut rng),
+            codex_mask: bpbt_next_u32(mut rng),
+            ever_relics: ever_rel,
+            onboarding_done: bpbt_bound_u32(mut rng, 2u32),
+            cp_x: (bpbt_f32_01(mut rng) * 2.0f32 - 1.0f32) * 100.0f32,
+            cp_y: bpbt_f32_01(mut rng) * 40.0f32,
+            cp_z: (bpbt_f32_01(mut rng) * 2.0f32 - 1.0f32) * 100.0f32,
+            cp_yaw: (bpbt_f32_01(mut rng) * 2.0f32 - 1.0f32) * PI,
+            hp: 1.0f32 + bpbt_f32_01(mut rng) * 99.0f32,
+            run_time_s: bpbt_f32_01(mut rng) * 7200.0f32,
+            score: bpbt_next_u32(mut rng),
+            freed: bpbt_next_u32(mut rng),
+            best_score_0: bpbt_next_u32(mut rng),
+            best_score_1: bpbt_next_u32(mut rng),
+            best_score_2: bpbt_next_u32(mut rng),
+            best_grade_medals: bpbt_next_u32(mut rng),
+            best_time_ms_0: bpbt_next_u32(mut rng),
+            best_time_ms_1: bpbt_next_u32(mut rng),
+            best_time_ms_2: bpbt_next_u32(mut rng),
+            settings_bits: bpbt_next_u32(mut rng),
+            master_vol: bpbt_f32_01(mut rng) * 2.0f32,
+            music_vol: bpbt_f32_01(mut rng) * 2.0f32,
+            mouse_sens: 0.05f32 + bpbt_f32_01(mut rng) * 19.9f32,
+            crc32: 0u32,
+        }
+        save_seal(mut sv)
+        assert save_validate(sv) == SAVE_OK
+
+        let loaded: (BowSaveState, bool) = save_load_or_default(sv, 0x1234u32)
+        assert loaded.1 && bpbt_save_bits_eq(loaded.0, sv)
+
+        // WorldV3 import round-trip for core gameplay fields.
+        assert WorldV3.import_save(mut w, sv)
+        assert w.sim.score == sv.score
+        assert w.combat.total_kills == sv.freed
+        assert w.shrines.shrines_lit_mask == sv.shrines_lit
+        assert w.shrines.relics_mask == sv.relics_mask
+        assert (w.rpg.hp - sv.hp).abs() < 0.001f32
+
+        if i < 5u32 {
+            // Exhaustively flip EVERY single bit (all 1,024 bits of the 128 B struct).
+            let wd: u32 = 0u32
+            while wd < 32u32 {
+                let bt: u32 = 0u32
+                while bt < 32u32 {
+                    let bad: BowSaveState = bpbt_flip_save_bit(sv, wd, bt)
+                    let rc: u32 = save_validate(bad)
+                    if wd == 0u32 { assert rc == SAVE_ERR_MAGIC }
+                    else if wd == 1u32 { assert rc == SAVE_ERR_VERSION }
+                    else { assert rc == SAVE_ERR_CRC }
+                    assert !save_load_or_default(bad, 0x1234u32).1
+                    bt += 1u32
+                }
+                wd += 1u32
+            }
+        } else {
+            // Flip 16 random single bits per save across the remaining 95 saves.
+            let f: u32 = 0u32
+            while f < 16u32 {
+                let wd: u32 = bpbt_bound_u32(mut rng, 32u32)
+                let bt: u32 = bpbt_bound_u32(mut rng, 32u32)
+                let bad: BowSaveState = bpbt_flip_save_bit(sv, wd, bt)
+                let rc: u32 = save_validate(bad)
+                if wd == 0u32 { assert rc == SAVE_ERR_MAGIC }
+                else if wd == 1u32 { assert rc == SAVE_ERR_VERSION }
+                else { assert rc == SAVE_ERR_CRC }
+                assert !WorldV3.import_save(mut w, bad)
+                f += 1u32
+            }
+        }
+
+        i += 1u32
+    }
+}
+
+test "pbt_bow: 1,000-tick random-input fuzz on WorldV3 (seed=0x6C62272E07BB0142)" {
+    let rng: u64 = 0x6C62_272E_07BB_0142u64
+    let w: WorldV3 = WorldV3.init(0x9002u32, 0u32, 1u32)
+    let fr: BowFrame = zero_frame()
+    assert WorldV3.set_mode(mut w, BOW_MODE_STORY) == 1u32
+    w.story.onb_beat = ONB_BEAT_SKIRMISH
+
+    let btn_mask: u32 =
+        BTN_FWD | BTN_BACK | BTN_LEFT | BTN_RIGHT | BTN_SPRINT | BTN_JUMP
+        | BTN_DRAW | BTN_CANCEL
+        | BTN_ARROW1 | BTN_ARROW2 | BTN_ARROW3 | BTN_ARROW4 | BTN_ARROW5 | BTN_ARROW6
+        | BTN_DASH | BTN_FLY_UP | BTN_FLY_DOWN | BTN_WIND_GUIDE | BTN_MAGNET
+
+    let t: u32 = 0u32
+    while t < 1_000u32 {
+        if t == 250u32 {
+            // Unlock all 6 arrows via sandbox-style progression to fuzz every arrow kind.
+            w.rpg.unlocked_mask = BOW_ARROW_MASK_ALL
+            w.story.unlocked_mask = BOW_ARROW_MASK_ALL
+        }
+        let buttons: u32 = bpbt_next_u32(mut rng) & btn_mask
+        // Toggle god-mode, pause, and reset occasionally (not every tick so movement/flight accumulate).
+        if bpbt_bound_u32(mut rng, 40u32) == 0u32 { buttons = buttons | BTN_GOD_MODE }
+        if bpbt_bound_u32(mut rng, 80u32) == 0u32 { buttons = buttons | BTN_PAUSE }
+        if bpbt_bound_u32(mut rng, 100u32) == 0u32 { buttons = buttons | BTN_RESET }
+
+        let dt: f32 = 0.001f32 + bpbt_f32_01(mut rng) * 0.049f32
+        let ldx: f32 = (bpbt_f32_01(mut rng) * 2.0f32 - 1.0f32) * 400.0f32
+        let ldy: f32 = (bpbt_f32_01(mut rng) * 2.0f32 - 1.0f32) * 400.0f32
+        let inp: BowInput = BowInput {
+            dt_raw: dt,
+            look_dx: ldx,
+            look_dy: ldy,
+            reserved0: 0.0f32,
+            buttons: buttons,
+            width: 1920u32,
+            height: 1080u32,
+            reserved1: 0u32,
+        }
+
+        let has_rb: bool = bpbt_bound_u32(mut rng, 12u32) == 0u32
+        let rb: ecs_core.CombatReadback = zero_combat_readback()
+        if has_rb {
+            rb.frame_tick = t + 1u32
+            rb.player_dmg_u32 = bpbt_bound_u32(mut rng, 120u32)
+        }
+        let bq: f32 = bpbt_f32_01(mut rng)
+        let _sub: u32 = bpbt_step(mut w, inp, has_rb, rb, bq, mut fr)
+
+        // Player position, velocity, orientation, and draw state.
+        assert bpbt_is_finite(w.sim.px) && bpbt_is_finite(w.sim.py) && bpbt_is_finite(w.sim.pz)
+        assert bpbt_is_finite(w.sim.vx) && bpbt_is_finite(w.sim.vy) && bpbt_is_finite(w.sim.vz)
+        assert bpbt_is_finite(w.sim.yaw) && bpbt_is_finite(w.sim.pitch) && bpbt_is_finite(w.sim.fov_rad)
+        assert bpbt_is_finite(w.sim.draw) && bpbt_is_finite(w.sim.aim_blend)
+
+        // RPG vitals: HP, focus, dash cooldown (no separate stamina field in PlayerRpg).
+        assert bpbt_is_finite(w.rpg.hp) && bpbt_is_finite(w.rpg.max_hp) && w.rpg.max_hp > 0.0f32
+        assert w.rpg.hp >= 0.0f32 && w.rpg.hp <= w.rpg.max_hp
+        assert bpbt_is_finite(w.rpg.focus) && bpbt_is_finite(w.rpg.max_focus) && w.rpg.max_focus > 0.0f32
+        assert w.rpg.focus >= 0.0f32 && w.rpg.focus <= w.rpg.max_focus
+        assert bpbt_is_finite(w.rpg.dash_cd_s) && bpbt_is_finite(w.focus_blend)
+
+        // Camera & frame matrices.
+        assert bpbt_is_finite(fr.cam_x) && bpbt_is_finite(fr.cam_y) && bpbt_is_finite(fr.cam_z)
+        assert bpbt_is_finite(fr.speed) && bpbt_is_finite(fr.sim_dt) && bpbt_is_finite(fr.fov_rad)
+        let mi: u64 = 0u64
+        while mi < 16u64 {
+            assert bpbt_is_finite(fr.view_proj[mi])
+            assert bpbt_is_finite(fr.inv_view_proj[mi])
+            mi += 1u64
+        }
+
+        // All active arrows.
+        let ai: u32 = 0u32
+        while ai < MAX_ARROWS {
+            let a: ArrowSlot = w.sim.arrows[ai.to_u64()]
+            assert a.state <= ARROW_STUCK
+            if a.state != ARROW_NONE {
+                assert bpbt_is_finite(a.px) && bpbt_is_finite(a.py) && bpbt_is_finite(a.pz)
+                assert bpbt_is_finite(a.vx) && bpbt_is_finite(a.vy) && bpbt_is_finite(a.vz)
+                assert bpbt_is_finite(a.dx) && bpbt_is_finite(a.dy) && bpbt_is_finite(a.dz)
+                assert bpbt_is_finite(a.wobble) && bpbt_is_finite(a.age)
+            }
+            ai += 1u32
+        }
+
+        // Mode & output batch bounds.
+        assert w.story.mode < BOW_MODE_COUNT
+        assert w.vfx_batch.header.cmd_count <= vfx_core.VFX_MAX_CMDS
+        assert w.horde_batch.header.delta_count <= ecs_core.HORDE_MAX_DELTAS
+
+        t += 1u32
+    }
+}
+
+test "pbt_bow: all 24 permutations of 4-shrine purification order (zero softlock)" {
+    let want_allies: [u32; 4] = [60u32, 180u32, 500u32, 2500u32]
+    let want_mood: [u32; 4] = [
+        BOW_MOOD_AMBER_DUSK,
+        BOW_MOOD_STORM_TWILIGHT,
+        BOW_MOOD_BLOOD_ECLIPSE,
+        BOW_MOOD_BLOOD_ECLIPSE,
+    ]
+    let zero_in: BowInput = BowInput {
+        dt_raw: 0.05f32, look_dx: 0.0f32, look_dy: 0.0f32, reserved0: 0.0f32,
+        buttons: 0u32, width: 1920u32, height: 1080u32, reserved1: 0u32,
+    }
+    let rb: ecs_core.CombatReadback = zero_combat_readback()
+    let perms: u32 = 0u32
+
+    let a: u32 = 0u32
+    while a < 4u32 {
+        let b: u32 = 0u32
+        while b < 4u32 {
+            if b != a {
+                let c: u32 = 0u32
+                while c < 4u32 {
+                    if c != a && c != b {
+                        let d: u32 = 6u32 - a - b - c
+                        let order: [u32; 4] = [a, b, c, d]
+                        let w: WorldV3 = WorldV3.init(0x9100u32 + perms, 0u32, 1u32)
+                        let fr: BowFrame = zero_frame()
+                        assert WorldV3.set_mode(mut w, BOW_MODE_STORY) == 1u32
+
+                        let si: u32 = 0u32
+                        while si < 4u32 {
+                            let sid: u32 = order[si.to_u64()]
+                            assert WorldV3.purify_shrine(mut w, sid) == 1u32
+                            assert (w.shrines.shrines_lit_mask & (1u32 << sid)) != 0u32
+                            assert w.director.ally_target == want_allies[si.to_u64()]
+                            let _n: u32 = bpbt_step(mut w, zero_in, false, rb, 1.0f32, mut fr)
+                            assert w.story.target_mood == want_mood[si.to_u64()]
+                            assert w.mood.target_id == want_mood[si.to_u64()]
+                            si += 1u32
+                        }
+
+                        assert w.shrines.shrines_lit_mask == SHRINE_ALL_MASK
+                        assert w.rpg.unlocked_mask == BOW_ARROW_MASK_ALL
+                        assert w.hud.unlocked_mask == BOW_ARROW_MASK_ALL
+                        assert w.director.ally_target == 2500u32
+                        assert w.mood.target_id == BOW_MOOD_BLOOD_ECLIPSE
+                        assert w.mood.target_id == 3u32
+                        assert w.boss.phase == BOSS_PHASE_ECLIPSE
+                        assert w.story.mode == BOW_MODE_STORY
+                        perms += 1u32
+                    }
+                    c += 1u32
+                }
+            }
+            b += 1u32
+        }
+        a += 1u32
+    }
+    assert perms == 24u32
+}
+
+test "pbt_bow: all 32+ VFX catalog descriptors are valid, finite, and ordered" {
+    let cat: [vfx_core.VfxEffectDesc; 128] = vfx_core.vfx_catalog_empty()
+    let count: u32 = fill_vfx_catalog(mut cat)
+    assert count >= VFX_FX_NAMED_COUNT && count >= 32u32 && count <= VFX_MAX_EFFECTS
+    assert vfx_core.vfx_catalog_is_valid(cat, VFX_MAX_EFFECTS)
+
+    let i: u32 = 0u32
+    while i < count {
+        let d: vfx_core.VfxEffectDesc = cat[i.to_u64()]
+        assert vfx_core.VfxEffectDesc.is_valid(d)
+        assert bpbt_is_finite(d.life_min) && bpbt_is_finite(d.life_max)
+        assert d.life_min >= 0.0f32 && d.life_min <= d.life_max
+        assert bpbt_is_finite(d.speed_min) && bpbt_is_finite(d.speed_max)
+        assert d.speed_min <= d.speed_max
+        i += 1u32
+    }
+    let h0: u32 = vfx_catalog_hash(cat, count)
+    assert h0 != 0u32 && vfx_catalog_hash(cat, count) == h0
+}

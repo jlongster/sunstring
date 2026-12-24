@@ -1,6 +1,14 @@
-# SUNSTRING (`bow` v8)
+# SUNSTRING (`bow` v9)
 
 A native 120 FPS first-person alpine-valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
+
+## What's in v9 (41 Editor Modules, Codex & Bestiary, Tactical Map, Settings, Atmos Studio, Bow Tuner, Doctors & PR5)
+
+- **Lore Codex & 8-Creature Bestiary (`ed_codex`):** Press `J` in Play mode (or `Cmd+K` → *Lore Codex & Bestiary*, `--editor-shot codex` / `bestiary`) for the dark-obsidian & antique-gold 4-tab folio (*Chronicle*, *Shrines*, *Quiver & Combos*, *Bestiary*) loaded from `lore.json` and fed by live `WorldV3` shrines/relics/arrows/chapter plus live `HordeArchSpec[8]` stats.
+- **Interactive 2D Tactical Map (`ed_tactical_map`) & Persistent Settings (`ed_settings`):** Press `M` in Play mode for the topographic valley map with shrine/relic/platform/flow/SDF overlays and click-to-focus/teleport (`--editor-shot tacmap`). Press `⌘,` (or Pause → *Settings*) for Graphics, Controls, Audio, Editor, and Keybinds (`--editor-shot settings`). Both (plus `J` Codex and `O` Photo Mode) cleanly unlock the cursor and block gameplay input while open.
+- **Atmosphere Studio (`ed_atmos_studio`), Bow Tuner (`ed_bow_tuner`), Mesh Sculpt (`ed_sculpt_mesh`), Level & Anim Doctors (`ed_level_doctor`, `ed_anim_compare`):** **41** `ed_*.{c,m}` editor modules total. Live 2D Sun-Arc dial, 6 mood presets, 2-mood blend, and 3-way Lift/Gamma/Gain color grading wired into `host_mac.m` via `ed_atmos_apply_to_mood` (strict bit-exact identity when untouched; `--editor-shot atmos`), ballistic arc & affinity tuner (`--editor-shot bow_tuner`), one-click Level Doctor (`--editor-shot doctor`), and Animation QA / foot-skate / loop-seam / BAT doctor (`--editor-shot anim_qa`).
+- **PR5 Sculpted Ruins (27 Blender Assets, 80 Placed Ruins):** Added `dawn_ballista` (4 watchtower mounts), `fallen_orrery_gear` (3), `watcher_bell_frame` (2), and `magma_fissure_vent` (6) — bringing the repo to **27** `.blend`/`.glb` assets (8 rigged creatures + 19 `.pjson` props, 0 blue vertices).
+- **Victory / Defeat End-Cards & QA:** Dark-obsidian translucent scrim cards with antique-gold/bronze hairline borders, hidden bow viewmodel, and zero corrupted crimson tethers on Victory. Unit + property-based tests: **89/89** (`vfx_core` 12, `ecs_core` 21, `bow_core` 56); `e2e_playtest.py --with-editor`: **26/26 PASS**; `verify_editor.sh --require-shots`: **PASS** (11/11 shots, 8/8 BCR1 round-trip `max|dM|=0`); `build/Sunstring.app` packaged & `codesign --verify --deep --strict` clean.
 
 ## What's in v8 (Landmarks, Shader Editor, Wave Designer, World Gen, Photo Mode, Vertex Paint & `Sunstring.app`)
 
@@ -93,6 +101,10 @@ cd ~/projects/blood-gpu-game/bow
 - `Q` / `X` — Gale-Dash
 - `Z` — pulse guiding-wind ribbon
 - `K` — spawn / toggle 2-faction Dawn Ally vs Rift Horde clash
+- `M` — toggle interactive 2D Tactical Map (unlocks cursor; `M` / `Esc` to close)
+- `J` — toggle Lore Codex & Bestiary (unlocks cursor; `J` / `Esc` to close)
+- `O` — toggle Photo Mode (freeze/slow-mo, lenses, grids, letterbox, PNG capture)
+- `⌘,` — toggle persistent Settings modal (Graphics, Controls, Audio, Editor, Keybinds)
 - `N` — mute / unmute procedural audio
 - `Tab` / `F1` — toggle Play ↔ 3D Editor (`Shift+Tab` plays from editor camera; see [EDITOR_GUIDE.md](EDITOR_GUIDE.md))
 - `` ` `` — toggle drop-down developer console in Play or Editor (`` Shift+` `` toggles tall view)
@@ -100,7 +112,6 @@ cd ~/projects/blood-gpu-game/bow
 - `-` / `=` — step horde tier down / up
 - `H` — refill / cycle horde
 - `0` — clear horde to 0
-- `M` — toggle weakpoint magnetism
 - `V` — toggle GPU VFX
 - `B` — cycle ShaderForge debug view (`0` Off, `1` Albedo, `2` Normal, `3` Roughness, `4` AO, `5` Shadow, `6` Lighting, `7` LOD, `8` Clusters)
 - `WASD` / Arrow keys — walk (`Shift` sprint, `Space` jump)
@@ -176,6 +187,18 @@ bash tools/package_app.sh
 ```
 
 ## Benchmarks (Apple M1 Pro, 16-core GPU, 1920×1080)
+
+### v9 (80 Sculpted Ruins, 27 Blender Assets, 41 Editor Modules, 89/89 Tests, Full PBR/GTAO/Volumetrics/VFX)
+
+Measured headless on **v9** with `./build/bow_mac --bench-horde 0,5k,20k,50k,100k --frames 30 --width 1920 --height 1080 --no-audio` (8/8 `creatures.bcr` at 1,561.9 KiB, 337 props, 85k grass, VFX on, Metal 3.2):
+
+| Config | Alive | VFX | p50 (ms) | p95 (ms) | p99 (ms) | Implied FPS | `budget_q` | `lod_bias` | VRAM (MB) |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `0` | 0 | on | 11.520 | 16.931 | 17.793 | 86.8 | 0.150 | 0.650 | 351.0 |
+| `5k` | 5,000 | on | 13.940 | 16.598 | 18.401 | 71.7 | 0.150 | 0.650 | 351.0 |
+| `20k` | 20,000 | on | 16.275 | 20.282 | 20.617 | 61.4 | 0.150 | 0.650 | 351.0 |
+| `50k` | 50,000 | on | 19.944 | 22.520 | 22.726 | 50.1 | 0.150 | 0.650 | 351.0 |
+| `100k` | 100,000 | on | 26.002 | 29.551 | 34.662 | 38.5 | 0.150 | 0.650 | 351.0 |
 
 ### v8 (48 New Landmarks, 8/8 Creatures, 33 Editor Modules, Full PBR/GTAO/Volumetrics/VFX)
 

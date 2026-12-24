@@ -71,6 +71,9 @@ typedef enum : uint16_t {
     ED_ACT_COLLAPSE_DOCKS,
     ED_ACT_CYCLE_PERF,
     ED_ACT_PHOTO_MODE,
+    ED_ACT_TACTICAL_MAP,
+    ED_ACT_SETTINGS,
+    ED_ACT_CODEX,
     ED_ACT_ESC,
     /* Sim / ECS control (available globally, zero conflicts) */
     ED_ACT_SIM_PAUSE,
@@ -100,6 +103,7 @@ static const EdShortcutDesc kShortcuts[] = {
     { "Global",     "Workspace: VFX",            "⌘5",    CTX_ALL, ED_MOD_CMD,                  ED_KEY_5,         ED_ACT_WS_5 },
     { "Global",     "Workspace: Story",          "⌘6",    CTX_ALL, ED_MOD_CMD,                  ED_KEY_6,         ED_ACT_WS_6 },
     { "Global",     "Command Palette",           "⌘K",    CTX_ALL, ED_MOD_CMD,                  ED_KEY_K,         ED_ACT_PALETTE },
+    { "Global",     "Settings",                  "⌘,",    CTX_ALL, ED_MOD_CMD,                  ED_KEY_COMMA,     ED_ACT_SETTINGS },
     { "Global",     "Shortcut Cheat Sheet",      "?",     CTX_ALL, ED_MOD_SHIFT,                ED_KEY_SLASH,     ED_ACT_SHORTCUTS },
     { "Global",     "Developer Console",         "`",     CTX_ALL, ED_MOD_NONE,                 ED_KEY_GRAVE,     ED_ACT_CONSOLE },
     { "Global",     "Undo",                      "⌘Z",    CTX_ALL, ED_MOD_CMD,                  ED_KEY_Z,         ED_ACT_UNDO },
@@ -212,6 +216,7 @@ typedef struct EdContext {
     bool           game_view;
     bool           palette_open;
     bool           shortcuts_open;
+    bool           settings_open;
     bool           cam_seeded;
     bool           shot_mode;
     bool           has_world_cam;
@@ -267,8 +272,14 @@ static EdConsole     g_console; /* kept outside g_ed: ~300 KB log/history ring *
 static bool          g_console_inited;
 static EdProfiler    g_profiler; /* kept outside g_ed: 300-frame ring + SLC/VRAM */
 static bool          g_profiler_inited;
-static EdPhotoState  g_photo;
-static bool          g_photo_inited;
+static EdPhotoState    g_photo;
+static bool            g_photo_inited;
+static EdTacticalMap   g_tmap;
+static bool            g_tmap_inited;
+static EdSettingsState g_settings;
+static bool            g_settings_inited;
+static EdCodex         g_codex;
+static bool            g_codex_inited;
 static bool          g_prof_host_driven;
 static uint64_t      g_prof_last_total;
 static uint64_t      g_prof_last_host_frame;
@@ -686,11 +697,21 @@ static void run_action(EdActionId act) {
         case ED_ACT_WS_6: ed_core_set_workspace(ED_WS_STORY);      break;
         case ED_ACT_PALETTE:
             g_ed.palette_open = !g_ed.palette_open;
-            if (g_ed.palette_open) g_ed.shortcuts_open = false;
+            if (g_ed.palette_open) {
+                g_ed.shortcuts_open = false;
+                g_ed.settings_open = false;
+                if (g_tmap_inited) g_tmap.modal_open = false;
+                if (g_codex_inited) ed_codex_close(&g_codex);
+            }
             break;
         case ED_ACT_SHORTCUTS:
             g_ed.shortcuts_open = !g_ed.shortcuts_open;
-            if (g_ed.shortcuts_open) g_ed.palette_open = false;
+            if (g_ed.shortcuts_open) {
+                g_ed.palette_open = false;
+                g_ed.settings_open = false;
+                if (g_tmap_inited) g_tmap.modal_open = false;
+                if (g_codex_inited) ed_codex_close(&g_codex);
+            }
             break;
         case ED_ACT_CONSOLE:
             ed_core_toggle_console(false);
@@ -710,6 +731,15 @@ static void run_action(EdActionId act) {
         case ED_ACT_PHOTO_MODE:
             ed_core_toggle_photo();
             break;
+        case ED_ACT_TACTICAL_MAP:
+            ed_core_toggle_tactical_map();
+            break;
+        case ED_ACT_SETTINGS:
+            ed_core_toggle_settings();
+            break;
+        case ED_ACT_CODEX:
+            ed_core_toggle_codex();
+            break;
         case ED_ACT_ESC:
             if (g_ed.drag_owner != ED_OWNER_NONE || ed_tx_in_progress() ||
                 ed_gizmo_is_active(&g_ed.gizmo)) {
@@ -718,6 +748,12 @@ static void run_action(EdActionId act) {
                 g_ed.palette_open = false;
             } else if (g_ed.shortcuts_open) {
                 g_ed.shortcuts_open = false;
+            } else if (g_ed.settings_open) {
+                g_ed.settings_open = false;
+            } else if (g_tmap_inited && g_tmap.modal_open) {
+                g_tmap.modal_open = false;
+            } else if (g_codex_inited && g_codex.modal_open) {
+                ed_codex_close(&g_codex);
             } else {
                 memset(&g_ed.sel, 0, sizeof(g_ed.sel));
             }
@@ -881,6 +917,32 @@ static void cmd_open_tool(void *user, uint32_t arg) {
             open_ws_docks(ED_WS_WORLD);
             if (g_ed.doc) (void)ed_ws_world_load_file(g_ed.host, g_ed.doc, "dawn_citadel.json");
             break;
+        case 14u: /* Level Doctor (Map Check) */
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            ed_ws_world_set_brush_active(false);
+            ed_ws_world_open_doctor();
+            break;
+        case 15u: /* Atmosphere & Color Grading */
+            ed_core_set_workspace(ED_WS_VFX);
+            open_ws_docks(ED_WS_VFX);
+            ed_ws_vfx_open_atmos();
+            break;
+        case 16u: /* Bow & Ballistics Tuner */
+            ed_core_set_workspace(ED_WS_PLAYGROUND);
+            open_ws_docks(ED_WS_PLAYGROUND);
+            g_ed.docks[ED_WS_PLAYGROUND].has_bottom = true;
+            g_ed.docks[ED_WS_PLAYGROUND].bottom_open = true;
+            if (g_ed.docks[ED_WS_PLAYGROUND].bottom_h < 340.0f) {
+                g_ed.docks[ED_WS_PLAYGROUND].bottom_h = 340.0f;
+            }
+            ed_ws_lab_open_bow_tuner();
+            break;
+        case 17u: /* Animation Quality Doctor */
+            ed_core_set_workspace(ED_WS_ANIMATE);
+            open_ws_docks(ED_WS_ANIMATE);
+            ed_ws_anim_open_doctor();
+            break;
         default:
             break;
     }
@@ -1002,6 +1064,9 @@ static void register_builtin_cmds(void) {
     reg_cmd("Toggle Game View",         "View",    "G",    '>', cmd_run_action, ED_ACT_GAME_VIEW);
     reg_cmd("Cycle Perf Overlay",       "View",    "F3",   '>', cmd_run_action, ED_ACT_CYCLE_PERF);
     reg_cmd("Toggle Photo Mode",        "View",    "O",    '>', cmd_run_action, ED_ACT_PHOTO_MODE);
+    reg_cmd("Tactical Map",             "View",    "M",    '>', cmd_run_action, ED_ACT_TACTICAL_MAP);
+    reg_cmd("Lore Codex & Bestiary",    "View",    "J",    '>', cmd_run_action, ED_ACT_CODEX);
+    reg_cmd("Settings",                 "App",     "⌘,",   '>', cmd_run_action, ED_ACT_SETTINGS);
     reg_cmd("Shortcut Cheat Sheet",     "Help",    "?",    '>', cmd_run_action, ED_ACT_SHORTCUTS);
     reg_cmd("Toggle Developer Console", "Tools",   "`",    '>', cmd_run_action, ED_ACT_CONSOLE);
     reg_cmd("Open Materials Studio",    "Tools",   "",     '>', cmd_open_tool,  0u);
@@ -1017,8 +1082,12 @@ static void register_builtin_cmds(void) {
     reg_cmd("World Generator / Erosion", "Tools",   "",     '>', cmd_open_tool,        10u);
     reg_cmd("Wave & Formation Designer", "Tools",   "",     '>', cmd_open_tool,        11u);
     reg_cmd("Load Eclipse Caldera",      "Level",   "",     '>', cmd_open_tool,        12u);
-    reg_cmd("Load Dawn Citadel",         "Level",   "",     '>', cmd_open_tool,        13u);
-    reg_cmd("Capture .gputrace",         "Tools",   "",     '>', cmd_capture_gputrace, 0u);
+    reg_cmd("Load Dawn Citadel",          "Level",   "",     '>', cmd_open_tool,        13u);
+    reg_cmd("Level Doctor (Map Check)",   "Tools",   "",     '>', cmd_open_tool,        14u);
+    reg_cmd("Atmosphere & Color Grading", "Tools",   "",     '>', cmd_open_tool,        15u);
+    reg_cmd("Bow & Ballistics Tuner",     "Tools",   "",     '>', cmd_open_tool,        16u);
+    reg_cmd("Animation Quality Doctor",   "Tools",   "",     '>', cmd_open_tool,        17u);
+    reg_cmd("Capture .gputrace",          "Tools",   "",     '>', cmd_capture_gputrace, 0u);
 
     reg_cmd("Tool: Select",           "Transform", "Q",    '>', cmd_run_action, ED_ACT_TOOL_SELECT);
     reg_cmd("Tool: Move",             "Transform", "W",    '>', cmd_run_action, ED_ACT_TOOL_MOVE);
@@ -1357,6 +1426,246 @@ void ed_core_toggle_photo(void) {
     ed_photo_set_active(&g_photo, next, g_photo.mood_idx);
 }
 
+static void tmap_on_click(EdTMapClickKind kind, float wx, float wy, float wz, void *user) {
+    (void)user;
+    if (g_ed.mode == ED_MODE_PLAY) {
+        if (g_ed.host && g_ed.host->tmap_can_teleport && g_ed.host->story.teleport_player) {
+            float pos[4] = { wx, wy + 0.25f, wz, 1.0f };
+            float yaw = g_ed.host->frame ? g_ed.host->frame->yaw : 0.0f;
+            g_ed.host->story.teleport_player(g_ed.host->user, pos, yaw);
+            ed_ui_toast(ED_TOAST_INFO, "Teleported to (%.0f, %.0f)", (double)wx, (double)wz);
+        } else if (kind == ED_TMAP_CLICK_TELEPORT) {
+            ed_ui_toast(ED_TOAST_WARN, "Teleport requires Sandbox or God Mode");
+        }
+        return;
+    }
+    if (kind == ED_TMAP_CLICK_TELEPORT && g_ed.host && g_ed.host->story.teleport_player) {
+        float pos[4] = { wx, wy + 0.25f, wz, 1.0f };
+        float yaw = g_ed.host->frame ? g_ed.host->frame->yaw : 0.0f;
+        g_ed.host->story.teleport_player(g_ed.host->user, pos, yaw);
+        ed_ui_toast(ED_TOAST_INFO, "Teleported player to (%.0f, %.0f)", (double)wx, (double)wz);
+        return;
+    }
+    const float bmin[4] = { wx - 8.0f, wy - 2.0f, wz - 8.0f, 1.0f };
+    const float bmax[4] = { wx + 8.0f, wy + 6.0f, wz + 8.0f, 1.0f };
+    ed_gizmo_cam_focus_aabb(&g_ed.cam, bmin, bmax);
+}
+
+static void ensure_tmap_init(void) {
+    if (g_tmap_inited) return;
+    ed_tactical_map_init(&g_tmap);
+    ed_tactical_map_set_click_cb(&g_tmap, tmap_on_click, NULL);
+    g_tmap_inited = true;
+}
+
+EdTacticalMap *ed_core_tactical_map(void) {
+    ensure_tmap_init();
+    return &g_tmap;
+}
+
+void ed_core_open_tactical_map(bool open) {
+    ensure_tmap_init();
+    g_tmap.modal_open = open;
+    if (open) {
+        g_ed.palette_open = false;
+        g_ed.shortcuts_open = false;
+        g_ed.settings_open = false;
+        if (g_codex_inited) ed_codex_close(&g_codex);
+    }
+}
+
+void ed_core_toggle_tactical_map(void) {
+    ensure_tmap_init();
+    ed_core_open_tactical_map(!g_tmap.modal_open);
+}
+
+bool ed_core_is_tactical_map_open(void) {
+    return g_tmap_inited && g_tmap.modal_open;
+}
+
+void ed_core_fill_tmap_scene(EdTMapScene *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    const EdHostBridge *h = g_ed.host;
+    if (h && h->frame) {
+        ed_tactical_map_scene_from_frame(out, h->frame);
+    }
+    if (g_ed.mode != ED_MODE_PLAY) {
+        out->has_ed_cam = true;
+        out->ed_cam_x = g_ed.cam.pos[0];
+        out->ed_cam_z = g_ed.cam.pos[2];
+        out->ed_cam_yaw = g_ed.cam.yaw;
+    }
+    if (h && h->tmap_platforms && h->tmap_platform_count > 0u) {
+        out->platforms = h->tmap_platforms;
+        out->platform_count = h->tmap_platform_count;
+    } else if (g_ed.doc && g_ed.doc->platform_count > 0u) {
+        out->platforms = g_ed.doc->platforms;
+        out->platform_count = g_ed.doc->platform_count;
+    }
+    if (h) {
+        out->shrines = h->tmap_shrines;
+        out->shrine_count = h->tmap_shrine_count;
+        out->relics = h->tmap_relics;
+        out->relic_count = h->tmap_relic_count;
+        out->flow_rg8 = h->tmap_flow_rg8;
+        out->flow_dim = h->tmap_flow_dim;
+        out->ally_alive = h->tmap_ally_alive;
+    }
+}
+
+static void ensure_settings_init(void) {
+    if (g_settings_inited) return;
+    ed_settings_state_init(&g_settings, NULL, true);
+    g_settings.auto_persist = (g_ed.host && !g_ed.host->headless && !g_ed.shot_mode);
+    g_settings_inited = true;
+}
+
+EdSettingsState *ed_core_settings(void) {
+    ensure_settings_init();
+    return &g_settings;
+}
+
+void ed_core_open_settings(bool open) {
+    ensure_settings_init();
+    g_ed.settings_open = open;
+    if (open) {
+        g_ed.palette_open = false;
+        g_ed.shortcuts_open = false;
+        if (g_tmap_inited) g_tmap.modal_open = false;
+        if (g_codex_inited) ed_codex_close(&g_codex);
+    }
+}
+
+void ed_core_toggle_settings(void) {
+    ed_core_open_settings(!g_ed.settings_open);
+}
+
+bool ed_core_is_settings_open(void) {
+    return g_ed.settings_open;
+}
+
+static void ensure_codex_init(void) {
+    if (g_codex_inited) return;
+    ed_codex_init(&g_codex);
+    if (g_ed.host && g_ed.host->assets_dir && g_ed.host->assets_dir[0]) {
+        char p[512];
+        snprintf(p, sizeof(p), "%s/lore.json", g_ed.host->assets_dir);
+        if (!ed_codex_load_lore(&g_codex, p)) {
+            snprintf(p, sizeof(p), "%s/levels/lore.json", g_ed.host->assets_dir);
+            (void)ed_codex_load_lore(&g_codex, p);
+        }
+    }
+    g_codex_inited = true;
+}
+
+EdCodex *ed_core_codex(void) {
+    ensure_codex_init();
+    return &g_codex;
+}
+
+void ed_core_open_codex(bool open, EdCodexTab tab) {
+    ensure_codex_init();
+    if (open) {
+        ed_codex_open(&g_codex, tab);
+        g_ed.palette_open = false;
+        g_ed.shortcuts_open = false;
+        g_ed.settings_open = false;
+        if (g_tmap_inited) g_tmap.modal_open = false;
+    } else {
+        ed_codex_close(&g_codex);
+    }
+}
+
+void ed_core_toggle_codex(void) {
+    ensure_codex_init();
+    ed_core_open_codex(!g_codex.modal_open, g_codex.tab);
+}
+
+bool ed_core_is_codex_open(void) {
+    return g_codex_inited && g_codex.modal_open;
+}
+
+void ed_core_fill_codex_snapshot(EdCodexSnapshot *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    const EdHostBridge *h = g_ed.host;
+    if (h) {
+        out->hud = h->codex_hud;
+        out->shrines = h->tmap_shrines;
+        out->shrine_count = h->tmap_shrine_count;
+        out->relics = h->tmap_relics;
+        out->relic_count = h->tmap_relic_count;
+        if (h->codex_arch_specs && h->codex_arch_spec_count > 0u) {
+            out->arch_specs = h->codex_arch_specs;
+            out->arch_spec_count = h->codex_arch_spec_count;
+        } else if (g_ed.doc) {
+            out->arch_specs = g_ed.doc->arch_specs;
+            out->arch_spec_count = ED_MAX_ARCHES;
+        }
+        out->ally_alive = h->tmap_ally_alive;
+        if (h->codex_hud) {
+            out->chapter = h->codex_hud->chapter;
+            out->shrines_lit_mask = h->codex_hud->shrines_lit_mask;
+            out->relics_mask = h->codex_hud->relics_mask;
+            out->unlocked_arrows_mask = h->codex_hud->unlocked_mask;
+            out->freed_count = h->codex_hud->freed_count;
+            if (h->codex_hud->ally_count > out->ally_alive) {
+                out->ally_alive = h->codex_hud->ally_count;
+            }
+        }
+        if (h->frame) {
+            out->player_x = h->frame->player_x;
+            out->player_z = h->frame->player_z;
+            out->time_s = h->frame->time;
+            out->has_player = true;
+            out->horde_alive = h->frame->horde_alive;
+        }
+        out->is_sandbox = h->codex_is_sandbox;
+        out->strict_story = h->codex_strict_story && !g_ed.shot_mode;
+    }
+    out->is_editor = (g_ed.mode != ED_MODE_PLAY) || g_ed.shot_mode;
+}
+
+static void draw_tmap_and_settings_modals(uint32_t draw_w, uint32_t draw_h,
+                                          uint32_t render_w, uint32_t render_h,
+                                          float dpr) {
+    if (g_tmap_inited && g_tmap.modal_open) {
+        g_tmap.click_mode = (g_ed.mode == ED_MODE_PLAY && g_ed.host && g_ed.host->tmap_can_teleport)
+                          ? ED_TMAP_CLICK_TELEPORT : ED_TMAP_CLICK_FOCUS;
+        EdTMapScene sc;
+        ed_core_fill_tmap_scene(&sc);
+        (void)ed_tactical_map_draw_modal(&g_tmap, &sc, &g_tmap.modal_open);
+    }
+    if (g_ed.settings_open) {
+        ensure_settings_init();
+        if (g_ed.shot_mode || (g_ed.host && g_ed.host->headless)) {
+            g_settings.auto_persist = false;
+        }
+        EdSettingsDisplayInfo disp = {
+            .native_w      = draw_w,
+            .native_h      = draw_h,
+            .active_w      = render_w,
+            .active_h      = render_h,
+            .max_hz        = 0u,
+            .dpr           = dpr,
+            .live_fps      = g_ed.smooth_fps,
+            .live_gpu_ms   = g_ed.smooth_gpu_ms,
+            .live_budget_q = (g_ed.host && g_ed.host->profiler) ? g_ed.host->profiler->vfx_budget_q : 0.0f,
+            .gpu_name      = g_ed.host ? g_ed.host->gpu_name : NULL,
+        };
+        uint32_t sact = ed_settings_draw_modal(&g_settings, &g_ed.settings_open, &disp);
+        if ((sact & ED_SET_ACT_EDITOR) != 0u) {
+            g_ed.gizmo.snap_on = g_settings.cur.grid_snap;
+        }
+    }
+    if (g_codex_inited && g_codex.modal_open) {
+        EdCodexSnapshot csnap;
+        ed_core_fill_codex_snapshot(&csnap);
+        (void)ed_codex_draw_modal(&g_codex, &csnap, &g_codex.modal_open);
+    }
+}
+
 void ed_core_toggle_console(bool toggle_tall) {
     ensure_console_init();
     ed_console_toggle(&g_console, toggle_tall);
@@ -1421,6 +1730,13 @@ bool ed_core_init(EdHostBridge *host) {
     ensure_console_init();
     g_profiler_inited = false;
     ensure_profiler_init();
+    ensure_tmap_init();
+    g_settings_inited = false;
+    ensure_settings_init();
+    g_settings.auto_persist = (host && !host->headless);
+    g_ed.gizmo.snap_on = g_settings.cur.grid_snap;
+    g_codex_inited = false;
+    ensure_codex_init();
     register_builtin_cmds();
 
     ed_ws_world_init(host);
@@ -1705,14 +2021,28 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
             continue;
         }
 
-        /* Tier 1b: Modal open (e.g. ? shortcut sheet). */
+        /* Tier 1b: Modal open (e.g. ? shortcut sheet, Settings, Tactical Map). */
         if (modal_open) {
             g_ed.consumed_key = true;
+            if (g_ed.settings_open && g_settings_inited && g_settings.rebinding_idx >= 0) {
+                continue; /* let ed_settings_draw_modal capture the rebind key (incl. Esc) */
+            }
             if (key == ED_KEY_ESC && mods == ED_MOD_NONE) {
                 g_ed.palette_open = false;
                 g_ed.shortcuts_open = false;
+                g_ed.settings_open = false;
+                if (g_tmap_inited) g_tmap.modal_open = false;
+                if (g_codex_inited) ed_codex_close(&g_codex);
             } else if (mods == ED_MOD_CMD && key == ED_KEY_K) {
                 run_action(ED_ACT_PALETTE);
+            } else if (mods == ED_MOD_CMD && key == ED_KEY_COMMA) {
+                run_action(ED_ACT_SETTINGS);
+            } else if (mods == ED_MOD_NONE && key == ED_KEY_M &&
+                       g_tmap_inited && g_tmap.modal_open) {
+                g_tmap.modal_open = false;
+            } else if (mods == ED_MOD_NONE && key == ED_KEY_J &&
+                       g_codex_inited && g_codex.modal_open) {
+                ed_codex_close(&g_codex);
             } else if (mods == ED_MOD_SHIFT && key == ED_KEY_SLASH) {
                 g_ed.shortcuts_open = false;
             }
@@ -1730,6 +2060,9 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
             } else if (key == ED_KEY_K && mods == ED_MOD_CMD) {
                 g_ed.consumed_key = true;
                 run_action(ED_ACT_PALETTE);
+            } else if (key == ED_KEY_COMMA && mods == ED_MOD_CMD) {
+                g_ed.consumed_key = true;
+                run_action(ED_ACT_SETTINGS);
             } else if (key == ED_KEY_S && mods == ED_MOD_CMD) {
                 g_ed.consumed_key = true;
                 run_action(ED_ACT_SAVE);
@@ -1745,6 +2078,12 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
             } else if (key == ED_KEY_O && mods == ED_MOD_NONE) {
                 g_ed.consumed_key = true;
                 ed_core_toggle_photo();
+            } else if (key == ED_KEY_M && mods == ED_MOD_NONE) {
+                g_ed.consumed_key = true;
+                ed_core_toggle_tactical_map();
+            } else if (key == ED_KEY_J && mods == ED_MOD_NONE) {
+                g_ed.consumed_key = true;
+                ed_core_toggle_codex();
             } else if ((mods & ED_MOD_CMD) != 0u) {
                 g_ed.consumed_key = true; /* never leak Cmd+* to gameplay */
             }
@@ -1889,7 +2228,9 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
     ed_ui_begin(w_pt, h_pt, dpr, dt, in);
 
     bool con_was_open = ed_console_is_open(&g_console);
-    bool other_modal = g_ed.palette_open || g_ed.shortcuts_open;
+    bool other_modal = g_ed.palette_open || g_ed.shortcuts_open ||
+                       g_ed.settings_open || (g_tmap_inited && g_tmap.modal_open) ||
+                       (g_codex_inited && g_codex.modal_open);
     bool other_text = ed_ui_is_text_active() || g_ed.prev_want_text || g_ed.palette_open;
     bool allow_con_toggle = !other_modal && !other_text &&
         ((in->mods & (ED_MOD_CMD | ED_MOD_CTRL | ED_MOD_OPT)) == 0u);
@@ -1927,13 +2268,17 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
             if (g_ed.shortcuts_open) {
                 ed_ui_draw_shortcuts(&g_ed.shortcuts_open, kShortcuts, kShortcutCount);
             }
+            draw_tmap_and_settings_modals(draw_w, draw_h, render_w, render_h, dpr);
             bool con_used = ed_console_tick_and_draw(&g_console, in, dt, allow_con_toggle);
             bool con_now = ed_console_is_open(&g_console);
 
             bool wm = false, wk = false, wt = false;
             ed_ui_end(&wm, &wk, &wt, &g_ed.audit);
             bool photo_on = g_photo_inited && g_photo.active;
-            bool m_now = g_ed.palette_open || g_ed.shortcuts_open || con_now || photo_on;
+            bool tmap_on = g_tmap_inited && g_tmap.modal_open;
+            bool codex_on = g_codex_inited && g_codex.modal_open;
+            bool m_now = g_ed.palette_open || g_ed.shortcuts_open || g_ed.settings_open ||
+                         tmap_on || codex_on || con_now || photo_on;
             g_ed.prev_want_text = wt;
             g_ed.capture = (EdInputCapture){
                 .want_mouse = m_now || wm || con_used,
@@ -1947,7 +2292,9 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
             return;
         }
         /* Just toggled PLAY -> EDIT on this frame: fall through to draw EDIT! */
-        modal_open = g_ed.palette_open || g_ed.shortcuts_open || con_was_open;
+        modal_open = g_ed.palette_open || g_ed.shortcuts_open || g_ed.settings_open ||
+                     (g_tmap_inited && g_tmap.modal_open) ||
+                     (g_codex_inited && g_codex.modal_open) || con_was_open;
         text_active = ed_ui_is_text_active() || g_ed.prev_want_text || g_ed.palette_open || con_was_open;
         jump_in = is_playground_jump_in();
     }
@@ -2073,6 +2420,7 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
     if (g_ed.shortcuts_open) {
         ed_ui_draw_shortcuts(&g_ed.shortcuts_open, kShortcuts, kShortcutCount);
     }
+    draw_tmap_and_settings_modals(draw_w, draw_h, render_w, render_h, dpr);
     bool con_used = ed_console_tick_and_draw(&g_console, in, dt, allow_con_toggle);
     bool con_now = ed_console_is_open(&g_console);
 
@@ -2098,7 +2446,9 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
     }
 
     /* Finalize 4-tier capture state. */
-    bool m_now = g_ed.palette_open || g_ed.shortcuts_open || con_now;
+    bool m_now = g_ed.palette_open || g_ed.shortcuts_open || g_ed.settings_open ||
+                 (g_tmap_inited && g_tmap.modal_open) ||
+                 (g_codex_inited && g_codex.modal_open) || con_now;
     bool t_now = want_text || g_ed.palette_open || con_now;
     bool in_edit = (g_ed.mode != ED_MODE_PLAY) && !is_playground_jump_in();
 
@@ -2137,6 +2487,8 @@ void ed_core_filter_game_input(BowInput *io_game_in) {
     if (g_ed.mode != ED_MODE_PLAY && !is_playground_jump_in()) {
         block_all = true;
     } else if (g_ed.palette_open || g_ed.shortcuts_open ||
+               g_ed.settings_open || (g_tmap_inited && g_tmap.modal_open) ||
+               (g_codex_inited && g_codex.modal_open) ||
                ed_console_is_open(&g_console) ||
                g_ed.capture.want_text || g_ed.capture.want_kbd ||
                g_ed.consumed_key || g_ed.cmd_held) {
@@ -2191,7 +2543,9 @@ bool ed_core_should_hide_viewmodel(void) {
 }
 
 bool ed_core_should_lock_cursor(void) {
-    if (g_ed.palette_open || g_ed.shortcuts_open || ed_console_is_open(&g_console)) return false;
+    if (g_ed.palette_open || g_ed.shortcuts_open || g_ed.settings_open ||
+        (g_tmap_inited && g_tmap.modal_open) ||
+        (g_codex_inited && g_codex.modal_open) || ed_console_is_open(&g_console)) return false;
     if (g_photo_inited && g_photo.active) return false;
     if (g_ed.mode == ED_MODE_PLAY) return true;
     if (is_playground_jump_in()) return true;
@@ -2225,6 +2579,14 @@ EdShotTarget ed_core_parse_shot_target(const char *name) {
     if (strcmp(name, "world_gen") == 0)   return ED_SHOT_WORLD_GEN;
     if (strcmp(name, "waves") == 0)       return ED_SHOT_WAVES;
     if (strcmp(name, "photo") == 0)       return ED_SHOT_PHOTO;
+    if (strcmp(name, "tacmap") == 0)      return ED_SHOT_TACMAP;
+    if (strcmp(name, "settings") == 0)    return ED_SHOT_SETTINGS;
+    if (strcmp(name, "doctor") == 0)      return ED_SHOT_DOCTOR;
+    if (strcmp(name, "atmos") == 0)       return ED_SHOT_ATMOS;
+    if (strcmp(name, "bow_tuner") == 0)   return ED_SHOT_BOW_TUNER;
+    if (strcmp(name, "anim_qa") == 0)     return ED_SHOT_ANIM_QA;
+    if (strcmp(name, "codex") == 0)       return ED_SHOT_CODEX;
+    if (strcmp(name, "bestiary") == 0)    return ED_SHOT_BESTIARY;
     return ED_SHOT_NONE;
 }
 
@@ -2247,11 +2609,15 @@ void ed_core_apply_shot_target(EdShotTarget target) {
     if (target == ED_SHOT_NONE) return;
     if (g_photo_inited && target != ED_SHOT_PHOTO) ed_photo_set_active(&g_photo, false, 0u);
     g_ed.shot_mode = true;
+    if (g_settings_inited) g_settings.auto_persist = false;
+    if (g_tmap_inited) g_tmap.modal_open = false;
+    if (g_codex_inited) ed_codex_close(&g_codex);
     init_default_docks(g_ed.docks);
     ed_core_set_mode(ED_MODE_EDIT);
     g_ed.game_view = false;
     g_ed.palette_open = false;
     g_ed.shortcuts_open = false;
+    g_ed.settings_open = false;
     g_ed.perf_mode = ED_PERF_PILL;
 
     switch (target) {
@@ -2393,6 +2759,66 @@ void ed_core_apply_shot_target(EdShotTarget target) {
             g_photo.grid = ED_PHOTO_GRID_THIRDS;
             g_photo.ui_hidden = false;
             break;
+        case ED_SHOT_TACMAP:
+            ensure_tmap_init();
+            ed_core_set_mode(ED_MODE_PLAY);
+            ed_tactical_map_reset_view(&g_tmap);
+            g_tmap.modal_open = true;
+            break;
+        case ED_SHOT_SETTINGS:
+            ensure_settings_init();
+            g_settings.auto_persist = false;
+            ed_core_set_mode(ED_MODE_PLAY);
+            g_settings.active_tab = ED_SET_TAB_GRAPHICS;
+            g_ed.settings_open = true;
+            break;
+        case ED_SHOT_DOCTOR:
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            g_ed.docks[ED_WS_WORLD].right_w = 340.0f;
+            ed_ws_world_set_brush_active(false);
+            ed_ws_world_open_doctor();
+            set_shot_cam(2.0f, 20.0f, 36.0f, -0.04f, -0.36f, 34.0f);
+            break;
+        case ED_SHOT_ATMOS:
+            ed_core_set_workspace(ED_WS_VFX);
+            open_ws_docks(ED_WS_VFX);
+            g_ed.docks[ED_WS_VFX].right_w = 340.0f;
+            ed_ws_vfx_open_atmos();
+            set_shot_cam(3.0f, 12.0f, 34.0f, -0.04f, -0.08f, 28.0f);
+            break;
+        case ED_SHOT_BOW_TUNER:
+            ed_core_set_workspace(ED_WS_PLAYGROUND);
+            open_ws_docks(ED_WS_PLAYGROUND);
+            g_ed.docks[ED_WS_PLAYGROUND].has_bottom = true;
+            g_ed.docks[ED_WS_PLAYGROUND].bottom_open = true;
+            g_ed.docks[ED_WS_PLAYGROUND].bottom_h = 340.0f;
+            ed_ws_lab_select_arch(ED_ARCH_ASH_WOLF);
+            ed_ws_lab_open_bow_tuner();
+            set_shot_cam(1.55f, 0.96f, 1.55f, -0.785f, -0.22f, 2.25f);
+            break;
+        case ED_SHOT_ANIM_QA:
+            ed_core_set_workspace(ED_WS_ANIMATE);
+            open_ws_docks(ED_WS_ANIMATE);
+            g_ed.docks[ED_WS_ANIMATE].right_w = 340.0f;
+            (void)ed_ws_anim_open_arch(g_ed.host, ED_ARCH_ASH_WOLF);
+            ed_ws_anim_set_lens(ED_LENS_POSE);
+            ed_ws_anim_set_curves_open(false);
+            ed_ws_anim_open_doctor();
+            set_shot_cam(1.85f, 0.88f, 1.05f, -1.055f, -0.20f, 2.15f);
+            break;
+        case ED_SHOT_CODEX:
+            ensure_codex_init();
+            ed_core_set_mode(ED_MODE_PLAY);
+            ed_codex_set_reveal_all(&g_codex, true);
+            ed_codex_open(&g_codex, ED_CODEX_TAB_CHRONICLE);
+            break;
+        case ED_SHOT_BESTIARY:
+            ensure_codex_init();
+            ed_core_set_mode(ED_MODE_PLAY);
+            ed_codex_set_reveal_all(&g_codex, true);
+            ed_codex_open(&g_codex, ED_CODEX_TAB_BESTIARY);
+            break;
         case ED_SHOT_NONE:
             break;
     }
@@ -2514,6 +2940,8 @@ bool ed_core_init_metal(const EdMetalCtx *mctx, float dpr) {
     if (mlib) {
         g_ed.mat_metal_ok = ed_ws_vfx_init_metal(mctx->device, mlib);
     }
+    ensure_tmap_init();
+    (void)ed_tactical_map_init_gpu(&g_tmap, mctx->device, ED_TMAP_DEFAULT_IMAGE_SLOT);
     ensure_profiler_init();
     ed_profiler_set_metal_target(&g_profiler, mctx->device, nil);
     return g_ed.ui_metal_ok;
@@ -2605,6 +3033,10 @@ void ed_core_encode_p8(id<MTLRenderCommandEncoder> enc, const EdMetalCtx *mctx,
 }
 
 void ed_core_shutdown_metal(void) {
+    if (g_tmap_inited) {
+        ed_tactical_map_shutdown(&g_tmap);
+        g_tmap_inited = false;
+    }
     if (g_profiler_inited) {
         ed_profiler_set_metal_target(&g_profiler, nil, nil);
     }

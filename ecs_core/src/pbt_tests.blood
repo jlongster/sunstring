@@ -1,0 +1,627 @@
+/// Deterministic seeded property-based tests for ecs_core (xorshift64*).
+/// Pure Blood 0.0.21, caps: [], zero std.Unsafe.
+namespace ecs_core;
+
+@overflow(wrap)
+priv fn pbt_next_u64(mut s: u64) -> u64 {
+    let x: u64 = s
+    x = x ^ (x >> 12u64)
+    x = x ^ (x << 25u64)
+    x = x ^ (x >> 27u64)
+    s = x
+    x * 0x2545_F491_4F6C_DD1Du64
+}
+
+priv fn pbt_next_u32(mut s: u64) -> u32 {
+    (pbt_next_u64(mut s) >> 32u64).to_u32()
+}
+
+priv fn pbt_bound_u32(mut s: u64, n: u32) -> u32 {
+    pbt_next_u32(mut s) % n
+}
+
+priv fn pbt_f32_01(mut s: u64) -> f32 {
+    (pbt_next_u32(mut s) & 0x00FF_FFFFu32).to_f32() / 16777215.0f32
+}
+
+priv fn pbt_is_finite(v: f32) -> bool {
+    (v.to_bits() & 0x7F80_0000u32) != 0x7F80_0000u32
+}
+
+priv fn pbt_trs_finite(t: Trs32) -> bool {
+    pbt_is_finite(t.px) && pbt_is_finite(t.py) && pbt_is_finite(t.pz)
+        && pbt_is_finite(t.scale)
+        && pbt_is_finite(t.qx) && pbt_is_finite(t.qy)
+        && pbt_is_finite(t.qz) && pbt_is_finite(t.qw)
+}
+
+priv fn pbt_rand_trs(mut s: u64) -> Trs32 {
+    let px: f32 = (pbt_f32_01(mut s) - 0.5f32) * 20.0f32
+    let py: f32 = (pbt_f32_01(mut s) - 0.5f32) * 10.0f32
+    let pz: f32 = (pbt_f32_01(mut s) - 0.5f32) * 20.0f32
+    let qx: f32 = pbt_f32_01(mut s) * 2.0f32 - 1.0f32
+    let qy: f32 = pbt_f32_01(mut s) * 2.0f32 - 1.0f32
+    let qz: f32 = pbt_f32_01(mut s) * 2.0f32 - 1.0f32
+    let qw: f32 = pbt_f32_01(mut s) * 2.0f32 - 1.0f32
+    let sc: f32 = 0.5f32 + pbt_f32_01(mut s) * 1.25f32
+    Trs32.from_pos_quat_scale(px, py, pz, qx, qy, qz, qw, sc)
+}
+
+priv fn pbt_run_entity_aba(mut es: Entities, max_slots: u64, ops: u32, seed: u64, bounded: bool) {
+    let rng: u64 = seed
+    let live: Vec<EntityId> = Vec.with_capacity<EntityId>(128u64)
+    let stale: Vec<EntityId> = Vec.with_capacity<EntityId>(ops.to_u64())
+    let last_gen: Vec<u32> = Vec.filled<u32>(max_slots, 0u32)
+    let freed_at: Vec<u64> = Vec.filled<u64>(max_slots, 0u64)
+    let was_freed: Vec<u8> = Vec.filled<u8>(max_slots, 0u8)
+    let frame: u64 = 0u64
+
+    let step: u32 = 0u32
+    while step < ops {
+        let r: u32 = pbt_bound_u32(mut rng, 100u32)
+        if r < 42u32 {
+            // Spawn
+            let arch: u16 = (pbt_bound_u32(mut rng, 8u32)).to_u16()
+            let tier: u8 = (pbt_bound_u32(mut rng, 4u32)).to_u8()
+            let id: EntityId = Entities.spawn_with(mut es, arch, tier)
+            if EntityId.is_nil(id) {
+                assert bounded
+                assert Entities.slot_count(es).to_u64() == max_slots
+                assert Entities.ready_len(es) == 0u64
+            } else {
+                let idx: u64 = id.index.to_u64()
+                assert idx < max_slots
+                assert id.gen > last_gen[idx]
+                if was_freed[idx] != 0u8 {
+                    // 3-frame GPU quarantine must have elapsed before slot reuse.
+                    assert frame >= freed_at[idx] + 3u64
+                    was_freed[idx] = 0u8
+                }
+                last_gen[idx] = id.gen
+                assert Entities.is_alive(es, id)
+                assert Entities.handle(es, idx) == id
+                assert Entities.loc(es, id.index).arch == arch
+                assert Entities.loc(es, id.index).tier == tier
+                live.push(id)
+            }
+        } else if r < 74u32 {
+            // Despawn a live entity (or probe a stale/nil handle)
+            if live.len() > 0u64 {
+                let pick: u64 = pbt_bound_u32(mut rng, live.len().to_u32()).to_u64()
+                let id: EntityId = live[pick]
+                let last_i: u64 = live.len() - 1u64
+                live[pick] = live[last_i]
+                let _pop: EntityId = live.pop() ?? EntityId.nil()
+                assert Entities.despawn(mut es, id)
+                assert !Entities.despawn(mut es, id)
+                assert !Entities.is_alive(es, id)
+                assert EntityId.is_nil(Entities.handle(es, id.index.to_u64()))
+                freed_at[id.index.to_u64()] = frame
+                was_freed[id.index.to_u64()] = 1u8
+                stale.push(id)
+            } else {
+                assert !Entities.despawn(mut es, EntityId.nil())
+            }
+        } else if r < 88u32 {
+            // Query is_alive on random live, stale, nil, and temp handles
+            if live.len() > 0u64 {
+                let pick: u64 = pbt_bound_u32(mut rng, live.len().to_u32()).to_u64()
+                assert Entities.is_alive(es, live[pick])
+            }
+            if stale.len() > 0u64 {
+                let pick: u64 = pbt_bound_u32(mut rng, stale.len().to_u32()).to_u64()
+                let sh: EntityId = stale[pick]
+                assert !Entities.is_alive(es, sh)
+                assert !Entities.despawn(mut es, sh)
+            }
+            assert !Entities.is_alive(es, EntityId.nil())
+            assert !Entities.is_alive(es, make_temp_id(step & 7u32, step))
+        } else {
+            // Advance quarantine frame
+            Entities.advance_frame(mut es)
+            frame += 1u64
+        }
+
+        // Exact conservation invariants every step.
+        assert Entities.alive_count(es).to_u64() == live.len()
+        assert Entities.ready_len(es) + Entities.quarantined_len(es) == Entities.free_len(es)
+        assert Entities.alive_count(es).to_u64() + Entities.free_len(es) + Entities.retired_count(es).to_u64()
+            == Entities.slot_count(es).to_u64()
+
+        step += 1u32
+    }
+
+    // Exhaustive final audit of every live and stale handle ever issued.
+    let li: u64 = 0u64
+    while li < live.len() {
+        assert Entities.is_alive(es, live[li])
+        li += 1u64
+    }
+    let si: u64 = 0u64
+    while si < stale.len() {
+        assert !Entities.is_alive(es, stale[si])
+        si += 1u64
+    }
+}
+
+test "pbt_ecs: generational ABA & model-equivalence (2,000 bounded + 1,000 growing ops, seed=0x9E3779B97F4A7C15)" {
+    let eb: Entities = Entities.bounded(64u32, 2u32)
+    pbt_run_entity_aba(mut eb, 64u64, 2_000u32, 0x9E37_79B9_7F4A_7C15u64, true)
+
+    let eg: Entities = Entities.new(16u32, 0u32)
+    pbt_run_entity_aba(mut eg, 2_048u64, 1_000u32, 0xBF58_476D_1CE4_E5B9u64, false)
+}
+
+priv fn pbt_is_ancestor(h: HierarchyTable, anc: u32, node: u32) -> bool {
+    let cur: u32 = node
+    let steps: u32 = 0u32
+    while cur != SLOT_NIL && steps <= MAX_DEPTH {
+        if cur == anc { return true }
+        cur = h.parent[cur.to_u64()]
+        steps += 1u32
+    }
+    false
+}
+
+priv fn pbt_check_hier_invariants(h: HierarchyTable, cap: u32) {
+    let parented: u32 = 0u32
+    let i: u32 = 0u32
+    while i < cap {
+        if HierarchyTable.is_alive(h, i) {
+            let p: u32 = h.parent[i.to_u64()]
+            if p != SLOT_NIL {
+                parented += 1u32
+                assert p < cap && HierarchyTable.is_alive(h, p)
+            }
+            // Walk to root; must terminate strictly within MAX_DEPTH steps (no cycles).
+            let cur: u32 = i
+            let d: u32 = 0u32
+            while h.parent[cur.to_u64()] != SLOT_NIL {
+                cur = h.parent[cur.to_u64()]
+                d += 1u32
+                assert d < MAX_DEPTH
+            }
+            assert h.depth[i.to_u64()].to_u32() == d
+        }
+        i += 1u32
+    }
+    assert HierarchyTable.total_hier_nodes(h) == parented
+}
+
+priv fn pbt_chain_world(h: HierarchyTable, slot: u32) -> Trs32 {
+    let chain: [u32; 8] = [SLOT_NIL; 8]
+    let len: u32 = 0u32
+    let cur: u32 = slot
+    while cur != SLOT_NIL {
+        assert len < MAX_DEPTH
+        chain[len.to_u64()] = cur
+        len += 1u32
+        cur = h.parent[cur.to_u64()]
+    }
+    let acc: Trs32 = HierarchyTable.get_local(h, chain[(len - 1u32).to_u64()])
+    let k: u32 = len - 1u32
+    while k > 0u32 {
+        k -= 1u32
+        acc = Trs32.compose(acc, HierarchyTable.get_local(h, chain[k.to_u64()]))
+    }
+    acc
+}
+
+test "pbt_ecs: hierarchy acyclicity & dirty-propagation (600 random ops, seed=0xD1B54A32D192ED03)" {
+    let cap: u32 = 32u32
+    let h: HierarchyTable = HierarchyTable.init(cap)
+    let oracle: Vec<Trs32> = Vec.filled<Trs32>(cap.to_u64(), Trs32.identity())
+    let removed: Vec<u32> = Vec.with_capacity<u32>(cap.to_u64())
+    let rng: u64 = 0xD1B5_4A32_D192_ED03u64
+
+    let init_i: u32 = 0u32
+    while init_i < 20u32 {
+        assert HierarchyTable.spawn_root(mut h, init_i, SCENE_TIER_T2, pbt_rand_trs(mut rng))
+        init_i += 1u32
+    }
+
+    let step: u32 = 0u32
+    while step < 600u32 {
+        let op: u32 = pbt_bound_u32(mut rng, 100u32)
+        let a: u32 = pbt_bound_u32(mut rng, cap)
+        let b: u32 = pbt_bound_u32(mut rng, cap)
+
+        if op < 20u32 {
+            if !HierarchyTable.is_alive(h, a) {
+                let tier: u8 = if (step & 1u32) == 0u32 { SCENE_TIER_T1 } else { SCENE_TIER_T2 }
+                assert HierarchyTable.spawn_root(mut h, a, tier, pbt_rand_trs(mut rng))
+            }
+        } else if op < 52u32 {
+            // set_parent (including deliberate self-parent on ~1/8 of calls)
+            let target: u32 = if (step & 7u32) == 0u32 { a } else { b }
+            let a_alive: bool = HierarchyTable.is_alive(h, a)
+            let t_alive: bool = HierarchyTable.is_alive(h, target)
+            let prev_p: u32 = if a_alive { h.parent[a.to_u64()] } else { SLOT_NIL }
+            let would_cycle: bool = a_alive && t_alive && pbt_is_ancestor(h, a, target)
+            let rc: u32 = HierarchyTable.set_parent(mut h, a, target)
+            if !a_alive || !t_alive {
+                assert rc == SCENE_ERR_INVALID_SLOT
+            } else if would_cycle {
+                assert rc == SCENE_ERR_CYCLE
+                assert h.parent[a.to_u64()] == prev_p
+            } else {
+                assert rc == SCENE_ERR_OK || rc == SCENE_ERR_MAX_DEPTH
+                if rc == SCENE_ERR_MAX_DEPTH {
+                    assert h.parent[a.to_u64()] == prev_p
+                } else {
+                    assert h.parent[a.to_u64()] == target
+                }
+            }
+        } else if op < 64u32 {
+            let _ok: bool = HierarchyTable.detach(mut h, a)
+            if HierarchyTable.is_alive(h, a) {
+                assert h.parent[a.to_u64()] == SLOT_NIL
+            }
+        } else if op < 84u32 {
+            if HierarchyTable.is_alive(h, a) {
+                HierarchyTable.set_local(mut h, a, pbt_rand_trs(mut rng))
+            }
+        } else if op < 92u32 {
+            let _orph: u32 = HierarchyTable.despawn_orphan(mut h, a)
+            assert !HierarchyTable.is_alive(h, a)
+        } else {
+            removed.clear()
+            let cnt: u32 = HierarchyTable.despawn_cascade(mut h, a, mut removed)
+            assert cnt.to_u64() == removed.len()
+            assert !HierarchyTable.is_alive(h, a)
+        }
+
+        pbt_check_hier_invariants(h, cap)
+
+        // Propagate and verify finiteness, 0-ULP full-oracle parity, and direct parent-chain product.
+        if (step & 3u32) == 3u32 || step == 599u32 {
+            let _u: u32 = HierarchyTable.propagate(mut h)
+            HierarchyTable.propagate_full_into(h, mut oracle)
+            let s: u32 = 0u32
+            while s < cap {
+                if HierarchyTable.is_alive(h, s) {
+                    let w: Trs32 = HierarchyTable.get_world(h, s)
+                    assert pbt_trs_finite(w)
+                    assert Trs32.bits_eq(w, oracle[s.to_u64()])
+                    let cw: Trs32 = pbt_chain_world(h, s)
+                    assert Trs32.bits_eq(w, cw)
+                }
+                s += 1u32
+            }
+            assert HierarchyTable.propagate(mut h) == 0u32
+        }
+
+        step += 1u32
+    }
+}
+
+priv fn pbt_verify_tag_planes(
+    p0: TagPlane, p1: TagPlane, p2: TagPlane, ref_mask: Vec<u8>, n: u64,
+) {
+    let c0: u64 = 0u64
+    let c1: u64 = 0u64
+    let c2: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let m: u8 = ref_mask[i]
+        let b0: bool = (m & 1u8) != 0u8
+        let b1: bool = (m & 2u8) != 0u8
+        let b2: bool = (m & 4u8) != 0u8
+        assert TagPlane.has(p0, i) == b0
+        assert TagPlane.has(p1, i) == b1
+        assert TagPlane.has(p2, i) == b2
+        if b0 { c0 += 1u64 }
+        if b1 { c1 += 1u64 }
+        if b2 { c2 += 1u64 }
+        i += 1u64
+    }
+    assert TagPlane.len(p0) == c0
+    assert TagPlane.len(p1) == c1
+    assert TagPlane.len(p2) == c2
+
+    // Verify BlockMeta (1024 rows/block) and multi-tag word-level queries (A&B, A|B, A&~C).
+    let blk: u64 = 0u64
+    while blk < 2u64 {
+        let base_w: u64 = blk * 32u64
+        let any0: u32 = 0u32; let all0: u32 = 0u32; let cnt0: u32 = 0u32
+        let w: u64 = 0u64
+        while w < 32u64 {
+            let wi: u64 = base_w + w
+            let rw0: u32 = 0u32; let rw1: u32 = 0u32; let rw2: u32 = 0u32
+            let bit: u64 = 0u64
+            while bit < 32u64 {
+                let m: u8 = ref_mask[wi * 32u64 + bit]
+                let bm: u32 = 1u32 << bit.to_u32()
+                if (m & 1u8) != 0u8 { rw0 = rw0 | bm; cnt0 += 1u32 }
+                if (m & 2u8) != 0u8 { rw1 = rw1 | bm }
+                if (m & 4u8) != 0u8 { rw2 = rw2 | bm }
+                bit += 1u64
+            }
+            let w0: u32 = p0.words[wi]
+            let w1: u32 = p1.words[wi]
+            let w2: u32 = p2.words[wi]
+            assert (w0 & w1) == (rw0 & rw1)
+            assert (w0 | w1) == (rw0 | rw1)
+            assert (w0 & (~w2)) == (rw0 & (~rw2))
+            assert (w0 & w1 & w2) == (rw0 & rw1 & rw2)
+            if rw0 != 0u32 { any0 = any0 | (1u32 << w.to_u32()) }
+            if rw0 == 0xFFFF_FFFFu32 { all0 = all0 | (1u32 << w.to_u32()) }
+            w += 1u64
+        }
+        let bm0: BlockMeta = TagPlane.block_meta(p0, blk)
+        assert bm0.any == any0 && bm0.all == all0 && bm0.count == cnt0
+        assert TagPlane.block_any(p0, blk) == (cnt0 > 0u32)
+        assert TagPlane.block_all(p0, blk) == (cnt0 == 1_024u32)
+        blk += 1u64
+    }
+}
+
+test "pbt_ecs: TagPlane bitset algebra & BlockMeta (1,500 random ops, seed=0xA0761D6478BD642F)" {
+    let n: u64 = 2_048u64
+    let p0: TagPlane = TagPlane.with_capacity(n)
+    let p1: TagPlane = TagPlane.with_capacity(n)
+    let p2: TagPlane = TagPlane.with_capacity(n)
+    let ref_mask: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let rng: u64 = 0xA076_1D64_78BD_642Fu64
+
+    let step: u32 = 0u32
+    while step < 1_500u32 {
+        let op: u32 = pbt_bound_u32(mut rng, 100u32)
+        let tag: u32 = pbt_bound_u32(mut rng, 3u32)
+        let slot: u64 = pbt_bound_u32(mut rng, n.to_u32()).to_u64()
+        let bit: u8 = (1u32 << tag).to_u8()
+
+        if step == 750u32 {
+            // Fill all of block 0 in p0 to exercise BlockMeta.all transition.
+            let k: u64 = 0u64
+            while k < 1_024u64 {
+                let _s: bool = TagPlane.set(mut p0, k)
+                ref_mask[k] = ref_mask[k] | 1u8
+                k += 1u64
+            }
+            assert TagPlane.block_all(p0, 0u64)
+        } else if op < 48u32 {
+            let was: bool = (ref_mask[slot] & bit) != 0u8
+            let changed: bool = if tag == 0u32 {
+                TagPlane.set(mut p0, slot)
+            } else if tag == 1u32 {
+                TagPlane.set(mut p1, slot)
+            } else {
+                TagPlane.set(mut p2, slot)
+            }
+            assert changed == !was
+            ref_mask[slot] = ref_mask[slot] | bit
+        } else if op < 86u32 {
+            let was: bool = (ref_mask[slot] & bit) != 0u8
+            let changed: bool = if tag == 0u32 {
+                TagPlane.clear(mut p0, slot)
+            } else if tag == 1u32 {
+                TagPlane.clear(mut p1, slot)
+            } else {
+                TagPlane.clear(mut p2, slot)
+            }
+            assert changed == was
+            ref_mask[slot] = ref_mask[slot] & (~bit)
+        } else if op < 98u32 {
+            let was: bool = (ref_mask[slot] & bit) != 0u8
+            let got: bool = if tag == 0u32 {
+                TagPlane.has(p0, slot)
+            } else if tag == 1u32 {
+                TagPlane.has(p1, slot)
+            } else {
+                TagPlane.has(p2, slot)
+            }
+            assert got == was
+        } else {
+            if tag == 0u32 { TagPlane.clear_all(mut p0) }
+            else if tag == 1u32 { TagPlane.clear_all(mut p1) }
+            else { TagPlane.clear_all(mut p2) }
+            let k: u64 = 0u64
+            while k < n {
+                ref_mask[k] = ref_mask[k] & (~bit)
+                k += 1u64
+            }
+        }
+
+        if (step % 150u32) == 149u32 {
+            pbt_verify_tag_planes(p0, p1, p2, ref_mask, n)
+        }
+        step += 1u32
+    }
+}
+
+test "pbt_ecs: CmdBuffer multi-lane overflow/clear & DeltaCmd Events invariants (1,000+ ops, seed=0xE7037ED1A0B428DB)" {
+    let cap: u32 = 48u32
+    let es: Entities = Entities.bounded(cap, 0u32)
+    let planes: Vec<TagPlane> = Vec.with_capacity<TagPlane>(2u64)
+    planes.push(TagPlane.with_capacity(cap.to_u64()))
+    planes.push(TagPlane.with_capacity(cap.to_u64()))
+    let col: Column<u32> = Column.with_capacity<u32>(cap.to_u64(), 0u32)
+    let pend: Pending<u32> = Pending.with_capacity<u32>(64u64)
+    let cb: CmdBuffer = CmdBuffer.with_capacity(0u32, 32u64, 32u64, 32u64, 32u64)
+    let cb_aux: CmdBuffer = CmdBuffer.with_capacity(7u32, 16u64, 16u64, 16u64, 16u64)
+    let rng: u64 = 0xE703_7ED1_A0B4_28DBu64
+    let known: Vec<EntityId> = Vec.with_capacity<EntityId>(64u64)
+
+    let frame: u32 = 1u32
+    while frame <= 80u32 {
+        let temps: Vec<EntityId> = Vec.with_capacity<EntityId>(24u64)
+        let n_ops: u32 = 8u32 + pbt_bound_u32(mut rng, 16u32)
+        let k: u32 = 0u32
+        while k < n_ops {
+            let op: u32 = pbt_bound_u32(mut rng, 10u32)
+            if op < 4u32 {
+                let lane: u32 = pbt_bound_u32(mut rng, 7u32) // 0..6 (lane 7 reserved for cb_aux)
+                let tid: EntityId = CmdBuffer.spawn_on_lane(mut cb, lane, 1u16, TIER_T2_FLAT)
+                assert is_temp_id(tid) && temp_id_lane(tid) == lane
+                temps.push(tid)
+                Pending.set<u32>(mut pend, tid, frame * 100u32 + k)
+            } else if op == 4u32 {
+                let tid: EntityId = CmdBuffer.spawn(mut cb_aux)
+                assert is_temp_id(tid) && temp_id_lane(tid) == 7u32
+                CmdBuffer.set_tag(mut cb_aux, tid, (k & 1u32).to_u16())
+                temps.push(tid)
+            } else if op < 7u32 && temps.len() > 0u64 {
+                let t: EntityId = temps[pbt_bound_u32(mut rng, temps.len().to_u32()).to_u64()]
+                if (k & 1u32) == 0u32 { CmdBuffer.set_tag(mut cb, t, 0u16) }
+                else { CmdBuffer.clear_tag(mut cb, t, 0u16) }
+            } else if op == 7u32 && temps.len() >= 2u64 {
+                let ta: EntityId = temps[pbt_bound_u32(mut rng, temps.len().to_u32()).to_u64()]
+                let tb: EntityId = temps[pbt_bound_u32(mut rng, temps.len().to_u32()).to_u64()]
+                CmdBuffer.set_parent(mut cb, ta, tb)
+            } else if op == 8u32 && temps.len() > 0u64 {
+                let t: EntityId = temps[pbt_bound_u32(mut rng, temps.len().to_u32()).to_u64()]
+                CmdBuffer.despawn_at_depth(mut cb, t, pbt_bound_u32(mut rng, MAX_DEPTH))
+            } else if known.len() > 0u64 {
+                let e: EntityId = known[pbt_bound_u32(mut rng, known.len().to_u32()).to_u64()]
+                CmdBuffer.despawn_at_depth(mut cb, e, pbt_bound_u32(mut rng, MAX_DEPTH))
+            }
+            k += 1u32
+        }
+
+        CmdBuffer.merge_from(mut cb, mut cb_aux)
+        assert cb_aux.spawns.len() == 0u64 && cb_aux.tags.len() == 0u64
+
+        if (frame % 17u32) == 0u32 {
+            // Discard entire batch via clear(); verify zero residual state.
+            CmdBuffer.clear(mut cb)
+            Pending.clear<u32>(mut pend)
+            assert cb.spawns.len() == 0u64 && cb.tags.len() == 0u64
+            assert cb.rels.len() == 0u64 && cb.despawns.len() == 0u64
+            assert !cb.remapped
+            if temps.len() > 0u64 {
+                assert EntityId.is_nil(CmdBuffer.resolve(cb, temps[0u64]))
+            }
+        } else {
+            let before: u32 = Entities.alive_count(es)
+            let sp_n: u32 = CmdBuffer.phase1_spawn(mut cb, mut es)
+            let ti: u64 = 0u64
+            while ti < temps.len() {
+                let r: EntityId = CmdBuffer.resolve(cb, temps[ti])
+                if !EntityId.is_nil(r) {
+                    assert !EntityId.is_temp(r) && r.index < cap
+                    if known.len() < 128u64 { known.push(r) }
+                    else { known[(frame.to_u64() + ti) & 127u64] = r }
+                }
+                ti += 1u64
+            }
+            let _tg: u32 = CmdBuffer.phase2_tags(cb, es, mut planes)
+            let _c3: u32 = CmdBuffer.phase3_column<u32>(cb, es, mut pend, mut col, frame)
+            let _rl: u32 = CmdBuffer.phase4_relations(cb, es) { rc =>
+                assert !EntityId.is_temp(rc.a) && !EntityId.is_temp(rc.b)
+                assert rc.a.index < cap && rc.b.index < cap
+            }
+            let ds_n: u32 = CmdBuffer.phase5_despawn(mut cb, mut es)
+            let after: u32 = Entities.alive_count(es)
+            assert after <= cap
+            assert before + sp_n == after + ds_n
+            assert Pending.is_empty<u32>(pend)
+            assert cb.spawns.len() == 0u64 && cb.despawns.len() == 0u64
+        }
+
+        Entities.advance_frame(mut es)
+        frame += 1u32
+    }
+
+    // DeltaCmd double-buffered Events + bounded HORDE_MAX_DELTAS ring/batch wrap & clear.
+    let ev: Events<DeltaCmd> = Events.with_capacity<DeltaCmd>(64u64)
+    let exp_curr: u64 = 0u64
+    let exp_prev: u64 = 0u64
+    let ring_count: u32 = 0u32
+    let ring_head: u32 = 0u32
+    let dstep: u32 = 0u32
+    while dstep < 1_000u32 {
+        let op: u32 = pbt_bound_u32(mut rng, 10u32)
+        if op < 7u32 {
+            let dc: DeltaCmd = DeltaCmd {
+                op: pbt_bound_u32(mut rng, 9u32),
+                slot: dstep,
+                gen: 1u32 + (dstep & 15u32),
+                arg: 0u32,
+                px: 0.0f32, py: 0.0f32, pz: 0.0f32, pw: 1.0f32,
+            }
+            Events.emit<DeltaCmd>(mut ev, dc)
+            exp_curr += 1u64
+            let idx: u32 = (ring_head + ring_count) & (HORDE_MAX_DELTAS - 1u32)
+            assert idx < HORDE_MAX_DELTAS
+            if ring_count < HORDE_MAX_DELTAS { ring_count += 1u32 }
+            else { ring_head = (ring_head + 1u32) & (HORDE_MAX_DELTAS - 1u32) }
+        } else if op < 9u32 {
+            Events.swap<DeltaCmd>(mut ev)
+            exp_prev = exp_curr
+            exp_curr = 0u64
+        } else {
+            Events.clear<DeltaCmd>(mut ev)
+            exp_curr = 0u64
+            exp_prev = 0u64
+            ring_count = 0u32
+            ring_head = 0u32
+        }
+        assert Events.curr_len<DeltaCmd>(ev) == exp_curr
+        assert Events.prev_len<DeltaCmd>(ev) == exp_prev
+        assert ring_count <= HORDE_MAX_DELTAS && ring_head < HORDE_MAX_DELTAS
+        dstep += 1u32
+    }
+}
+
+test "pbt_ecs: Sparse & Column model-equivalence across pages (1,200 random ops, seed=0x8EBC6AF09C88C6E3)" {
+    let dom: u64 = 12_500u64
+    let sentinel: u32 = 0xFFFF_FFFFu32
+    let sp: Sparse<u32> = Sparse.new<u32>()
+    let col: Column<u32> = Column.with_capacity<u32>(dom, 0u32)
+    let ref_v: Vec<u32> = Vec.filled<u32>(dom, sentinel)
+    let ref_len: u64 = 0u64
+    let rng: u64 = 0x8EBC_6AF0_9C88_C6E3u64
+
+    let step: u32 = 1u32
+    while step <= 1_200u32 {
+        let op: u32 = pbt_bound_u32(mut rng, 100u32)
+        // Concentrate on 3 small windows spanning 3 distinct 4096-slot pages/occ words.
+        let page: u32 = pbt_bound_u32(mut rng, 3u32)
+        let off: u32 = pbt_bound_u32(mut rng, 64u32)
+        let slot: u32 = page * 4_096u32 + off
+        let s64: u64 = slot.to_u64()
+
+        if op < 52u32 {
+            let val: u32 = pbt_next_u32(mut rng) & 0x7FFF_FFFFu32
+            let was: bool = ref_v[s64] != sentinel
+            assert Sparse.set<u32>(mut sp, slot, val) == !was
+            assert Column.set<u32>(mut col, s64, val, step) == !was
+            if !was { ref_len += 1u64 }
+            ref_v[s64] = val
+        } else if op < 85u32 {
+            let was: bool = ref_v[s64] != sentinel
+            assert Sparse.remove<u32>(mut sp, slot) == was
+            assert Column.remove<u32>(mut col, s64, step) == was
+            if was { ref_len -= 1u64 }
+            ref_v[s64] = sentinel
+        } else if op < 98u32 {
+            let was: bool = ref_v[s64] != sentinel
+            assert Sparse.has<u32>(sp, slot) == was
+            assert Column.present<u32>(col, s64) == was
+            if was {
+                let row: u32 = Sparse.row_of<u32>(sp, slot)
+                assert Sparse.slot_at<u32>(sp, row.to_u64()) == s64
+                assert sp.vals[row.to_u64()] == ref_v[s64]
+                assert col.vals[s64] == ref_v[s64]
+            }
+        } else {
+            Sparse.clear<u32>(mut sp)
+            Column.clear<u32>(mut col)
+            let p: u32 = 0u32
+            while p < 3u32 {
+                let o: u32 = 0u32
+                while o < 64u32 {
+                    ref_v[(p * 4_096u32 + o).to_u64()] = sentinel
+                    o += 1u32
+                }
+                p += 1u32
+            }
+            ref_len = 0u64
+        }
+
+        assert Sparse.len<u32>(sp) == ref_len
+        assert Column.len<u32>(col) == ref_len
+        step += 1u32
+    }
+}
