@@ -1,6 +1,14 @@
-# SUNSTRING (`bow` v10 — GOLD MASTER)
+# SUNSTRING (`bow` v11)
 
 A native 120 FPS first-person alpine-valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
+
+## What's in v11 (Visual MSL Shader Graph, 12 Feats, Live Bow Tuner FFI, 3 Difficulties, PR7 — 46 Editor Modules, 35 Blender Assets)
+
+- **Visual MSL 3.2 Shader Graph (`ed_shader_graph`):** Node-based PBR surface graph inside `VFX → Graph` (`Cmd+K` → *Visual Shader Graph (MSL)*, `--editor-shot shader_graph`) with 21 node types, 4 presets (*Molten Obsidian*, *Gilded Alabaster*, *Eclipse Corona*, *Mossy Limestone*), type-colored cubic-Bezier wires, cycle rejection, live 64×64 preview swatch, MSL 3.2 emission + optional `xcrun` syntax check, and JSON/`.metal` export.
+- **12 *SUNSTRING* Feats & Lifetime Run-Stats Ledger (`ed_feats`):** Dark-obsidian & antique-gold folio with SDF medallions, 12 tracked feats, lifetime stats (freed, arrows loosed, crits, shrines, best time, best grade), FIFO golden-hour unlock toasts (suppressed in `--shot`/`--editor-shot`/`--bench`), and atomic JSON persistence at `~/Library/Application Support/bow/feats.json` (`auto_persist = false` in headless/shot mode). Press `Shift+J` in Play mode (leaving `K` for 2-faction army clash) or `Cmd+K` → *Feats & Achievements* (`--editor-shot feats`). Wired into `ed_core_should_lock_cursor()` and the topmost-first `Esc` chain (`palette → shortcuts → settings → feats → codex → tacmap → photo`).
+- **6 New `bow_core` v11 FFI Calls & 3 Difficulty Presets:** Wired `bow_v6_set_relic_found` (fixes `P1-6`), `bow_v6_set_shrine_lit` (both `1` and `0`), `bow_ed_set_arrow_tuning` & `bow_ed_reset_arrow_tuning` (from `ed_ws_lab_get_bow_tuner()`'s `on_apply` callback as exact ratios vs *Balanced* = `1.0` identity), and `bow_v6_set_difficulty` / `bow_v6_get_difficulty` (*Story* `0.55×` dmg, *Watcher* `1.0×`, *Eclipse* `1.5×` dmg & score) in `ed_settings` → *Controls*.
+- **PR7 Landmarks (35 Blender Assets, 99 Placed Ruins):** Added `oathwood_bow_shrine` (2), `dawn_war_tent` (2), `ancient_bridge_pylon` (4), and `eclipse_monolith_gate` (2) — bringing the repo to **35** `.blend`/`.glb` assets (8 rigged `.cjson` creatures + 27 `.pjson` props, 0 blue vertices) and **46** `ed_*.{c,m}` editor modules.
+- **v11 QA & 1080p Horde Bench:** `blood test --release`: **93/93** (`vfx_core` 12, `ecs_core` 21, `bow_core` 60); `validate_all_assets.py`: **123/123 PASS** (0 blue verts); `test_glb_roundtrip.py`: **35/35 PASS**; `e2e_playtest.py --with-editor`: **26/26 PASS**; `verify_editor.sh --require-shots`: **PASS** (11/11 shots, 8/8 BCR1 `max|dM|=0`); `MTL_DEBUG_LAYER=1` on `shader_graph` & `feats`: **0 errors, 0 overlaps/clips**; `Sunstring.app` packaged, Finder-launched from `cwd="/"`, and `codesign --verify --deep --strict` clean. 1080p `--bench-horde` (30f): `0` **131.7 fps** (7.595 ms), `5k` **116.8 fps**, `20k` **103.4 fps**, `50k` **86.5 fps**, `100k` **68.0 fps** (14.715 ms, 352.2 MB VRAM).
 
 ## What's in v10 GOLD MASTER (44 Editor Modules, 31 Blender Assets, P0/P1 Audit Fixes, Standalone `Sunstring.app`)
 

@@ -70,6 +70,14 @@ typedef enum : uint8_t {
     ED_POPUP_COUNT = 3u
 } EdPopupMode;
 
+/* Matches bow_core BOW_DIFF_* (0=Story, 1=Watcher [default], 2=Eclipse). */
+enum : uint32_t {
+    ED_DIFF_STORY   = 0u,
+    ED_DIFF_WATCHER = 1u,
+    ED_DIFF_ECLIPSE = 2u,
+    ED_DIFF_COUNT   = 3u
+};
+
 typedef enum : uint8_t {
     ED_SET_TAB_GRAPHICS = 0u,
     ED_SET_TAB_CONTROLS = 1u,
@@ -133,6 +141,7 @@ typedef struct EdSettings {
     float           budget_q;          /* [0.25, 1.0] used when budget_q_lock is true */
 
     /* Controls */
+    uint32_t        difficulty;        /* 0=Story, 1=Watcher (default), 2=Eclipse */
     float           mouse_sens;        /* [0.2, 3.0] */
     float           base_fov_deg;      /* [55.0, 95.0] */
     float           head_bob_scale;    /* [0.0, 1.5] */

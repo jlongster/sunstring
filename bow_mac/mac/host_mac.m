@@ -32,8 +32,10 @@
 #include "ed_terrain.h"
 #include "ed_replay.h"
 #include "ed_audio_viz.h"
+#include "ed_bow_tuner.h"
 
 extern EdAudioViz *ed_ws_story_get_audio_viz(void);
+extern EdBowTuner *ed_ws_lab_get_bow_tuner(void);
 extern bool ed_camseq_record_audio_f32(const float *interleaved_lr, uint32_t frames);
 
 /* Lock-free SPSC ring (RT audio IO thread -> main thread) for CamSeq MP4 WAV audio. */
@@ -141,7 +143,7 @@ _Static_assert(sizeof(BowFrame) <= BOW_FRAME_STRIDE && (BOW_FRAME_STRIDE % 256u)
 #define BOW_ORB_STRIDE ((uint32_t)(BOW_MAX_ORBS * sizeof(BowOrb)))
 #define BOW_WEATHER_MOTE_COUNT 16384u
 #define BOW_ALLY_VOLLEY_COUNT 384u
-#define BOW_RUIN_KIND_COUNT 20u
+#define BOW_RUIN_KIND_COUNT 24u
 #define BOW_RUIN_MAX_INST 12u
 #define BOW_MAX_SCRIPT_KEYS 256u
 
@@ -188,6 +190,10 @@ enum {
     RUIN_RIFT_RIBCAGE_ARCH      = 17u,
     RUIN_RUINED_COLONNADE       = 18u,
     RUIN_SUN_ALTAR_DAIS         = 19u,
+    RUIN_OATHWOOD_BOW_SHRINE    = 20u,
+    RUIN_DAWN_WAR_TENT          = 21u,
+    RUIN_ANCIENT_BRIDGE_PYLON   = 22u,
+    RUIN_ECLIPSE_MONOLITH_GATE  = 23u,
 };
 
 typedef struct WbBeamParams {
@@ -1493,6 +1499,9 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
     BowFrame _edLastFrame;
     EdCursorHint _edLastCursorHint;
     uint64_t _edFrameCounter;
+    BOOL _featPrevValid;
+    uint32_t _featPrevFreed, _featPrevKills;
+    uint32_t _featPrevShrinesMask, _featPrevRelicsMask, _featPrevMode;
     EdReplay _edCliReplay;
     BOOL _edCliReplayActive, _edCliRecordActive, _edPendingCancelDraw;
     uint32_t _edLastSlot;
@@ -2307,6 +2316,10 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
         @"assets/props_ruins/rift_ribcage_arch.pjson",
         @"assets/props_ruins/ruined_colonnade.pjson",
         @"assets/props_ruins/sun_altar_dais.pjson",
+        @"assets/props_ruins/oathwood_bow_shrine.pjson",
+        @"assets/props_ruins/dawn_war_tent.pjson",
+        @"assets/props_ruins/ancient_bridge_pylon.pjson",
+        @"assets/props_ruins/eclipse_monolith_gate.pjson",
     };
     WbHeroPropVert *rv[BOW_RUIN_KIND_COUNT] = {0};
     uint32_t *ri[BOW_RUIN_KIND_COUNT] = {0};
@@ -2699,6 +2712,71 @@ static void ed_default_studio_stage(const float vp[16], EdLabStageGpu *outStage,
         };
     }
     _ruinInstCount[RUIN_SUN_ALTAR_DAIS] = 2u;
+
+    /* 21. Oathwood Bow Shrines (2): sacred reliquaries at southern overlook & west Mirror Tarn (sink 0.08 m). */
+    const float bowShrines[2][4] = {
+        {   6.8f,  37.2f, -2.01f, 1.00f }, /* overlook east, facing spawn (0, 34) */
+        { -28.0f,   7.5f,  2.24f, 1.00f }, /* west Mirror Tarn sanctuary, facing Tarn (-11, -6) */
+    };
+    for (uint32_t i = 0u; i < 2u; i++) {
+        float x = bowShrines[i][0], z = bowShrines[i][1];
+        _ruinInst[RUIN_OATHWOOD_BOW_SHRINE][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.08f, .pz = z, .scale = bowShrines[i][3],
+            .yaw = bowShrines[i][2], .purity = 0.94f, .pulse = 0.14f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = WB_PROP_FLAG_ACTIVE, .seed = 2100u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_OATHWOOD_BOW_SHRINE] = 2u;
+
+    /* 22. Dawn War Tents (2): royal-crimson & ivory command tents flanking southern camp
+     *     (z in [30, 44], |x| in [11, 24], local +Z front opening facing inward toward (0, 34), sink 0.12 m). */
+    const float warTents[2][4] = {
+        { -19.5f,  39.0f,  1.82f, 1.00f }, /* west camp, atan2(19.5, -5.0) */
+        {  16.0f,  42.5f, -2.06f, 1.00f }, /* east camp, atan2(-16.0, -8.5) */
+    };
+    for (uint32_t i = 0u; i < 2u; i++) {
+        float x = warTents[i][0], z = warTents[i][1];
+        _ruinInst[RUIN_DAWN_WAR_TENT][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.12f, .pz = z, .scale = warTents[i][3],
+            .yaw = warTents[i][2], .purity = 0.92f, .pulse = 0.06f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = 0u, .seed = 2200u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_DAWN_WAR_TENT] = 2u;
+
+    /* 23. Ancient Bridge Pylons (4): astrolabe-lantern sentinels flanking Meridian Arch approach
+     *     & mid-valley trail (sink 0.12 m). */
+    const float bridgePylons[4][4] = {
+        { -12.5f, -42.0f,  0.25f, 1.00f }, /* Meridian Arch approach west */
+        {  13.0f, -42.0f, -0.25f, 1.00f }, /* Meridian Arch approach east */
+        {  -5.8f, -28.5f,  0.25f, 1.00f }, /* mid-north valley trail west */
+        {  11.5f,  -4.0f, -0.40f, 1.00f }, /* mid-valley trail east (near Span B) */
+    };
+    for (uint32_t i = 0u; i < 4u; i++) {
+        float x = bridgePylons[i][0], z = bridgePylons[i][1];
+        _ruinInst[RUIN_ANCIENT_BRIDGE_PYLON][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.12f, .pz = z, .scale = bridgePylons[i][3],
+            .yaw = bridgePylons[i][2], .purity = 0.88f, .pulse = 0.16f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = WB_PROP_FLAG_ACTIVE, .seed = 2300u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_ANCIENT_BRIDGE_PYLON] = 4u;
+
+    /* 24. Eclipse Monolith Gates (2): 7.2x6.8x2.4 m twin-fang obsidian gates (4.07 m clear passage)
+     *     framing the far-north NW & NE Rift sanctum (z in [-72, -52], |x| >= 15, sink 0.22 m). */
+    const float eclipseGates[2][4] = {
+        { -24.0f, -66.0f,  0.93f, 1.00f }, /* NW Rift sanctum, facing (0, -48) */
+        {  24.0f, -66.0f, -0.93f, 1.00f }, /* NE Rift sanctum, facing (0, -48) */
+    };
+    for (uint32_t i = 0u; i < 2u; i++) {
+        float x = eclipseGates[i][0], z = eclipseGates[i][1];
+        _ruinInst[RUIN_ECLIPSE_MONOLITH_GATE][i] = (WbHeroPropInst){
+            .px = x, .py = bow_terrain_height(x, z) - 0.22f, .pz = z, .scale = eclipseGates[i][3],
+            .yaw = eclipseGates[i][2], .purity = 0.0f, .pulse = 0.35f, .pivot_y = 0.0f,
+            .kind = WB_PROP_KIND_MONOLITH, .flags = WB_PROP_FLAG_ACTIVE, .seed = 2400u + i, .pad0 = 0u,
+        };
+    }
+    _ruinInstCount[RUIN_ECLIPSE_MONOLITH_GATE] = 2u;
     return YES;
 }
 
@@ -3469,8 +3547,8 @@ static uint32_t ed_story_get_shrine_mask(void *u) {
 }
 static void ed_story_set_shrine_lit(void *u, uint32_t idx, bool lit) {
     BowRunner *r = ed_runner(u);
-    if (r->_world && lit && idx < BOW_MAX_SHRINES) {
-        (void)bow_v6_purify_shrine(r->_world, idx);
+    if (r && r->_world && idx < BOW_MAX_SHRINES) {
+        (void)bow_v6_set_shrine_lit(r->_world, idx, lit ? 1u : 0u);
     }
 }
 static uint32_t ed_story_get_relic_mask(void *u, uint32_t *out_total) {
@@ -3480,7 +3558,10 @@ static uint32_t ed_story_get_relic_mask(void *u, uint32_t *out_total) {
     return r->_slotHud[s].relics_mask;
 }
 static void ed_story_set_relic_found(void *u, uint32_t idx, bool found) {
-    (void)u; (void)idx; (void)found;
+    BowRunner *r = ed_runner(u);
+    if (r && r->_world && idx < BOW_MAX_RELICS) {
+        (void)bow_v6_set_relic_found(r->_world, idx, found ? 1u : 0u);
+    }
 }
 static void ed_story_trigger_cheat(void *u, uint32_t cheat_id, float val) {
     BowRunner *r = ed_runner(u);
@@ -3560,6 +3641,63 @@ static void ed_cb_apply_settings(const EdSettings *s, uint32_t act_mask, void *u
     }
     if (r->_layer && (act_mask & (ED_SET_ACT_GRAPHICS | ED_SET_ACT_RELOADED | ED_SET_ACT_RESET)) != 0u) {
         r->_layer.displaySyncEnabled = s->vsync ? YES : NO;
+    }
+    if (r->_world && (act_mask & (ED_SET_ACT_CONTROLS | ED_SET_ACT_RELOADED | ED_SET_ACT_RESET)) != 0u) {
+        uint32_t want = (s->difficulty < ED_DIFF_COUNT) ? s->difficulty : ED_DIFF_WATCHER;
+        if (bow_v6_get_difficulty(r->_world) != want) {
+            (void)bow_v6_set_difficulty(r->_world, want);
+        }
+        r->_liveSet.difficulty = bow_v6_get_difficulty(r->_world);
+    }
+}
+
+static float bow_tune_ratio(float cur, float base) {
+    if (!isfinite(cur) || !isfinite(base)) return 1.0f;
+    if (base <= 1e-4f) {
+        return (cur <= 1e-4f) ? 1.0f : clampf_bow(1.0f + cur, 0.1f, 5.0f);
+    }
+    if (cur == base) return 1.0f;
+    return clampf_bow(cur / base, 0.1f, 5.0f);
+}
+
+static void ed_cb_apply_bow_tuning(const EdBowTuningSet *tuning,
+                                   uint32_t changed_arrow_mask,
+                                   void *u) {
+    BowRunner *r = ed_runner(u);
+    if (!r || !r->_world || !tuning) return;
+    EdBowTuningSet bal;
+    ed_bow_tuning_fill_preset(&bal, ED_BOW_PRESET_BALANCED);
+    float baseGravRatio = bow_tune_ratio(tuning->base_gravity, bal.base_gravity);
+    bool allIdentity = true;
+    float scales[ED_BOW_ARROW_COUNT][6];
+    for (uint32_t i = 0u; i < ED_BOW_ARROW_COUNT; i++) {
+        const EdArrowTuning *c = &tuning->arrows[i];
+        const EdArrowTuning *b = &bal.arrows[i];
+        float sp = bow_tune_ratio(c->max_speed_mps, b->max_speed_mps);
+        float gr = (baseGravRatio == 1.0f)
+            ? bow_tune_ratio(c->gravity_scale, b->gravity_scale)
+            : clampf_bow(bow_tune_ratio(c->gravity_scale, b->gravity_scale) * baseGravRatio, 0.1f, 5.0f);
+        float dm = bow_tune_ratio(c->base_damage, b->base_damage);
+        float ao = bow_tune_ratio(c->aoe_radius_m, b->aoe_radius_m);
+        float cd = bow_tune_ratio(c->cooldown_s, b->cooldown_s);
+        float dr = bow_tune_ratio(c->draw_time_s, b->draw_time_s);
+        scales[i][0] = sp; scales[i][1] = gr; scales[i][2] = dm;
+        scales[i][3] = ao; scales[i][4] = cd; scales[i][5] = dr;
+        if (sp != 1.0f || gr != 1.0f || dm != 1.0f || ao != 1.0f || cd != 1.0f || dr != 1.0f) {
+            allIdentity = false;
+        }
+    }
+    if (allIdentity) {
+        (void)bow_ed_reset_arrow_tuning(r->_world);
+        return;
+    }
+    uint32_t mask = (changed_arrow_mask & BOW_ARROW_MASK_ALL);
+    if (mask == 0u) mask = BOW_ARROW_MASK_ALL;
+    for (uint32_t i = 0u; i < ED_BOW_ARROW_COUNT; i++) {
+        if ((mask & (1u << i)) == 0u) continue;
+        (void)bow_ed_set_arrow_tuning(r->_world, i,
+                                      scales[i][0], scales[i][1], scales[i][2],
+                                      scales[i][3], scales[i][4], scales[i][5]);
     }
 }
 
@@ -4372,6 +4510,18 @@ static bool ed_con_stats(void *u, EdConsole *con) {
                                  ED_SET_ACT_CONTROLS | ED_SET_ACT_AUDIO |
                                  ED_SET_ACT_EDITOR, u);
         }
+        EdBowTuner *bt = ed_ws_lab_get_bow_tuner();
+        if (bt) {
+            ed_bow_tuner_set_apply_cb(bt, ed_cb_apply_bow_tuning, u);
+        }
+        EdFeats *ft = ed_core_feats();
+        if (ft) {
+            BOOL quiet = (_headless || _shotPath != nil || _editorShotTarget != nil ||
+                          _cfg.bench != 0u || _benchHordeCsv != nil);
+            ft->auto_persist = !quiet;
+            ft->suppress_toasts = quiet ? true : false;
+            if (quiet) ed_feats_clear_toasts(ft);
+        }
     }
 
     /* Seed initial document props/platforms/arch_specs if empty. */
@@ -4947,6 +5097,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     memset(&_slotAudioFrame[slot], 0, sizeof(BowAudioFrame));
     uint32_t nAe = MIN(bow_v6_fill_audio(_world, &_slotAudioFrame[slot], _slotAudioEvts[slot], BOW_MAX_AUDIO_EVENTS),
                        BOW_MAX_AUDIO_EVENTS);
+    const uint32_t nAeSim = nAe;
     for (uint32_t pi = 0u; pi < _pendingSfxCount && nAe < BOW_MAX_AUDIO_EVENTS; pi++) {
         _slotAudioEvts[slot][nAe++] = _pendingSfx[pi];
     }
@@ -4957,6 +5108,82 @@ static bool ed_con_stats(void *u, EdConsole *con) {
     _slotAudioEvtCount[slot] = nAe;
     if (_audio && !_recording && !_headless) {
         audio_mac_submit(_audio, &_slotAudioFrame[slot], _slotAudioEvts[slot], nAe);
+    }
+    if (_edReady && _editorShotTarget == nil) {
+        EdFeats *ft = ed_core_feats();
+        const BowHudState *fh = &_slotHud[slot];
+        if (ft) {
+            BOOL quiet = (_headless || _shotPath != nil || _cfg.bench != 0u || _benchHordeCsv != nil);
+            if (quiet) {
+                ft->auto_persist = false;
+                ft->suppress_toasts = true;
+            }
+            if (!_featPrevValid) {
+                _featPrevFreed       = fh->freed_count;
+                _featPrevKills       = frame->kills;
+                _featPrevShrinesMask = fh->shrines_lit_mask;
+                _featPrevRelicsMask  = fh->relics_mask;
+                _featPrevMode        = _curMode;
+                _featPrevValid       = YES;
+            }
+            BOOL inPlay = !edInEdit &&
+                          (_curMode == BOW_MODE_STORY || _curMode == BOW_MODE_SANDBOX ||
+                           _curMode == BOW_MODE_VICTORY);
+            if (inPlay) {
+                uint32_t arrows = 0u, crits = 0u;
+                for (uint32_t ai = 0u; ai < nAeSim; ai++) {
+                    uint32_t cue = _slotAudioEvts[slot][ai].cue_id;
+                    if (cue == SFX_BOW_LOOSE) arrows++;
+                    else if (cue == SFX_CRIT_PING) crits++;
+                    else if (cue == SFX_SOLAR_COLLAPSE) ed_feats_record_combo(ft, true);
+                    else if (cue == SFX_COMBO_GEN) ed_feats_record_combo(ft, false);
+                }
+                if (arrows > 0u) ed_feats_record_arrow(ft, arrows);
+                if (crits > 0u) ed_feats_record_crit(ft, crits);
+
+                uint32_t freedDelta = (fh->freed_count > _featPrevFreed) ? (fh->freed_count - _featPrevFreed) : 0u;
+                uint32_t killDelta  = (frame->kills > _featPrevKills) ? (frame->kills - _featPrevKills) : 0u;
+                if (freedDelta > 0u) ed_feats_record_freed(ft, freedDelta);
+                if (freedDelta > 0u || killDelta > 0u) {
+                    bool fromTower = ((frame->flags & FLAG_ON_PLATFORM) != 0u) &&
+                                     (frame->player_y > bow_terrain_height(frame->player_x, frame->player_z) + 2.5f);
+                    bool midairFocus = ((frame->flags & FLAG_GROUNDED) == 0u) &&
+                                       ((frame->flags & FLAG_GOD_MODE) == 0u) &&
+                                       (fh->focus_time_blend > 0.25f);
+                    ed_feats_record_kill(ft, fromTower, midairFocus);
+                }
+
+                uint32_t litMask = fh->shrines_lit_mask;
+                uint32_t newLit  = (uint32_t)__builtin_popcount(litMask & ~_featPrevShrinesMask);
+                if (litMask != _featPrevShrinesMask || newLit > 0u) {
+                    ed_feats_record_shrine(ft, (uint32_t)__builtin_popcount(litMask), newLit);
+                }
+                if (fh->relics_mask != _featPrevRelicsMask) {
+                    ed_feats_record_relics(ft, (uint32_t)__builtin_popcount(fh->relics_mask));
+                }
+                uint32_t allies = MAX(fh->ally_count, _slotAudioFrame[slot].ally_alive);
+                if (allies > 0u) ed_feats_record_allies(ft, allies);
+
+                if (_curMode == BOW_MODE_VICTORY && _featPrevMode != BOW_MODE_VICTORY) {
+                    const char *gs = "";
+                    switch (fh->grade) {
+                        case BOW_GRADE_S: gs = "S"; break;
+                        case BOW_GRADE_A: gs = "A"; break;
+                        case BOW_GRADE_B: gs = "B"; break;
+                        case BOW_GRADE_C: gs = "C"; break;
+                        default: break;
+                    }
+                    uint32_t diff = _world ? bow_v6_get_difficulty(_world)
+                                           : (_hasLiveSet ? _liveSet.difficulty : ED_DIFF_WATCHER);
+                    ed_feats_record_victory(ft, (double)fh->elapsed_s, gs, diff == ED_DIFF_ECLIPSE);
+                }
+            }
+            _featPrevFreed       = fh->freed_count;
+            _featPrevKills       = frame->kills;
+            _featPrevShrinesMask = fh->shrines_lit_mask;
+            _featPrevRelicsMask  = fh->relics_mask;
+            _featPrevMode        = _curMode;
+        }
     }
     if (edInEdit && _edHasMoodOverride) {
         BowMood *bm = &_slotMood[slot];
@@ -6024,6 +6251,7 @@ static bool ed_con_stats(void *u, EdConsole *con) {
                         ed_core_is_tactical_map_open() ||
                         ed_core_is_settings_open() ||
                         ed_core_is_codex_open() ||
+                        ed_core_is_feats_open() ||
                         ed_core_get_capture().want_mouse ||
                         ed_pie_is_active() ||
                         (ed_core_get_audit().prim_count > 0u) ||

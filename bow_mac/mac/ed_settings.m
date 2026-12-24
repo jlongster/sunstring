@@ -50,6 +50,14 @@ static const char *const k_popup_keys[ED_POPUP_COUNT] = {
     "crits", "all", "off"
 };
 
+static const char *const k_diff_labels[ED_DIFF_COUNT] = {
+    "Story", "Watcher", "Eclipse"
+};
+
+static const char *const k_diff_keys[ED_DIFF_COUNT] = {
+    "story", "watcher", "eclipse"
+};
+
 static const float k_snap_steps[5] = { 0.25f, 0.5f, 1.0f, 2.0f, 4.0f };
 static const char *const k_snap_labels[5] = { "0.25 m", "0.5 m", "1.0 m", "2.0 m", "4.0 m" };
 
@@ -286,6 +294,7 @@ void ed_settings_defaults(EdSettings *s) {
     s->vsync = true;
 
     /* Controls */
+    s->difficulty          = ED_DIFF_WATCHER;
     s->mouse_sens          = 1.0f;
     s->base_fov_deg        = 72.0f;
     s->head_bob_scale      = 1.0f;
@@ -320,6 +329,7 @@ void ed_settings_sanitize(EdSettings *s) {
     s->schema = ED_SETTINGS_SCHEMA;
     if ((uint32_t)s->quality >= ED_QUAL_COUNT) s->quality = ED_QUAL_BALANCED;
     if ((uint32_t)s->internal_res >= ED_RES_COUNT) s->internal_res = ED_RES_1080P;
+    if (s->difficulty >= ED_DIFF_COUNT) s->difficulty = ED_DIFF_WATCHER;
     if ((uint32_t)s->damage_popups >= ED_POPUP_COUNT) s->damage_popups = ED_POPUP_CRITS;
 
     s->budget_q           = st_clampf(s->budget_q, ED_SET_BUDGET_Q_MIN, ED_SET_BUDGET_Q_MAX, 0.85f);
@@ -562,6 +572,8 @@ bool ed_settings_load(EdSettingsState *st, const char *path_or_null) {
 
         NSDictionary *ctrl = [root[@"controls"] isKindOfClass:[NSDictionary class]] ? root[@"controls"] : nil;
         if (ctrl) {
+            s.difficulty          = (uint32_t)st_enum_lookup(ctrl, @"difficulty", k_diff_keys,
+                                                             (int)ED_DIFF_COUNT, (int)ED_DIFF_WATCHER);
             s.mouse_sens          = st_num_f(ctrl, @"mouse_sens", s.mouse_sens);
             s.invert_y            = st_num_b(ctrl, @"invert_y", s.invert_y);
             s.base_fov_deg        = st_num_f(ctrl, @"base_fov_deg", s.base_fov_deg);
@@ -661,6 +673,7 @@ bool ed_settings_save(EdSettingsState *st, const char *path_or_null) {
                 @"vsync":          @(s->vsync),
             },
             @"controls": @{
+                @"difficulty":          @(s->difficulty),
                 @"mouse_sens":          @(s->mouse_sens),
                 @"invert_y":            @(s->invert_y),
                 @"base_fov_deg":        @(s->base_fov_deg),
@@ -746,6 +759,7 @@ void ed_settings_reset_tab(EdSettingsState *st, EdSettingsTab tab) {
             st->cur.vsync          = def.vsync;
             break;
         case ED_SET_TAB_CONTROLS:
+            st->cur.difficulty          = def.difficulty;
             st->cur.mouse_sens          = def.mouse_sens;
             st->cur.invert_y            = def.invert_y;
             st->cur.base_fov_deg        = def.base_fov_deg;
@@ -940,6 +954,21 @@ static uint32_t st_draw_graphics(EdSettings *s, const EdSettingsDisplayInfo *dis
 static uint32_t st_draw_controls(EdSettings *s) {
     uint32_t act = ED_SET_ACT_NONE;
     bool ch = false;
+
+    if (ed_ui_section("Difficulty", true)) {
+        ed_ui_row_begin(3, NULL);
+        for (uint32_t i = 0u; i < ED_DIFF_COUNT; ++i) {
+            if (ed_ui_chip(k_diff_labels[i], s->difficulty == i)) {
+                if (s->difficulty != i) {
+                    s->difficulty = i;
+                    ch = true;
+                }
+            }
+        }
+        ed_ui_row_end();
+        ed_ui_label("0.55× dmg / 1.0× balanced / 1.5× dmg & score",
+                    ED_FONT_UI_SM, ED_COL_TEXT_MUTED);
+    }
 
     if (ed_ui_section("Camera & Aim", true)) {
         if ((ed_ui_slider_f32("Mouse Sensitivity", &s->mouse_sens,

@@ -741,6 +741,89 @@ pub fn bow_ed_rebuild_dirty(h: u64, rebuild_mask: u32) -> u32 {
     }
 }
 
+// ============================================================================
+// v11 Exported C ABI: Story Toggles (P1-6), Live BowTuner, & Difficulty Presets
+// ============================================================================
+
+@export("bow_v6_set_relic_found")
+pub fn bow_v6_set_relic_found(w: u64, idx: u32, found: u32) -> u32 {
+    if w == 0u64 || idx >= BOW_MAX_RELICS { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(w, |mut world: WorldV3| -> u32 {
+        WorldV3.set_relic_found(mut world, idx, found)
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_set_shrine_lit")
+pub fn bow_v6_set_shrine_lit(w: u64, idx: u32, lit: u32) -> u32 {
+    if w == 0u64 || idx >= BOW_MAX_SHRINES { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(w, |mut world: WorldV3| -> u32 {
+        WorldV3.set_shrine_lit(mut world, idx, lit)
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_set_arrow_tuning")
+pub fn bow_ed_set_arrow_tuning(
+    w: u64,
+    arrow_kind: u32,
+    speed_scale: f32,
+    grav_scale: f32,
+    dmg_scale: f32,
+    aoe_scale: f32,
+    cd_scale: f32,
+    draw_scale: f32,
+) -> u32 {
+    if w == 0u64 || arrow_kind >= ARROW_KIND_COUNT_V6 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(w, |mut world: WorldV3| -> u32 {
+        WorldV3.set_arrow_tuning(
+            mut world, arrow_kind,
+            speed_scale, grav_scale, dmg_scale, aoe_scale, cd_scale, draw_scale,
+        )
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_ed_reset_arrow_tuning")
+pub fn bow_ed_reset_arrow_tuning(w: u64) -> u32 {
+    if w == 0u64 { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(w, |mut world: WorldV3| -> u32 {
+        WorldV3.reset_arrow_tuning(mut world)
+        1u32
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_set_difficulty")
+pub fn bow_v6_set_difficulty(w: u64, diff: u32) -> u32 {
+    if w == 0u64 || diff >= BOW_DIFF_COUNT { return 0u32 }
+    match std.hot.try_with_box_mut<WorldV3, u32>(w, |mut world: WorldV3| -> u32 {
+        WorldV3.set_difficulty(mut world, diff)
+    }) {
+        Option.Some(v) => v,
+        Option.None => 0u32,
+    }
+}
+
+@export("bow_v6_get_difficulty")
+pub fn bow_v6_get_difficulty(w: u64) -> u32 {
+    if w == 0u64 { return BOW_DIFF_WATCHER }
+    match std.hot.try_with_box<WorldV3, u32>(w, |world: WorldV3| -> u32 {
+        WorldV3.get_difficulty(world)
+    }) {
+        Option.Some(v) => v,
+        Option.None => BOW_DIFF_WATCHER,
+    }
+}
+
 test "ed_ffi ABI sizes, terrain delta sampling, and dirty rebuild" {
     assert std.mem.size_of<BowEdCtrl>() == 16u64 && std.mem.align_of<BowEdCtrl>() == 4u64
     assert std.mem.size_of<BowEdEntityInfo>() == 32u64 && std.mem.align_of<BowEdEntityInfo>() == 4u64

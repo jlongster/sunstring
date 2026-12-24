@@ -3,7 +3,7 @@
 bow / SUNSTRING — Bidirectional .cjson / .pjson <-> .glb Round-Trip Verifier
 
 Pure Python 3 stdlib. Runs `export_glb.py --validate` on all 8 `.cjson`s and
-all 23 `.pjson`s into `/tmp/opencode/glb_rt/`, re-imports all 8 creatures and
+all 27 `.pjson`s into `/tmp/opencode/glb_rt/`, re-imports all 8 creatures and
 4 representative props through `import_glb.py --no-ground`, verifies vertex,
 triangle, bone, and clip counts, bounding-box error (< 1e-4 m), skin weight
 sums, and finite values, then deletes `/tmp/opencode/glb_rt/`.
@@ -27,7 +27,7 @@ IMPORT_PY = TOOLS_DIR / "import_glb.py"
 WORK_DIR = Path("/tmp/opencode/glb_rt")
 
 EXPECTED_CJSON = 8
-EXPECTED_PJSON = 23
+EXPECTED_PJSON = 27
 BBOX_TOL = 1e-4
 WEIGHT_TOL = 1e-3  # import_glb.py rounds each weight to 4 decimal places (max 4 * 0.5e-4 = 2e-4)
 

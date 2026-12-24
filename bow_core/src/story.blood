@@ -1286,6 +1286,109 @@ pub fn StoryState.jump_to_chapter(mut s: StoryState, chapter_in: u32) {
     }
 }
 
+/// Two-way Editor toggle for relic `relic_idx` (`0..9`).
+/// Recomputes early `ARROW_RIME` unlock (6/10) and secret-ending flag (10/10).
+pub fn StoryState.set_relic_found(mut s: StoryState, relic_idx: u32, found: bool) -> bool {
+    if relic_idx >= BOW_MAX_RELICS { return false }
+    let bit: u32 = 1u32 << relic_idx
+    if found {
+        s.relics_mask = (s.relics_mask | bit) & STORY_RELIC_ALL_MASK
+    } else {
+        s.relics_mask = (s.relics_mask & (~bit)) & STORY_RELIC_ALL_MASK
+    }
+    let rc: u32 = story_popcount(s.relics_mask)
+    let rime_bit: u32 = 1u32 << ARROW_RIME
+    if s.mode == BOW_MODE_SANDBOX || s.shrines_lit_count >= BOW_MAX_SHRINES || rc >= STORY_RIME_EARLY_RELICS {
+        s.unlocked_mask = s.unlocked_mask | rime_bit
+    } else {
+        s.unlocked_mask = s.unlocked_mask & (~rime_bit)
+    }
+    let tenth_bit: u32 = 1u32 << 3u32
+    if rc >= BOW_MAX_RELICS {
+        s.secret_ending_ready = 1u32
+        s.secrets_mask = s.secrets_mask | tenth_bit
+    } else {
+        s.secret_ending_ready = 0u32
+        s.secrets_mask = s.secrets_mask & (~tenth_bit)
+    }
+    s.run_flags = s.run_flags | RUN_FLAG_SANDBOX | RUN_FLAG_SAVE_DIRTY
+    true
+}
+
+/// Two-way Editor toggle for Cleat-Shrine `shrine_idx` (`0..3`).
+/// `lit = true` purifies/unbinds; `lit = false` re-binds and recomputes arc, mood, unlocks, and Dawn host.
+pub fn StoryState.set_shrine_lit(mut s: StoryState, shrine_idx: u32, lit: bool) -> bool {
+    if shrine_idx >= BOW_MAX_SHRINES { return false }
+    let bit: u32 = 1u32 << shrine_idx
+    if lit {
+        if (s.shrines_lit_mask & bit) == 0u32 {
+            let _ok: bool = StoryState.on_shrine_purified(mut s, shrine_idx)
+        }
+        s.run_flags = s.run_flags | RUN_FLAG_SANDBOX | RUN_FLAG_SAVE_DIRTY
+        return true
+    }
+
+    s.shrines_lit_mask = (s.shrines_lit_mask & (~bit)) & STORY_SHRINE_ALL_MASK
+    let k: u32 = story_popcount(s.shrines_lit_mask)
+    s.shrines_lit_count = k
+    if s.last_shrine_idx == shrine_idx || k == 0u32 {
+        let last: u32 = BOW_INDEX_NONE
+        let li: u32 = 0u32
+        while li < BOW_MAX_SHRINES {
+            if (s.shrines_lit_mask & (1u32 << li)) != 0u32 { last = li }
+            li += 1u32
+        }
+        s.last_shrine_idx = last
+    }
+
+    let arrows: u32 = 1u32 << ARROW_STARLIGHT
+    let i: u32 = 0u32
+    while i < BOW_MAX_SHRINES {
+        if (s.shrines_lit_mask & (1u32 << i)) != 0u32 {
+            arrows = arrows | (1u32 << story_shrine_arrow(i))
+        }
+        i += 1u32
+    }
+    if k >= BOW_MAX_SHRINES || story_popcount(s.relics_mask & STORY_RELIC_ALL_MASK) >= STORY_RIME_EARLY_RELICS {
+        arrows = arrows | (1u32 << ARROW_RIME)
+    }
+    if s.mode == BOW_MODE_SANDBOX { arrows = BOW_ARROW_MASK_ALL }
+    s.unlocked_mask = arrows
+
+    s.twist_flags = 0u32
+    if k >= 3u32 { s.twist_flags = s.twist_flags | STORY_TWIST_1_CHAINS }
+    if k >= 4u32 { s.twist_flags = s.twist_flags | STORY_TWIST_2_SEVENTH }
+    s.prism_risen = if k >= 4u32 { 1u32 } else { 0u32 }
+    s.prism_y = if k >= 4u32 { STORY_PRISM_Y_HIGH } else { STORY_PRISM_Y_LOW }
+    s.finale_ready = if k >= 4u32 { 1u32 } else { 0u32 }
+    if k < BOW_MAX_SHRINES {
+        s.finale_active = 0u32
+        s.boss_phase = BOSS_PHASE_IDLE
+        s.dawn_erupted = 0u32
+        s.dawn_seq_t = 0.0f32
+        s.night_veil = 0.0f32
+    }
+
+    let arc: (u32, u32, u32, u32) = story_arc_for_count(k)
+    s.act = arc.0
+    s.chapter = arc.1
+    if s.mode != BOW_MODE_VICTORY {
+        s.target_mood = arc.2
+    }
+    s.drone_step = arc.3
+
+    let army: (u32, u32, u32) = story_dawn_army_for_count(k)
+    s.dawn_target_sentinels = army.0
+    s.dawn_target_stags = army.1
+    s.dawn_target_total = army.2
+    s.pending_dawn_sentinels = 0u32
+    s.pending_dawn_stags = 0u32
+
+    s.run_flags = s.run_flags | RUN_FLAG_SANDBOX | RUN_FLAG_SAVE_DIRTY
+    s.events = s.events | STORY_EVT_EDITOR_JUMP | STORY_EVT_CHAPTER_CHANGE
+    true
+}
+
 /// 1-click Editor unlock: all 6 arrows, all 4 shrines, all 10 relics, secret ending, 1,600 Dawn host.
 pub fn StoryState.unlock_all(mut s: StoryState) {
     StoryState.jump_to_chapter(mut s, 5u32)

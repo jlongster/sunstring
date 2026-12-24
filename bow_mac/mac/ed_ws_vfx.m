@@ -42,6 +42,7 @@
 #include "ed_atmos_studio.h"
 #include "ed_mat_studio.h"
 #include "ed_shader_editor.h"
+#include "ed_shader_graph.h"
 
 /* Optional companion query for M10 host_mac.m Orrery tuning wire-up. */
 void ed_ws_vfx_get_orrery_tuning(uint32_t *out_tier, float *out_hit_age,
@@ -250,6 +251,8 @@ typedef struct VfxWsState {
     bool          code_open;
     bool          code_wants_text;
     bool          code_expand_req;
+    bool          graph_open;
+    bool          graph_expand_req;
     float         saved_bottom_h;
     uint32_t      last_reload_gen;
     double        last_manifest_poll_s;
@@ -1453,6 +1456,67 @@ static void vx_sync_shader_ed_diags(const ShaderPipeline *sp) {
     }
 }
 
+static EdShaderGraph     g_shader_graph;
+static bool              g_shader_graph_inited;
+static bool              g_shader_graph_gpu_inited;
+static id<MTLDevice>     g_vfx_mtl_dev;
+
+static void vx_ensure_shader_graph(const EdHostBridge *host) {
+    if (!g_shader_graph_inited) {
+        ed_shader_graph_init(&g_shader_graph); /* loads Molten Obsidian preset */
+        @autoreleasepool {
+            BOOL in_app = [[NSBundle mainBundle].bundlePath hasSuffix:@".app"];
+            if (in_app) {
+                NSString *desk = [NSHomeDirectory() stringByAppendingPathComponent:@"Desktop"];
+                NSString *mp = [desk stringByAppendingPathComponent:@"user_surface.metal"];
+                NSString *gp = [desk stringByAppendingPathComponent:@"user_surface.sgraph.json"];
+                const char *mc = mp.fileSystemRepresentation;
+                const char *gc = gp.fileSystemRepresentation;
+                if (mc && mc[0]) {
+                    snprintf(g_shader_graph.metal_path, sizeof(g_shader_graph.metal_path), "%s", mc);
+                }
+                if (gc && gc[0]) {
+                    snprintf(g_shader_graph.graph_path, sizeof(g_shader_graph.graph_path), "%s", gc);
+                }
+            } else {
+                if (host && host->root_dir && host->root_dir[0]) {
+                    snprintf(g_shader_graph.metal_path, sizeof(g_shader_graph.metal_path),
+                             "%s/shaders/user/user_surface.metal", host->root_dir);
+                } else {
+                    snprintf(g_shader_graph.metal_path, sizeof(g_shader_graph.metal_path),
+                             "shaders/user/user_surface.metal");
+                }
+                if (host && host->assets_dir && host->assets_dir[0]) {
+                    snprintf(g_shader_graph.graph_path, sizeof(g_shader_graph.graph_path),
+                             "%s/materials/user_surface.sgraph.json", host->assets_dir);
+                }
+            }
+        }
+        g_shader_graph_inited = true;
+    }
+    if (g_vfx_mtl_dev && !g_shader_graph_gpu_inited) {
+        g_shader_graph_gpu_inited = ed_shader_graph_init_gpu(&g_shader_graph, g_vfx_mtl_dev,
+                                                             ED_SG_DEFAULT_IMAGE_SLOT);
+    }
+}
+
+static void vx_open_graph_in_code(EdHostBridge *host) {
+    vx_ensure_shader_graph(host);
+    if (!ed_shader_graph_save_metal(&g_shader_graph, NULL)) {
+        ed_ui_toast(ED_TOAST_ERR, "Failed saving %s", g_shader_graph.metal_path);
+        return;
+    }
+    vx_ensure_shader_ed(host);
+    (void)ed_shader_ed_refresh_files(&g_shader_ed);
+    if (ed_shader_ed_open_file(&g_shader_ed, g_shader_graph.metal_path)) {
+        (void)ed_shader_ed_revert(&g_shader_ed);
+        ed_ws_vfx_open_code();
+        ed_ui_toast(ED_TOAST_OK, "Opened %s in Code Editor", g_shader_graph.metal_path);
+    } else {
+        ed_ui_toast(ED_TOAST_WARN, "Saved %s", g_shader_graph.metal_path);
+    }
+}
+
 void ed_ws_vfx_shutdown(void) {
     ed_ws_vfx_shutdown_metal();
     if (g_shader_ed_inited) {
@@ -1461,7 +1525,10 @@ void ed_ws_vfx_shutdown(void) {
         g_shader_ed_err_hash = 0u;
         g_shader_ed_had_err  = false;
     }
-    g_vfx.code_wants_text = false;
+    g_shader_graph_inited  = false;
+    g_vfx.graph_open       = false;
+    g_vfx.graph_expand_req = false;
+    g_vfx.code_wants_text  = false;
     g_mat_last_bank    = NULL;
     g_mat_cpu_inited   = false;
     g_atmos_inited     = false;
@@ -1472,9 +1539,20 @@ void ed_ws_vfx_shutdown(void) {
 
 void ed_ws_vfx_open_code(void) {
     g_vfx.code_open       = true;
+    g_vfx.graph_open      = false;
     g_vfx.force_err_log   = false;
     g_vfx.code_expand_req = true;
     vx_ensure_shader_ed(g_vfx.last_host);
+}
+
+void ed_ws_vfx_open_graph(void) {
+    g_vfx.graph_open       = true;
+    g_vfx.code_open        = false;
+    g_vfx.code_wants_text  = false;
+    g_vfx.force_err_log    = false;
+    g_vfx.graph_expand_req = true;
+    vx_ensure_shader_graph(g_vfx.last_host);
+    g_shader_graph.needs_fit = true;
 }
 
 bool ed_ws_vfx_wants_text(void) {
@@ -1508,18 +1586,28 @@ EdAtmosState *ed_ws_vfx_get_atmos(void) {
 
 bool ed_ws_vfx_init_metal(id<MTLDevice> dev, id<MTLLibrary> lib) {
     if (!dev || !lib) return false;
+    g_vfx_mtl_dev = dev;
     vx_ensure_mat_cpu(g_vfx.last_host);
     g_mat_gpu_inited = ed_mat_studio_init(&g_mat_studio, dev, lib,
                                           ED_MAT_PREVIEW_DIM_DEFAULT,
                                           ED_MAT_DEFAULT_IMAGE_SLOT);
+    if (g_shader_graph_inited && !g_shader_graph_gpu_inited) {
+        g_shader_graph_gpu_inited = ed_shader_graph_init_gpu(&g_shader_graph, dev,
+                                                             ED_SG_DEFAULT_IMAGE_SLOT);
+    }
     return g_mat_gpu_inited;
 }
 
 void ed_ws_vfx_shutdown_metal(void) {
+    if (g_shader_graph_gpu_inited) {
+        ed_shader_graph_shutdown_gpu(&g_shader_graph);
+        g_shader_graph_gpu_inited = false;
+    }
     if (g_mat_gpu_inited) {
         ed_mat_studio_shutdown(&g_mat_studio);
         g_mat_gpu_inited = false;
     }
+    g_vfx_mtl_dev = nil;
 }
 
 bool ed_ws_vfx_encode_preview(id<MTLCommandBuffer> cb, const PbrTexBank *pbr_bank, float dt) {
@@ -2352,10 +2440,13 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
             x += pw + 6.0f;
         }
 
-        /* kBowDebugView 0..10 quick buttons (leave room for Code + Log tabs) */
-        const float code_w = 52.0f;
-        const float log_w  = 42.0f;
-        const float right_reserve = code_w + gap + log_w + 6.0f;
+        /* kBowDebugView 0..10 quick buttons (leave room for Graph + Code + Log tabs) */
+        const float open_w  = g_vfx.graph_open ? 60.0f : 0.0f;
+        const float graph_w = 54.0f;
+        const float code_w  = 52.0f;
+        const float log_w   = 42.0f;
+        const float right_reserve = (open_w > 0.0f ? (open_w + gap) : 0.0f) +
+                                    graph_w + gap + code_w + gap + log_w + 6.0f;
         const float bw = 44.0f;
         for (uint32_t i = 0u; i < VFX_DBG_COUNT; ++i) {
             if (x + bw + right_reserve > xmax) break;
@@ -2369,12 +2460,39 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
             x += bw + gap;
         }
 
-        /* Right-aligned Code (live MSL editor) & Log toggles */
+        /* Right-aligned [In Code] + Graph (visual MSL) + Code (live MSL editor) + Log toggles */
+        const float graph_x = xmax - log_w - gap - code_w - gap - graph_w;
+        if (open_w > 0.0f && (graph_x - gap - open_w) >= x) {
+            if (ed_ui_button_at((EdRect){ graph_x - gap - open_w, bar.y, open_w, bar.h },
+                                "In Code", ED_BTN_GHOST)) {
+                vx_open_graph_in_code(host);
+            }
+            if (ed_ui_is_item_hovered()) {
+                ed_ui_tooltip("Save .metal and open in Shader Code Editor");
+            }
+        }
+        if (graph_x >= x) {
+            if (ed_ui_button_at((EdRect){ graph_x, bar.y, graph_w, bar.h },
+                                "Graph", g_vfx.graph_open ? ED_BTN_PRIMARY : ED_BTN_DEFAULT)) {
+                g_vfx.graph_open = !g_vfx.graph_open;
+                if (g_vfx.graph_open) {
+                    g_vfx.code_open        = false;
+                    g_vfx.code_wants_text  = false;
+                    g_vfx.force_err_log    = false;
+                    g_vfx.graph_expand_req = true;
+                    vx_ensure_shader_graph(host);
+                } else if (ctx->dock && g_vfx.saved_bottom_h > 0.0f) {
+                    ctx->dock->bottom_h = g_vfx.saved_bottom_h;
+                    g_vfx.saved_bottom_h = 0.0f;
+                }
+            }
+        }
         if (xmax - x >= code_w + gap + log_w) {
             if (ed_ui_button_at((EdRect){ xmax - log_w - gap - code_w, bar.y, code_w, bar.h },
                                 "Code", g_vfx.code_open ? ED_BTN_PRIMARY : ED_BTN_DEFAULT)) {
                 g_vfx.code_open = !g_vfx.code_open;
                 if (g_vfx.code_open) {
+                    g_vfx.graph_open      = false;
                     g_vfx.force_err_log   = false;
                     g_vfx.code_expand_req = true;
                     vx_ensure_shader_ed(host);
@@ -2388,13 +2506,15 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
             }
         }
         if (xmax - x >= log_w) {
-            bool show_log = !g_vfx.code_open && (g_vfx.force_err_log || (g_vfx.right_tab == 2));
+            bool show_log = !g_vfx.code_open && !g_vfx.graph_open &&
+                            (g_vfx.force_err_log || (g_vfx.right_tab == 2));
             if (ed_ui_button_at((EdRect){ xmax - log_w, bar.y, log_w, bar.h },
                                 "Log", show_log ? ED_BTN_PRIMARY : ED_BTN_DEFAULT)) {
                 g_vfx.force_err_log = !g_vfx.force_err_log;
                 if (g_vfx.force_err_log) {
-                    g_vfx.code_open = false;
+                    g_vfx.code_open       = false;
                     g_vfx.code_wants_text = false;
+                    g_vfx.graph_open      = false;
                 }
             }
         }
@@ -2404,7 +2524,18 @@ static void vx_draw_bottom_dock(EdWsCtx *ctx) {
     EdRect body = ed_ui_avail_rect();
     if (body.w > 120.0f && body.h > 40.0f) {
         bool show_log = g_vfx.force_err_log || (g_vfx.right_tab == 2 && has_err);
-        if (g_vfx.code_open) {
+        if (g_vfx.graph_open) {
+            g_vfx.code_wants_text = false;
+            vx_ensure_shader_graph(host);
+            EdMatOverride *live_ov = NULL;
+            if (g_mat_cpu_inited && g_mat_studio.selected < ED_MAT_OVERRIDE_COUNT) {
+                live_ov = &g_mat_studio.overrides[g_mat_studio.selected];
+            }
+            uint32_t sg_act = ed_shader_graph_draw(&g_shader_graph, body, live_ov);
+            if ((sg_act & ED_SG_ACT_SAVED_METAL) != 0u && g_shader_ed_inited) {
+                (void)ed_shader_ed_refresh_files(&g_shader_ed);
+            }
+        } else if (g_vfx.code_open) {
             vx_ensure_shader_ed(host);
             vx_sync_shader_ed_diags(sp);
             g_vfx.code_wants_text = ed_shader_ed_draw(&g_shader_ed, body);
@@ -2662,6 +2793,15 @@ void ed_ws_vfx_draw(EdWsCtx *ctx) {
 
     vx_update_viewport_and_gizmos(ctx);
 
+    if (g_vfx.graph_expand_req && ctx->dock) {
+        if (ctx->dock->bottom_h < 390.0f) {
+            if (g_vfx.saved_bottom_h <= 0.0f) g_vfx.saved_bottom_h = ctx->dock->bottom_h;
+            ctx->dock->bottom_h = 390.0f;
+        }
+        ctx->dock->has_bottom  = true;
+        ctx->dock->bottom_open = true;
+        g_vfx.graph_expand_req = false;
+    }
     if (g_vfx.code_expand_req && ctx->dock) {
         if (ctx->dock->bottom_h < 380.0f) {
             if (g_vfx.saved_bottom_h <= 0.0f) g_vfx.saved_bottom_h = ctx->dock->bottom_h;

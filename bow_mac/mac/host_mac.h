@@ -347,6 +347,17 @@ uint32_t bow_v6_fill_audio(uint64_t h, BowAudioFrame *out_frame, BowAudioEvent *
 uint32_t bow_v6_export_save(uint64_t h, BowSaveState *out_save);
 uint32_t bow_v6_import_save(uint64_t h, const BowSaveState *in_save);
 
+/* Exported bow_core v11 C ABI (story toggles, live BowTuner, difficulty presets). */
+uint32_t bow_v6_set_relic_found(uint64_t w, uint32_t idx, uint32_t found);
+uint32_t bow_v6_set_shrine_lit(uint64_t w, uint32_t idx, uint32_t lit);
+uint32_t bow_ed_set_arrow_tuning(uint64_t w, uint32_t arrow_kind,
+                                 float speed_scale, float grav_scale,
+                                 float dmg_scale, float aoe_scale,
+                                 float cd_scale, float draw_scale);
+uint32_t bow_ed_reset_arrow_tuning(uint64_t w);
+uint32_t bow_v6_set_difficulty(uint64_t w, uint32_t diff);
+uint32_t bow_v6_get_difficulty(uint64_t w);
+
 #ifdef __cplusplus
 }
 #define BOW_SA(c, m) static_assert(c, m)

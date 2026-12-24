@@ -27,6 +27,7 @@
 #include "ed_photo.h"
 #include "ed_profiler.h"
 #include "ed_codex.h"
+#include "ed_feats.h"
 #include "ed_settings.h"
 #include "ed_tactical_map.h"
 #include "ed_gizmo.h"
@@ -205,7 +206,9 @@ typedef enum : uint8_t {
     ED_SHOT_SPLINE      = 24u,
     ED_SHOT_RIG_TPL     = 25u,
     ED_SHOT_ANIM_STAG   = 26u,
-    ED_SHOT_KEYBINDS    = 27u
+    ED_SHOT_KEYBINDS     = 27u,
+    ED_SHOT_SHADER_GRAPH = 28u,
+    ED_SHOT_FEATS        = 29u
 } EdShotTarget;
 
 /* -------------------------------------------------------------------------- */
@@ -615,6 +618,12 @@ void                  ed_core_open_codex(bool open, EdCodexTab tab);
 bool                  ed_core_is_codex_open(void);
 void                  ed_core_fill_codex_snapshot(EdCodexSnapshot *out);
 
+/* 12 SUNSTRING Feats (Achievements) & Lifetime Run-Stats Ledger (Cmd+K) */
+EdFeats              *ed_core_feats(void);
+void                  ed_core_toggle_feats(void);
+void                  ed_core_open_feats(bool open);
+bool                  ed_core_is_feats_open(void);
+
 struct EdReplay;
 struct EdMatStudio;
 struct EdAtmosState;
@@ -756,6 +765,7 @@ void ed_ws_vfx_open_materials(void);
 bool ed_ws_vfx_is_materials_open(void);
 struct EdMatStudio *ed_ws_vfx_get_mat_studio(void);
 void ed_ws_vfx_open_code(void);
+void ed_ws_vfx_open_graph(void);
 void ed_ws_vfx_open_atmos(void);
 struct EdAtmosState *ed_ws_vfx_get_atmos(void);
 bool ed_ws_vfx_wants_text(void);

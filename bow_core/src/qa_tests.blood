@@ -550,3 +550,270 @@ test "qa_e2e_f: 60s AFK spawn safety, save/load CRC32 round-trip, and corrupt-sa
     assert w2.sim.score == 42424u32 && w2.shrines.shrines_lit_mask == 0x5u32
     assert (w2.rpg.hp - 88.0f32).abs() < 0.01f32
 }
+
+// (v11-1) P1-6 two-way relic toggle + passive bonus + OOB rejection.
+test "qa_v11_1: set_relic_found toggles on/off, updates passive bonuses, and rejects OOB" {
+    let w: WorldV3 = WorldV3.init(0x7101u32, 0u32, 0u32)
+    assert WorldV3.set_mode(mut w, BOW_MODE_STORY) == 1u32
+    assert (w.rpg.max_hp - 100.0f32).abs() < 0.001f32
+    assert ShrineSystem.relic_count(w.shrines) == 0u32
+
+    // OOB & null-handle guards.
+    assert WorldV3.set_relic_found(mut w, BOW_MAX_RELICS, 1u32) == 0u32
+    assert WorldV3.set_relic_found(mut w, 99u32, 0u32) == 0u32
+    assert bow_v6_set_relic_found(0u64, 0u32, 1u32) == 0u32
+    assert w.hud.relics_mask == 0u32
+
+    // Toggle R5 Sunfire Heart (idx 4: +25 Max HP, +25% blast radius) ON then OFF.
+    let base_blast: f32 = w.mods.blast_radius_mult
+    assert WorldV3.set_relic_found(mut w, RELIC_SUNFIRE_HEART, 1u32) == 1u32
+    assert w.shrines.relics_mask == (1u32 << RELIC_SUNFIRE_HEART)
+    assert w.story.relics_mask == (1u32 << RELIC_SUNFIRE_HEART)
+    assert w.hud.relics_mask == (1u32 << RELIC_SUNFIRE_HEART)
+    assert ShrineSystem.relic_count(w.shrines) == 1u32
+    assert (w.shrines.relics[RELIC_SUNFIRE_HEART.to_u64()].flags & RELIC_FLAG_COLLECTED) != 0u32
+    assert (w.rpg.max_hp - 125.0f32).abs() < 0.001f32
+    assert w.mods.blast_radius_mult > base_blast
+
+    assert WorldV3.set_relic_found(mut w, RELIC_SUNFIRE_HEART, 0u32) == 1u32
+    assert w.shrines.relics_mask == 0u32 && w.story.relics_mask == 0u32 && w.hud.relics_mask == 0u32
+    assert ShrineSystem.relic_count(w.shrines) == 0u32
+    assert (w.shrines.relics[RELIC_SUNFIRE_HEART.to_u64()].flags & RELIC_FLAG_COLLECTED) == 0u32
+    assert (w.shrines.relics[RELIC_SUNFIRE_HEART.to_u64()].glow - 1.0f32).abs() < 0.001f32
+    assert (w.rpg.max_hp - 100.0f32).abs() < 0.001f32 && w.rpg.hp <= 100.0f32
+    assert (w.mods.blast_radius_mult - base_blast).abs() < 0.001f32
+
+    // All 10 ON -> early Rime unlock + secret ending; drop to 5 -> both cleared cleanly.
+    let i: u32 = 0u32
+    while i < BOW_MAX_RELICS {
+        assert WorldV3.set_relic_found(mut w, i, 1u32) == 1u32
+        i += 1u32
+    }
+    assert ShrineSystem.relic_count(w.shrines) == BOW_MAX_RELICS
+    assert (w.rpg.unlocked_mask & (1u32 << ARROW_RIME)) != 0u32
+    assert w.story.secret_ending_ready == 1u32
+    assert (w.shrines.secrets_mask & SECRET_TENTH_CHORD) != 0u32
+
+    let j: u32 = 5u32
+    while j < BOW_MAX_RELICS {
+        assert WorldV3.set_relic_found(mut w, j, 0u32) == 1u32
+        j += 1u32
+    }
+    assert ShrineSystem.relic_count(w.shrines) == 5u32
+    assert w.story.secret_ending_ready == 0u32
+    assert (w.shrines.secrets_mask & SECRET_TENTH_CHORD) == 0u32
+    assert (w.rpg.unlocked_mask & (1u32 << ARROW_RIME)) == 0u32
+}
+
+// (v11-2) P1-6 two-way shrine toggle + mood/ally_target/boss/unlock recompute.
+test "qa_v11_2: set_shrine_lit toggles on/off and recomputes mood and ally_target" {
+    let w: WorldV3 = WorldV3.init(0x7102u32, 0u32, 0u32)
+    assert WorldV3.set_mode(mut w, BOW_MODE_STORY) == 1u32
+
+    // OOB & null-handle guards.
+    assert WorldV3.set_shrine_lit(mut w, BOW_MAX_SHRINES, 1u32) == 0u32
+    assert bow_v6_set_shrine_lit(0u64, 0u32, 1u32) == 0u32
+
+    // Light 0 and 2 -> 2 lit (180 allies, Storm Twilight).
+    assert WorldV3.set_shrine_lit(mut w, 0u32, 1u32) == 1u32
+    assert WorldV3.set_shrine_lit(mut w, 2u32, 1u32) == 1u32
+    assert w.shrines.shrines_lit_mask == 0x5u32 && w.story.shrines_lit_count == 2u32
+    assert w.director.ally_target == 180u32
+    assert w.mood.target_id == BOW_MOOD_STORM_TWILIGHT
+
+    // Light 1 and 3 -> all 4 lit (2500 allies, Blood Eclipse, finale active).
+    assert WorldV3.set_shrine_lit(mut w, 1u32, 1u32) == 1u32
+    assert WorldV3.set_shrine_lit(mut w, 3u32, 1u32) == 1u32
+    assert w.shrines.shrines_lit_mask == 0xFu32 && w.story.shrines_lit_count == 4u32
+    assert w.director.ally_target == 2500u32
+    assert w.mood.target_id == BOW_MOOD_BLOOD_ECLIPSE
+    assert w.boss.phase == BOSS_PHASE_ECLIPSE
+
+    // Re-bind shrine 3 -> 3 lit (500 allies, boss reset to IDLE, shrine 3 dormant).
+    assert WorldV3.set_shrine_lit(mut w, 3u32, 0u32) == 1u32
+    assert w.shrines.shrines_lit_mask == 0x7u32 && w.story.shrines_lit_count == 3u32
+    assert w.hud.shrines_lit_mask == 0x7u32
+    assert w.director.ally_target == 500u32
+    assert w.mood.target_id == BOW_MOOD_BLOOD_ECLIPSE
+    assert w.boss.phase == BOSS_PHASE_IDLE && w.story.finale_active == 0u32
+    assert w.shrines.shrines[3u64].phase == SHRINE_PHASE_DORMANT
+    assert w.shrines.shrines[3u64].purity == 0.0f32 && w.shrines.shrines[3u64].beam_t == 0.0f32
+
+    // Re-bind shrines 1 and 2 -> 1 lit (60 allies, Amber Dusk).
+    assert WorldV3.set_shrine_lit(mut w, 1u32, 0u32) == 1u32
+    assert WorldV3.set_shrine_lit(mut w, 2u32, 0u32) == 1u32
+    assert w.shrines.shrines_lit_mask == 0x1u32 && w.story.shrines_lit_count == 1u32
+    assert w.director.ally_target == 60u32
+    assert w.story.target_mood == BOW_MOOD_AMBER_DUSK && w.mood.target_id == BOW_MOOD_AMBER_DUSK
+
+    // Re-bind shrine 0 -> 0 lit (0 allies, Golden Hour, only Starlight unlocked, base 100 HP).
+    assert WorldV3.set_shrine_lit(mut w, 0u32, 0u32) == 1u32
+    assert w.shrines.shrines_lit_mask == 0u32 && w.story.shrines_lit_count == 0u32
+    assert w.director.ally_target == 0u32
+    assert w.mood.target_id == BOW_MOOD_GOLDEN_HOUR
+    assert w.rpg.unlocked_mask == (1u32 << ARROW_STARLIGHT)
+    assert (w.rpg.max_hp - 100.0f32).abs() < 0.001f32
+}
+
+// (v11-3) Live BowTuner arrow tuning: gameplay scaling, [0.1, 5.0] clamp, NaN/Inf safety, reset.
+test "qa_v11_3: set_arrow_tuning scales gameplay, ignores NaN/Inf, clamps, and resets" {
+    let w: WorldV3 = WorldV3.init(0x7103u32, 0u32, 0u32)
+    let fr: BowFrame = zero_frame()
+    WorldV3.set_pose(mut w, 0.0f32, 34.0f32, 0.0f32, 0.25f32)
+
+    // OOB & null-handle guards.
+    assert WorldV3.set_arrow_tuning(mut w, ARROW_KIND_COUNT_V6, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32) == 0u32
+    assert bow_ed_set_arrow_tuning(0u64, 0u32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32) == 0u32
+    assert bow_ed_reset_arrow_tuning(0u64) == 0u32
+
+    // Baseline Storm Arc shot (all scales = 1.0).
+    let prev0: u32 = qa_max_arrow_id(w)
+    let s0: (u32, u32) = qa_fire_arrow(mut w, BTN_ARROW5, ARROW_STORM, 80u32, mut fr)
+    assert s0.0 == 1u32 && s0.1 == 1u32
+    let base_cd: f32 = w.combat.storm_cd
+    let base_spd: f32 = 0.0f32
+    let base_grav: f32 = 0.0f32
+    let base_dmg: i32 = 0i32
+    let base_aoe: f32 = 0.0f32
+    let i: u32 = 0u32
+    while i < MAX_ARROWS {
+        let a: ArrowSlot = w.sim.arrows[i.to_u64()]
+        if a.state != ARROW_NONE && a.id > prev0 {
+            let m: ArrowMeta = w.arrow_meta[i.to_u64()]
+            base_spd = (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz).sqrt()
+            base_grav = m.gravity
+            base_dmg = m.damage
+            base_aoe = m.aoe_radius
+        }
+        i += 1u32
+    }
+    assert base_spd > 10.0f32 && base_grav > 0.0f32 && base_dmg > 0i32 && base_aoe > 0.0f32 && base_cd > 0.0f32
+
+    // Apply tuned Storm Arc scales + verify NaN / +Inf / -Inf are ignored (keep prior values).
+    assert WorldV3.set_arrow_tuning(mut w, ARROW_STORM, 2.0f32, 0.5f32, 2.0f32, 1.5f32, 0.5f32, 1.0f32) == 1u32
+    let qnan: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let pinf: f32 = std.f32.from_bits(0x7F80_0000u32)
+    let ninf: f32 = std.f32.from_bits(0xFF80_0000u32)
+    assert WorldV3.set_arrow_tuning(mut w, ARROW_STORM, qnan, pinf, ninf, qnan, pinf, ninf) == 1u32
+    let ts: ArrowTuningScale = w.arrow_tuning[ARROW_STORM.to_u64()]
+    assert ts.speed_scale == 2.0f32 && ts.grav_scale == 0.5f32 && ts.dmg_scale == 2.0f32
+    assert ts.aoe_scale == 1.5f32 && ts.cd_scale == 0.5f32 && ts.draw_scale == 1.0f32
+
+    // Fire tuned Storm Arc and verify live gameplay effect.
+    CombatState.reset_cooldowns(mut w.combat)
+    let prev1: u32 = qa_max_arrow_id(w)
+    let s1: (u32, u32) = qa_fire_arrow(mut w, BTN_ARROW5, ARROW_STORM, 80u32, mut fr)
+    assert s1.0 == 1u32 && s1.1 == 1u32
+    let tuned_cd: f32 = w.combat.storm_cd
+    let tuned_spd: f32 = 0.0f32
+    let tuned_grav: f32 = 0.0f32
+    let tuned_dmg: i32 = 0i32
+    let tuned_aoe: f32 = 0.0f32
+    let j: u32 = 0u32
+    while j < MAX_ARROWS {
+        let a: ArrowSlot = w.sim.arrows[j.to_u64()]
+        if a.state != ARROW_NONE && a.id > prev1 {
+            let m: ArrowMeta = w.arrow_meta[j.to_u64()]
+            tuned_spd = (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz).sqrt()
+            tuned_grav = m.gravity
+            tuned_dmg = m.damage
+            tuned_aoe = m.aoe_radius
+        }
+        j += 1u32
+    }
+    assert (tuned_spd / base_spd - 2.0f32).abs() < 0.05f32
+    assert (tuned_grav - base_grav * 0.5f32).abs() < 0.001f32
+    assert tuned_dmg == base_dmg * 2i32
+    assert (tuned_aoe - base_aoe * 1.5f32).abs() < 0.001f32
+    assert (tuned_cd - base_cd * 0.5f32).abs() < 0.02f32
+
+    // Clamp check on Solar + draw_scale check on Starlight.
+    assert WorldV3.set_arrow_tuning(mut w, ARROW_SOLAR, -3.0f32, 0.01f32, 99.0f32, 12.0f32, 0.0f32, 50.0f32) == 1u32
+    let tsol: ArrowTuningScale = w.arrow_tuning[ARROW_SOLAR.to_u64()]
+    assert tsol.speed_scale == 0.1f32 && tsol.grav_scale == 0.1f32 && tsol.dmg_scale == 5.0f32
+    assert tsol.aoe_scale == 5.0f32 && tsol.cd_scale == 0.1f32 && tsol.draw_scale == 5.0f32
+
+    let wd: WorldV3 = WorldV3.init(0x7103u32, 0u32, 0u32)
+    let k0: u32 = 0u32
+    while k0 < 20u32 { let _n: u32 = qa_step(mut wd, BTN_DRAW, FIXED_DT, mut fr); k0 += 1u32 }
+    let dt_base: f32 = wd.sim.draw_t
+    let wf: WorldV3 = WorldV3.init(0x7103u32, 0u32, 0u32)
+    assert WorldV3.set_arrow_tuning(mut wf, ARROW_STARLIGHT, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.5f32) == 1u32
+    let k1: u32 = 0u32
+    while k1 < 20u32 { let _n: u32 = qa_step(mut wf, BTN_DRAW, FIXED_DT, mut fr); k1 += 1u32 }
+    assert wf.sim.draw_t > dt_base * 1.5f32
+
+    // Reset restores exact 1.0 identity on all 6 arrows.
+    WorldV3.reset_arrow_tuning(mut w)
+    let ak: u32 = 0u32
+    while ak < ARROW_KIND_COUNT_V6 {
+        let t: ArrowTuningScale = w.arrow_tuning[ak.to_u64()]
+        assert t.speed_scale == 1.0f32 && t.grav_scale == 1.0f32 && t.dmg_scale == 1.0f32
+        assert t.aoe_scale == 1.0f32 && t.cd_scale == 1.0f32 && t.draw_scale == 1.0f32
+        ak += 1u32
+    }
+}
+
+// (v11-4) 3 Difficulty presets (Story / Watcher / Eclipse): damage, score, focus, and OSP preservation.
+test "qa_v11_4: set_difficulty 0/1/2 scales damage, score, focus, and preserves OSP" {
+    let fr: BowFrame = zero_frame()
+
+    let ws: WorldV3 = WorldV3.init(0x7104u32, 0u32, 0u32)
+    let ww: WorldV3 = WorldV3.init(0x7104u32, 0u32, 0u32)
+    let we: WorldV3 = WorldV3.init(0x7104u32, 0u32, 0u32)
+    assert WorldV3.get_difficulty(ww) == BOW_DIFF_WATCHER
+    assert WorldV3.set_difficulty(mut ww, 3u32) == 0u32
+    assert bow_v6_set_difficulty(0u64, 0u32) == 0u32
+    assert bow_v6_get_difficulty(0u64) == BOW_DIFF_WATCHER
+
+    assert WorldV3.set_mode(mut ws, BOW_MODE_STORY) == 1u32
+    assert WorldV3.set_mode(mut ww, BOW_MODE_STORY) == 1u32
+    assert WorldV3.set_mode(mut we, BOW_MODE_STORY) == 1u32
+    ws.story.onb_beat = ONB_BEAT_SKIRMISH
+    ww.story.onb_beat = ONB_BEAT_SKIRMISH
+    we.story.onb_beat = ONB_BEAT_SKIRMISH
+
+    assert WorldV3.set_difficulty(mut ws, BOW_DIFF_STORY) == 1u32 && WorldV3.get_difficulty(ws) == 0u32
+    assert WorldV3.set_difficulty(mut ww, BOW_DIFF_WATCHER) == 1u32 && WorldV3.get_difficulty(ww) == 1u32
+    assert WorldV3.set_difficulty(mut we, BOW_DIFF_ECLIPSE) == 1u32 && WorldV3.get_difficulty(we) == 2u32
+
+    // 40 incoming dmg from 100 HP -> Story 78 (0.55x), Watcher 60 (1.0x), Eclipse 40 (1.50x).
+    let _ds: u32 = qa_step_dmg(mut ws, 1u32, 40u32, mut fr)
+    let _dw: u32 = qa_step_dmg(mut ww, 1u32, 40u32, mut fr)
+    let _de: u32 = qa_step_dmg(mut we, 1u32, 40u32, mut fr)
+    assert (ws.rpg.hp - 78.0f32).abs() < 0.01f32
+    assert (ww.rpg.hp - 60.0f32).abs() < 0.01f32
+    assert (we.rpg.hp - 40.0f32).abs() < 0.01f32
+
+    // Eclipse preserves One-Shot Protection on a lethal 250-dmg hit from 100 HP.
+    we.rpg.hp = 100.0f32; we.rpg.iframe_s = 0.0f32; we.rpg.osp_cd_s = 0.0f32
+    let _eo: u32 = qa_step_dmg(mut we, 2u32, 250u32, mut fr)
+    assert (we.rpg.hp - 1.0f32).abs() < 0.001f32 && we.rpg.osp_triggers == 1u32
+    assert we.story.mode == BOW_MODE_STORY
+
+    // Story grants generous OSP even at 45% HP (below Watcher's 60% threshold), shorter ICD & longer i-frames.
+    ws.rpg.hp = 45.0f32; ws.rpg.iframe_s = 0.0f32; ws.rpg.osp_cd_s = 0.0f32
+    let _so: u32 = qa_step_dmg(mut ws, 2u32, 250u32, mut fr)
+    assert (ws.rpg.hp - 1.0f32).abs() < 0.001f32 && ws.rpg.osp_triggers == 1u32
+    assert ws.rpg.osp_cd_s <= DIFF_STORY_OSP_ICD_S && ws.rpg.iframe_s > RPG_OSP_IFRAMES_S
+    assert ws.story.mode == BOW_MODE_STORY
+
+    // Eclipse 1.50x score multiplier (Orrery core hit: 50 -> 75).
+    WorldV3.trigger_orrery_hit(mut ww, 1u32)
+    WorldV3.trigger_orrery_hit(mut we, 1u32)
+    assert ww.sim.score == 50u32 && we.sim.score == 75u32
+
+    // Airborne Focus-Time drain: Story (1.35x endurance) > Watcher (1.0x) > Eclipse (tighter drain).
+    WorldV3.set_pose3(mut ws, 0.0f32, 25.0f32, 34.0f32, 0.0f32, 0.0f32, 0u32)
+    WorldV3.set_pose3(mut ww, 0.0f32, 25.0f32, 34.0f32, 0.0f32, 0.0f32, 0u32)
+    WorldV3.set_pose3(mut we, 0.0f32, 25.0f32, 34.0f32, 0.0f32, 0.0f32, 0u32)
+    ws.rpg.focus = 100.0f32; ww.rpg.focus = 100.0f32; we.rpg.focus = 100.0f32
+    let fi: u32 = 0u32
+    while fi < 30u32 {
+        let _a: u32 = qa_step(mut ws, BTN_DRAW, FIXED_DT, mut fr)
+        let _b: u32 = qa_step(mut ww, BTN_DRAW, FIXED_DT, mut fr)
+        let _c: u32 = qa_step(mut we, BTN_DRAW, FIXED_DT, mut fr)
+        fi += 1u32
+    }
+    assert ws.rpg.focus > ww.rpg.focus && ww.rpg.focus > we.rpg.focus
+}
