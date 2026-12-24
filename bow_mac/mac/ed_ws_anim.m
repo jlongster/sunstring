@@ -35,6 +35,7 @@
 #include "ed_core.h"
 #include "ed_anim_compare.h"
 #include "ed_anim_tools.h"
+#include "ed_rig_templates.h"
 #include "ed_graph.h"
 #include "ed_sculpt_mesh.h"
 #include "ed_vpaint.h"
@@ -276,7 +277,10 @@ static EdAnimToolsState   g_anim_tools;
 static bool               g_anim_tools_inited;
 static EdAnimCompareState g_anim_compare;
 static bool               g_anim_compare_inited;
-static int                g_tools_sub_tab; /* 0=Anim Tools, 1=Paint, 2=Sculpt, 3=QA */
+static EdRigTplState      g_rig_tpl;
+static bool               g_rig_tpl_inited;
+static uint32_t           g_rtpl_before_bones;
+static int                g_tools_sub_tab; /* 0=Anim, 1=Paint, 2=Sculpt, 3=QA, 4=Rig */
 static EdVpaint         g_vpaint;
 static bool             g_vpaint_inited;
 static EdSculpt         g_sculpt;
@@ -1255,6 +1259,8 @@ void ed_ws_anim_init(EdHostBridge *host) {
     g_anim_tools_inited = true;
     ed_anim_compare_init(&g_anim_compare);
     g_anim_compare_inited = true;
+    ed_rig_tpl_state_init(&g_rig_tpl);
+    g_rig_tpl_inited = true;
     g_tools_sub_tab = 0;
     ed_vpaint_init(&g_vpaint);
     g_vpaint_inited = true;
@@ -1274,6 +1280,7 @@ void ed_ws_anim_shutdown(void) {
         g_anim_tools_inited = false;
     }
     g_anim_compare_inited = false;
+    g_rig_tpl_inited = false;
     g_tools_sub_tab = 0;
     if (g_vpaint_inited) {
         ed_vpaint_shutdown(&g_vpaint);
@@ -1392,6 +1399,18 @@ void ed_ws_anim_open_doctor(void) {
     g_anim_compare.active_tab = 0;
 }
 
+void ed_ws_anim_open_rig_tpl(void) {
+    if (!g_rig_tpl_inited) {
+        ed_rig_tpl_state_init(&g_rig_tpl);
+        g_rig_tpl_inited = true;
+    }
+    if (g_ws.rig_loaded) {
+        g_rig_tpl.sel_kind = (int32_t)ed_rig_tpl_guess_kind(&g_ws.rig);
+    }
+    g_ws.right_tab = 2;
+    g_tools_sub_tab = 4;
+}
+
 EdRig *ed_ws_anim_active_rig(void) {
     return g_ws.rig_loaded ? &g_ws.rig : NULL;
 }
@@ -1456,7 +1475,8 @@ bool ed_ws_anim_save(EdHostBridge *host, bool full_fsync) {
         snprintf(dir, sizeof(dir), "%s", g_ws.rig.source_dir);
     } else {
         const char *assets = (host && host->assets_dir) ? host->assets_dir : "assets";
-        snprintf(dir, sizeof(dir), "%s/creatures/%s", assets, ed_rig_arch_name(g_ws.rig.arch));
+        const char *sub = (g_ws.rig.arch >= ED_ARCH_DAWN_SENTINEL) ? "creatures_extra" : "creatures";
+        snprintf(dir, sizeof(dir), "%s/%s/%s", assets, sub, ed_rig_arch_name(g_ws.rig.arch));
     }
     if (!ed_rig_save_atomic(&g_ws.rig, dir, full_fsync, err, sizeof(err))) {
         ed_ui_toast(ED_TOAST_ERR, "Save failed: %s", err);
@@ -1523,13 +1543,29 @@ bool ed_ws_anim_bake_bcr(EdHostBridge *host, bool full_fsync, EdBcrBakeStats *ou
     }
     double t_pack = CACurrentMediaTime();
 
-    if (!ed_bcr_write_atomic(build_bcr, out_bytes, out_len, full_fsync, err, sizeof(err))) {
+    char write_bcr[512] = {0};
+    bool in_app_bundle = false;
+    @autoreleasepool {
+        in_app_bundle = [[NSBundle mainBundle].bundlePath hasSuffix:@".app"];
+        if (in_app_bundle) {
+            NSString *sup = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/bow"];
+            [[NSFileManager defaultManager] createDirectoryAtPath:sup
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:nil];
+            NSString *dst = [sup stringByAppendingPathComponent:@"creatures.bcr"];
+            if (dst.UTF8String) snprintf(write_bcr, sizeof(write_bcr), "%s", dst.UTF8String);
+        }
+    }
+    if (!write_bcr[0]) snprintf(write_bcr, sizeof(write_bcr), "%s", build_bcr);
+
+    if (!ed_bcr_write_atomic(write_bcr, out_bytes, out_len, full_fsync, err, sizeof(err))) {
         free(out_bytes);
         ed_ui_toast(ED_TOAST_ERR, "BCR1 write failed: %s", err);
         return false;
     }
-    if (host && host->creatures_path && host->creatures_path[0] &&
-        strcmp(host->creatures_path, build_bcr) != 0) {
+    if (!in_app_bundle && host && host->creatures_path && host->creatures_path[0] &&
+        strcmp(host->creatures_path, write_bcr) != 0) {
         (void)ed_bcr_write_atomic(host->creatures_path, out_bytes, out_len, full_fsync, err, sizeof(err));
     }
     double t_disk = CACurrentMediaTime();
@@ -2921,9 +2957,19 @@ static void an_at_after_edit(void *user, bool cancelled) {
     g_at_before_n = 0u;
 }
 
+static void an_rtpl_before_edit(void *user, const char *label) {
+    g_rtpl_before_bones = g_ws.rig.bone_count;
+    an_at_before_edit(user, label);
+}
+
+static void an_rtpl_after_edit(void *user, bool cancelled) {
+    bool same_bones = (g_ws.rig.bone_count == g_rtpl_before_bones);
+    an_at_after_edit(user, cancelled || !same_bones);
+}
+
 static void an_draw_tools_inspector(EdWsCtx *ctx) {
-    static const char *const kToolTabs[4] = { "Anim Tools", "Paint", "Sculpt", "QA" };
-    g_tools_sub_tab = ed_ui_tabs("anim_tools_sub", kToolTabs, 4, g_tools_sub_tab);
+    static const char *const kToolTabs[5] = { "Anim", "Paint", "Sculpt", "QA", "Rig" };
+    g_tools_sub_tab = ed_ui_tabs("anim_tools_sub", kToolTabs, 5, g_tools_sub_tab);
     ed_ui_spacing(4.0f);
 
     if (g_tools_sub_tab == 0) {
@@ -3020,7 +3066,7 @@ static void an_draw_tools_inspector(EdWsCtx *ctx) {
         if ((sc_act & ED_SCULPT_ACT_BAKE_REQUESTED) != 0u) {
             (void)ed_ws_anim_bake_bcr(ctx ? ctx->host : NULL, false, NULL);
         }
-    } else {
+    } else if (g_tools_sub_tab == 3) {
         if (!g_anim_compare_inited) {
             ed_anim_compare_init(&g_anim_compare);
             g_anim_compare_inited = true;
@@ -3047,6 +3093,66 @@ static void an_draw_tools_inspector(EdWsCtx *ctx) {
             case ED_AC_ACT_JUMP_FRAME:
                 g_ws.frame_f = (float)jump_f;
                 g_ws.playing = false;
+                an_eval_current_pose(ctx ? ctx->now_s : 0.0);
+                break;
+            default:
+                break;
+        }
+    } else {
+        if (!g_rig_tpl_inited) {
+            ed_rig_tpl_state_init(&g_rig_tpl);
+            g_rig_tpl_inited = true;
+            g_rig_tpl.sel_kind = (int32_t)ed_rig_tpl_guess_kind(&g_ws.rig);
+        }
+        char tools_dir[512];
+        if (ctx && ctx->host && ctx->host->root_dir && ctx->host->root_dir[0]) {
+            snprintf(tools_dir, sizeof(tools_dir), "%s/tools", ctx->host->root_dir);
+        } else {
+            snprintf(tools_dir, sizeof(tools_dir), "tools");
+        }
+        char cjson_path[512] = {0};
+        if (g_ws.rig.source_dir[0] && g_ws.rig.name[0]) {
+            snprintf(cjson_path, sizeof(cjson_path), "%s/%s.cjson",
+                     g_ws.rig.source_dir, g_ws.rig.name);
+        }
+        EdRigTplCtx rctx = {
+            .rig            = &g_ws.rig,
+            .clip_idx       = g_ws.clip_idx,
+            .sel_mask       = g_ws.sel_mask,
+            .active_bone    = g_ws.active_bone,
+            .tools_dir      = tools_dir,
+            .cjson_path     = cjson_path[0] ? cjson_path : NULL,
+            .auto_skin      = NULL,
+            .auto_skin_user = NULL,
+            .user           = ctx,
+            .before_edit    = an_rtpl_before_edit,
+            .after_edit     = an_rtpl_after_edit,
+        };
+        EdRigTplAction ract = ed_rig_tpl_draw_panel(&g_rig_tpl, &rctx);
+        switch (ract) {
+            case ED_RTPL_ACT_AUTOFIT:
+            case ED_RTPL_ACT_MIRROR_SKEL:
+            case ED_RTPL_ACT_STARTER_SET: {
+                uint32_t valid_mask = (g_ws.rig.bone_count >= 32u)
+                    ? 0xFFFFFFFFu : ((1u << g_ws.rig.bone_count) - 1u);
+                g_ws.sel_mask &= valid_mask;
+                if (g_ws.active_bone >= (int32_t)g_ws.rig.bone_count) {
+                    g_ws.active_bone = (g_ws.rig.bone_count > 0u) ? 0 : -1;
+                }
+                if (ract == ED_RTPL_ACT_AUTOFIT) g_ws.rig.mesh_dirty_mask |= 1u;
+                for (uint32_t ci = 0u; ci < BCR_CLIP_COUNT; ++ci) {
+                    an_mark_clip_dirty(ci);
+                }
+                g_ws.audit_dirty = true;
+                ed_rig_eval_all_dirty(&g_ws.rig);
+                an_eval_current_pose(ctx ? ctx->now_s : 0.0);
+                break;
+            }
+            case ED_RTPL_ACT_BREATHING:
+            case ED_RTPL_ACT_ANTICIPATE:
+            case ED_RTPL_ACT_OVERLAP:
+            case ED_RTPL_ACT_HIT_REACT:
+                an_mark_clip_dirty(g_ws.clip_idx);
                 an_eval_current_pose(ctx ? ctx->now_s : 0.0);
                 break;
             default:

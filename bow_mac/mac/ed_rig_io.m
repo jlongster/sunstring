@@ -1485,11 +1485,15 @@ bool ed_rig_load_arch(const char *assets_dir, uint32_t arch, EdRig *out, char *e
         return false;
     }
     const char *nm = ed_rig_arch_name(arch);
-    char p1[512], p2[512];
-    snprintf(p1, sizeof(p1), "%s/creatures/%s/%s.cjson", assets_dir, nm, nm);
-    if (ed_rig_load(p1, out, err, err_cap)) return true;
-    snprintf(p2, sizeof(p2), "%s/%s/%s.cjson", assets_dir, nm, nm);
-    return ed_rig_load(p2, out, err, err_cap);
+    char p[512];
+    snprintf(p, sizeof(p), "%s/creatures/%s/%s.cjson", assets_dir, nm, nm);
+    if (ed_rig_load(p, out, err, err_cap)) return true;
+    snprintf(p, sizeof(p), "%s/creatures_extra/%s/%s.cjson", assets_dir, nm, nm);
+    if (ed_rig_load(p, out, err, err_cap)) return true;
+    snprintf(p, sizeof(p), "%s/creatures_extra/%s.cjson", assets_dir, nm);
+    if (ed_rig_load(p, out, err, err_cap)) return true;
+    snprintf(p, sizeof(p), "%s/%s/%s.cjson", assets_dir, nm, nm);
+    return ed_rig_load(p, out, err, err_cap);
 }
 
 bool ed_rig_validate(const EdRig *r, char *err, size_t err_cap) {

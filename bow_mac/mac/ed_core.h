@@ -201,7 +201,11 @@ typedef enum : uint8_t {
     ED_SHOT_BOW_TUNER   = 20u,
     ED_SHOT_ANIM_QA     = 21u,
     ED_SHOT_CODEX       = 22u,
-    ED_SHOT_BESTIARY    = 23u
+    ED_SHOT_BESTIARY    = 23u,
+    ED_SHOT_SPLINE      = 24u,
+    ED_SHOT_RIG_TPL     = 25u,
+    ED_SHOT_ANIM_STAG   = 26u,
+    ED_SHOT_KEYBINDS    = 27u
 } EdShotTarget;
 
 /* -------------------------------------------------------------------------- */
@@ -497,7 +501,8 @@ typedef struct EdHostBridge {
     uint32_t              tmap_ally_alive;
     bool                  tmap_can_teleport; /* Sandbox or God Mode */
     bool                  headless;          /* --shot / --bench (never overwrite settings.json) */
-    uint8_t               tmap_pad0, tmap_pad1;
+    bool                  in_game_menu;      /* true on Title/Pause/Victory/Defeat (blocks O/M/J) */
+    uint8_t               tmap_pad1;
     const char           *gpu_name;          /* nullable; shown in Settings -> Graphics */
 
     /* Optional live snapshot for Lore Codex & Bestiary (nullable) */
@@ -682,6 +687,8 @@ void ed_ws_world_set_brush_active(bool active);
 void ed_ws_world_set_left_tab(int tab); /* 0=Outliner, 1=Prefabs, 2=Assets, 3=Map */
 void ed_ws_world_open_gen(void);
 void ed_ws_world_open_doctor(void);
+void ed_ws_world_open_spline(void);
+void ed_ws_world_apply_spline_preset(int preset);
 
 /* Cmd+2: ECS Inspector, 131k GPU Horde Pick, Systems & Profiler */
 void ed_ws_ecs_init(EdHostBridge *host);
@@ -732,6 +739,7 @@ EdRig *ed_ws_anim_active_rig(void);
 void ed_ws_anim_open_tools(int sub_tab); /* 0=Poses, 1=Reduce, 2=Retarget, 3=Events */
 void ed_ws_anim_open_graph(void);
 void ed_ws_anim_open_doctor(void);
+void ed_ws_anim_open_rig_tpl(void);
 
 /* Cmd+5: VFX, Orrery, Moods & ShaderForge */
 void ed_ws_vfx_init(EdHostBridge *host);

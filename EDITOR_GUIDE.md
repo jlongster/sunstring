@@ -235,7 +235,7 @@ Press `?` in-editor at any time for the live cheat sheet (validated conflict-fre
 | `` ` `` | Developer Console (``⇧` `` tall) | `F3` | Cycle Perf Overlay |
 | `⌘Z` / `⇧⌘Z` | Undo / Redo | `Esc` | Cancel / Close / Deselect |
 | `Q` / `W` / `E` / `R` | Select / Move / Rotate / Scale | `F` / `G` | Focus Selection / Game View |
-| `O` / `M` | Photo Mode / Tactical Map | `⌘,` | Settings |
+| `O` / `M` / `J` | Photo Mode / Tactical Map / Lore Codex | `⌘,` | Settings & Keybinds |
 
 ### World (`⌘1`), ECS (`⌘2`) & Playground (`⌘3`)
 | Context | Key | Action | Context | Key | Action |
@@ -269,7 +269,7 @@ Press `?` in-editor at any time for the live cheat sheet (validated conflict-fre
 ### World Generator & Bonus Maps (`⌘1 → Gen`, `⌘K → World Generator / Erosion`)
 - Available as the **Gen** tab in both the right-hand **Inspector** and **Terrain Brush** panels (`ed_world_gen`), fully undoable via `⌘Z` / `⇧⌘Z` with platform, spawn, and arch protection masks.
 - Includes **hydraulic-droplet & thermal erosion**, **7 feature stamps** (Ridge, Plateau, Crater, Mesa, Valley Carve, Smooth All, Reset Deltas), **4 auto-biome PBR splat painters** (Lush Alpine, Scorched Eclipse, Autumn Gold, Frost-Kissed), and **auto-scatter** for forests and rocks.
-- **Level Presets** load `valley.json` (Solen Vale) plus the two bonus maps: **`eclipse_caldera.json`** (Eclipse Caldera, `⌘K → Load Eclipse Caldera`) and **`dawn_citadel.json`** (Dawn Citadel, `⌘K → Load Dawn Citadel`).
+- **Level Presets** load `valley.json` (Solen Vale) plus the three bonus maps: **`eclipse_caldera.json`** (Eclipse Caldera), **`dawn_citadel.json`** (Dawn Citadel), and **`autumn_sanctuary.json`** (Autumn Sanctuary, `⌘K → Load Autumn Sanctuary`).
 - Headless capture: `--editor-shot world_gen`.
 
 ### Wave & Formation Designer (`⌘6 → Waves`, `⌘K → Wave & Formation Designer`)
@@ -325,6 +325,13 @@ Builds a double-clickable, ad-hoc-signed macOS bundle at `build/Sunstring.app` (
 ### Animation Quality Doctor (`⌘4 → Tools`)
 - Clip diagnostics and diff analyzer (`ed_anim_compare`) across all 8 creature archetypes: foot-skate detector (1-click **Plant Feet**), ground-penetration check (1-click **Lift to Floor**), loop-seam continuity score `0..100` / `A+–C` (1-click **Heal Seam**), and `>3σ` pop/jerk spike detector with **Jump to Frame**.
 - Also provides side-by-side 2-clip velocity/energy/angular sparklines and a BAT memory & FP16 quantization-error budget (`bones * frames * 24 B`).
+
+### v10 Gold Master Additions (44 `ed_*` Modules)
+- **Spline Scatter Tool (`ed_spline`, `⌘1 → Gen → Spline`, `⌘K → Spline Scatter Tool`):** up to 8 named 3D Catmull-Rom/centripetal splines (64 points each) with arc-length-uniform spacing, 4 presets (Avenue, Circle Ring, S-Curve Trail, Perimeter Arc), live draggable 3D handles & ghost ticks, atomic JSON Save/Load, and undo-backed **Bake to Props** (`--editor-shot spline`).
+- **Auto-Rig Templates & `.glb` Export (`ed_rig_templates`, `⌘4 → Tools → Rig`, `⌘K → Auto-Rig Templates`):** 5 BCR1-ready auto-fit skeleton templates (Biped, Quadruped, Wyvern, Hexapod, Archon; all ≤ 28 bones), 1-click procedural clip-polish ops (Breathing, Anticipation, Overlap, Hit-React, 4-Clip Starter Set, Mirror L→R), and 1-click **Export `.glb`** via `tools/export_glb.py --validate` (`--editor-shot rig_tpl`, `--editor-shot anim_stag`).
+- **Interactive Keybind Remapper (`ed_keybinds`, `⌘, → Keybinds`, `⌘K → Keybinds`):** 51 actions across Play, Editor, Animate, and Camera with search, category pills, click-to-rebind (`Esc` cancels without closing Settings, `Backspace` clears), live per-category conflict badges + smart **Swap**, and atomic persistence to `~/Library/Application Support/bow/keybinds.json` (`--editor-shot keybinds`).
+- **Lore Codex & Bestiary (`ed_codex`, `J` in Play mode):** in-game Chronicle, Quiver/Combo Compendium, and 8-archetype Bestiary (`--editor-shot codex`, `--editor-shot bestiary`).
+- **All 44 `ed_*.{c,m}` modules** are compiled into `bow_mac/package.blood` under `-std=c23 -fobjc-arc -O3 -Wall -Wextra -Werror`; `Animate` also loads/saves `assets/creatures_extra/` (Dawn Sentinel, Dawn Stag, Rift Archon), and `.app`-bundle exports default to `~/Desktop/` (with `creatures.bcr` overrides in `~/Library/Application Support/bow/`).
 
 ### Full Asset Validator (`tools/validate_all_assets.py`)
 Pure Python 3 stdlib check covering every file under `bow/assets/` (`.cjson`, `.pjson`, `.glb` + `import_glb.py` smoke test, `creatures.bcr`, `.prefab.json`, levels, `waves.json`, `lore.json`, `sunstring_trailer.json`, `.blend` headers, and stray/unaccounted files):

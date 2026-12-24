@@ -602,7 +602,20 @@ static void cs_sort_keys(EdCamSeq *seq) {
     }
 }
 
+static void cs_ensure_writable_default_mp4(void) {
+    if (strcmp(g_cs.mp4_path, "build/trailer_1080p60.mp4") != 0) return;
+    @autoreleasepool {
+        if ([[NSBundle mainBundle].bundlePath hasSuffix:@".app"]) {
+            NSString *desk = [NSHomeDirectory() stringByAppendingPathComponent:@"Desktop/trailer_1080p60.mp4"];
+            if (desk.UTF8String) {
+                snprintf(g_cs.mp4_path, sizeof(g_cs.mp4_path), "%s", desk.UTF8String);
+            }
+        }
+    }
+}
+
 void ed_camseq_init(EdCamSeq *seq) {
+    cs_ensure_writable_default_mp4();
     if (!seq) return;
     memset(seq, 0, sizeof(*seq));
     snprintf(seq->name, sizeof(seq->name), "trailer_main");
@@ -1918,6 +1931,7 @@ void ed_camseq_draw_timeline(EdCamSeq *seq, EdRect r, EdCam *cam) {
                             ed_ui_toast(ED_TOAST_ERR, "Rec end err: %s", g_rec.last_err);
                         }
                     } else {
+                        cs_ensure_writable_default_mp4();
                         if (ed_camseq_record_begin(g_cs.mp4_path, CS_DEFAULT_W, CS_DEFAULT_H,
                                                    seq->fps)) {
                             ed_ui_toast(ED_TOAST_INFO, "Recording 1080p%.0f -> %s",

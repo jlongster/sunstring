@@ -524,6 +524,7 @@ struct BowAudioDsp {
     /* ---- Lock-free 5-bus mixer gains & live Editor meters ---- */
     _Atomic float    mix_gain[BOW_MIX_COUNT];
     _Atomic uint32_t muted;
+    _Atomic bool     reset_requested;
     _Atomic float    meter_peak_l[BOW_MIX_COUNT];
     _Atomic float    meter_peak_r[BOW_MIX_COUNT];
     _Atomic float    meter_rms;
@@ -2626,6 +2627,7 @@ void audio_dsp_init_inplace(BowAudioDsp *dsp, uint32_t seed) {
         dsp->slew_mix[b] = mg[b];
     }
     atomic_init(&dsp->muted, 0u);
+    atomic_init(&dsp->reset_requested, false);
     atomic_init(&dsp->meter_rms, 0.0f);
     atomic_init(&dsp->meter_gr_db, 0.0f);
     atomic_init(&dsp->meter_intensity, 0.0f);
@@ -2765,6 +2767,65 @@ void audio_dsp_get_meters(const BowAudioDsp *dsp, BowAudioMeters *out_meters) {
     out_meters->dropped_events = atomic_load_explicit(&dsp->meter_dropped, memory_order_relaxed);
 }
 
+static void dsp_reset_rt_state(BowAudioDsp *dsp) {
+    /* Discard pending SPSC events as the sole consumer (never touch ring_tail or atomic_init). */
+    uint32_t tail = atomic_load_explicit(&dsp->ring_tail, memory_order_acquire);
+    atomic_store_explicit(&dsp->ring_head, tail, memory_order_release);
+
+    /* Zero only audio-thread-owned DSP state (voices, envelopes, filters, delay lines,
+     * FDN reverb, music, limiter, local meters); leave ring, triple-buffer & atomics intact. */
+    size_t off = offsetof(BowAudioDsp, voice_seq);
+    memset((uint8_t *)dsp + off, 0, sizeof(*dsp) - off);
+
+    for (uint32_t b = 0; b < BOW_MIX_COUNT; ++b) {
+        dsp->slew_mix[b] = atomic_load_explicit(&dsp->mix_gain[b], memory_order_relaxed);
+        atomic_store_explicit(&dsp->meter_peak_l[b], 0.0f, memory_order_relaxed);
+        atomic_store_explicit(&dsp->meter_peak_r[b], 0.0f, memory_order_relaxed);
+    }
+    dsp->slew_mute = atomic_load_explicit(&dsp->muted, memory_order_relaxed) ? 0.0f : 1.0f;
+    dsp->slew_orr_dist = 80.0f;
+    dsp->slew_wind = 0.35f;
+    dsp->cur_frame.orrery_dist = 80.0f;
+    dsp->cur_frame.wind_gust = 0.35f;
+    dsp->orr_hz = k_orrery_root_hz[0];
+    dsp->vac_gain = 1.0f;
+    dsp->lim_gain = 1.0f;
+    dsp->chime_timer = 0.8f;
+
+    for (uint32_t i = 0; i < BOW_AUDIO_MAX_VOICES; ++i) {
+        dsp->voices[i].ks_a = -1;
+        dsp->voices[i].ks_b = -1;
+    }
+    for (uint32_t i = 0; i < FDN_LINES; ++i) {
+        dsp->fdn.lfo_ph[i] = (float)i * (1.0f / (float)FDN_LINES);
+    }
+    fdn_update_params(&dsp->fdn, MOOD_GOLDEN, 0.0f, 0.0f);
+
+    dsp->music.bpm = 76.0f;
+    dsp->music.last_step16 = 0xFFFFFFFFu;
+    dsp->music.bar_idx = 3u;
+    for (int i = 0; i < 6; ++i) {
+        dsp->music.pad_hz[i] = k_chords_lydian[0][i];
+        dsp->music.pad_ph_a[i] = rng_u01(&dsp->rng);
+        dsp->music.pad_ph_b[i] = rng_u01(&dsp->rng);
+    }
+    dsp->music.sub_hz = k_bass_lydian[0];
+    dsp->music.brass_hz = k_bass_lydian[0] * 2.0f;
+    dsp->music.choir_hz = k_lead_epic[0];
+    svf_set(&dsp->focus_lp_l, 18000.0f, 0.72f);
+    svf_set(&dsp->focus_lp_r, 18000.0f, 0.72f);
+
+    atomic_store_explicit(&dsp->meter_rms, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&dsp->meter_gr_db, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&dsp->meter_intensity, 0.0f, memory_order_relaxed);
+    atomic_store_explicit(&dsp->meter_active_voices, 0u, memory_order_relaxed);
+}
+
+void audio_dsp_request_reset(BowAudioDsp *dsp) {
+    if (!dsp) return;
+    atomic_store_explicit(&dsp->reset_requested, true, memory_order_release);
+}
+
 void audio_dsp_render_planar(BowAudioDsp *dsp, float *out_l, float *out_r, uint32_t n_frames) {
     if (!out_l || !out_r || n_frames == 0u) return;
     if (!dsp) {
@@ -2773,6 +2834,9 @@ void audio_dsp_render_planar(BowAudioDsp *dsp, float *out_l, float *out_r, uint3
         return;
     }
     uint64_t prev_fpcr = dsp_enter_ftz();
+    if (atomic_exchange_explicit(&dsp->reset_requested, false, memory_order_acq_rel)) {
+        dsp_reset_rt_state(dsp);
+    }
     dsp_drain_transport(dsp);
     uint32_t pos = 0u;
     while (pos < n_frames) {
@@ -2793,6 +2857,9 @@ void audio_dsp_render_interleaved(BowAudioDsp *dsp, float *out_lr, uint32_t n_fr
     float tmp_l[DSP_SUBBLOCK];
     float tmp_r[DSP_SUBBLOCK];
     uint64_t prev_fpcr = dsp_enter_ftz();
+    if (atomic_exchange_explicit(&dsp->reset_requested, false, memory_order_acq_rel)) {
+        dsp_reset_rt_state(dsp);
+    }
     dsp_drain_transport(dsp);
     uint32_t pos = 0u;
     while (pos < n_frames) {

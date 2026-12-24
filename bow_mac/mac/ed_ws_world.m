@@ -21,6 +21,7 @@
 #include "ed_terrain.h"
 #include "ed_world_gen.h"
 #include "ed_level_doctor.h"
+#include "ed_spline.h"
 #include "ed_prefabs.h"
 #include "ed_assets.h"
 
@@ -151,6 +152,7 @@ typedef struct EdWorldState {
     int               left_tab;        /* 0 = Outliner, 1 = Prefabs, 2 = Assets, 3 = Map */
     int               right_tab;       /* 0 = Inspect, 1 = Sky & ToD, 2 = Gen, 3 = Check */
     int               brush_tab;       /* 0 = Brush, 1 = Gen */
+    int               gen_sub_tab;     /* 0 = Terrain, 1 = Spline */
     int               palette_tab;     /* 0 = Props, 1 = Platforms, 2 = World */
     float             tod_hours;       /* 0..24 h convenience slider */
     EdRect            toolbar_rect;
@@ -182,6 +184,8 @@ static EdWorldGen     g_world_gen;
 static bool           g_world_gen_inited;
 static EdLevelDoctor  g_level_doctor;
 static bool           g_level_doctor_inited;
+static EdSplineTool   g_spline;
+static bool           g_spline_inited;
 
 static const char *const kPropKindNames[PROP_KIND_COUNT] = {
     "Pine", "Autumn Birch", "Boulder", "Arch", "Standing Stone", "Target"
@@ -2419,11 +2423,82 @@ static void ws_ensure_world_gen(const EdDocument *doc) {
     g_world_gen_inited = true;
 }
 
+static void ws_ensure_spline(void) {
+    if (g_spline_inited) return;
+    ed_spline_tool_init(&g_spline);
+    g_spline_inited = true;
+}
+
+static float ws_spline_terrain_fn(void *user, float x, float z) {
+    (void)user;
+    return bow_terrain_height(x, z);
+}
+
+static uint32_t ws_spline_bake_fn(void *user, const BowProp *props,
+                                  uint32_t count, const char *spline_name) {
+    EdWsCtx *ctx = (EdWsCtx *)user;
+    EdDocument *doc = (ctx && ctx->doc) ? ctx->doc : g_ws.last_doc;
+    EdHostBridge *host = (ctx && ctx->host) ? ctx->host : g_ws.last_host;
+    if (!doc || !props || count == 0u || doc->prop_count >= ED_MAX_PROPS) return 0u;
+
+    uint32_t room = ED_MAX_PROPS - doc->prop_count;
+    uint32_t add = (count < room) ? count : room;
+    ws_drag_begin(doc, ED_WM_PROPS, "Spline Bake");
+    for (uint32_t i = 0u; i < add; ++i) {
+        uint32_t dst = doc->prop_count + i;
+        doc->props[dst]       = props[i];
+        doc->prop_uids[dst]   = ed_uid_alloc(doc);
+        doc->prop_groups[dst] = 0ULL;
+    }
+    doc->prop_count += add;
+    ws_ensure_uids(doc);
+    ws_drag_commit(doc, host, 0ULL);
+    ws_sync_host(host, doc, ED_WM_PROPS, true);
+    if (doc->prop_count > BOW_MAX_PROPS) {
+        ed_ui_toast(ED_TOAST_WARN, "Baked %u props from %s (%u > %u CPU cap)",
+                    add, (spline_name && spline_name[0]) ? spline_name : "Spline",
+                    doc->prop_count, (unsigned)BOW_MAX_PROPS);
+    } else {
+        ed_ui_toast(ED_TOAST_OK, "Baked %u props from %s",
+                    add, (spline_name && spline_name[0]) ? spline_name : "Spline");
+    }
+    return add;
+}
+
+static EdSplineCallbacks ws_make_spline_cbs(EdWsCtx *ctx) {
+    float ox = 0.0f, oz = 0.0f;
+    if (ctx && ctx->cam) {
+        ox = ctx->cam->pivot[0];
+        oz = ctx->cam->pivot[2];
+        if (!isfinite(ox) || fabsf(ox) > 160.0f) ox = 0.0f;
+        if (!isfinite(oz) || fabsf(oz) > 160.0f) oz = 0.0f;
+    }
+    return (EdSplineCallbacks){
+        .terrain_fn    = ws_spline_terrain_fn,
+        .terrain_user  = NULL,
+        .bake_fn       = ws_spline_bake_fn,
+        .bake_user     = ctx,
+        .line_fn       = NULL,
+        .line_user     = NULL,
+        .preset_origin = { ox, bow_terrain_height(ox, oz), oz, 1.0f },
+    };
+}
+
 static void ws_draw_world_gen_tab(EdWsCtx *ctx) {
+    static const char *const kGenTabs[2] = { "Terrain", "Spline" };
+    g_ws.gen_sub_tab = ed_ui_tabs("ws_w_gsub", kGenTabs, 2, g_ws.gen_sub_tab);
+    ed_ui_spacing(4.0f);
+    if (g_ws.gen_sub_tab == 1) {
+        ws_ensure_spline();
+        EdSplineCallbacks cbs = ws_make_spline_cbs(ctx);
+        (void)ed_spline_draw_contents(&g_spline, &cbs);
+        return;
+    }
+
     ws_ensure_world_gen(ctx->doc);
     if (ed_ui_section("Level Presets", true)) {
-        static const float kW3[3] = { 1.0f, 1.0f, 1.0f };
-        ed_ui_row_begin(3, kW3);
+        static const float kW2[2] = { 1.0f, 1.0f };
+        ed_ui_row_begin(2, kW2);
         if (ed_ui_button("Valley", ED_BTN_DEFAULT)) {
             (void)ed_ws_world_load_file(ctx->host, ctx->doc, "valley.json");
         }
@@ -2432,10 +2507,16 @@ static void ws_draw_world_gen_tab(EdWsCtx *ctx) {
             (void)ed_ws_world_load_file(ctx->host, ctx->doc, "eclipse_caldera.json");
         }
         if (ed_ui_is_item_hovered()) ed_ui_tooltip("Load assets/levels/eclipse_caldera.json");
+        ed_ui_row_end();
+        ed_ui_row_begin(2, kW2);
         if (ed_ui_button("Citadel", ED_BTN_DEFAULT)) {
             (void)ed_ws_world_load_file(ctx->host, ctx->doc, "dawn_citadel.json");
         }
         if (ed_ui_is_item_hovered()) ed_ui_tooltip("Load assets/levels/dawn_citadel.json");
+        if (ed_ui_button("Sanctuary", ED_BTN_DEFAULT)) {
+            (void)ed_ws_world_load_file(ctx->host, ctx->doc, "autumn_sanctuary.json");
+        }
+        if (ed_ui_is_item_hovered()) ed_ui_tooltip("Load assets/levels/autumn_sanctuary.json");
         ed_ui_row_end();
         if (g_ws.status_msg[0]) {
             ed_ui_label(g_ws.status_msg, ED_FONT_UI_SM, ED_COL_TEXT_SECONDARY);
@@ -2802,6 +2883,7 @@ void ed_ws_world_shutdown(void) {
     g_assets_scanned  = false;
     g_world_gen_inited = false;
     g_level_doctor_inited = false;
+    g_spline_inited = false;
     memset(&g_ws, 0, sizeof(g_ws));
 }
 
@@ -2809,6 +2891,7 @@ void ed_ws_world_open_gen(void) {
     if (!g_ws.initialized) ed_ws_world_init(NULL);
     g_ws.right_tab = 2;
     g_ws.brush_tab = 1;
+    g_ws.gen_sub_tab = 0;
     ws_ensure_world_gen(g_ws.last_doc);
 }
 
@@ -2817,6 +2900,31 @@ void ed_ws_world_open_doctor(void) {
     g_ws.brush_active = false;
     g_ws.right_tab = 3;
     ws_ensure_level_doctor();
+}
+
+void ed_ws_world_open_spline(void) {
+    if (!g_ws.initialized) ed_ws_world_init(NULL);
+    g_ws.brush_active = false;
+    g_ws.right_tab = 2;
+    g_ws.brush_tab = 1;
+    g_ws.gen_sub_tab = 1;
+    ws_ensure_spline();
+}
+
+void ed_ws_world_apply_spline_preset(int preset) {
+    ws_ensure_spline();
+    if (preset < 0 || preset >= (int)ED_SPLINE_PRESET_COUNT) preset = (int)ED_SPLINE_PRESET_AVENUE;
+    if (g_spline.count == 0u) {
+        (void)ed_spline_add(&g_spline, "Avenue");
+    }
+    EdSpline *sp = ed_spline_get_active(&g_spline);
+    if (!sp) return;
+    (void)ed_spline_apply_preset(sp, (EdSplinePreset)preset,
+                                 0.0f, bow_terrain_height(0.0f, 0.0f), 0.0f,
+                                 ws_spline_terrain_fn, NULL);
+    g_spline.show_preview     = true;
+    g_spline.show_handles     = true;
+    g_spline.show_ghost_ticks = true;
 }
 
 void ed_ws_world_set_left_tab(int tab) {
@@ -3030,6 +3138,15 @@ void ed_ws_world_draw(EdWsCtx *ctx) {
                          (gd.events != ED_GEV_NONE);
         }
 
+        /* 3D Spline Scatter preview & draggable control-point handles */
+        if (!ctx->game_view && g_spline_inited && g_spline.show_preview && g_spline.count > 0u) {
+            bool sp_tab = (g_ws.right_tab == 2 && g_ws.gen_sub_tab == 1);
+            EdSplineCallbacks scbs = ws_make_spline_cbs(ctx);
+            if (ed_spline_draw_preview(&g_spline, in, sp_tab && vp_hit && !gizmo_busy, &scbs)) {
+                gizmo_busy = true;
+            }
+        }
+
         /* 3D click picking */
         if (doc && ctx->gframe && in && vp_hit && !gizmo_busy &&
             (in->pressed & ED_MB_LEFT) && !(in->mods & ED_MOD_OPT) &&
@@ -3047,6 +3164,10 @@ void ed_ws_world_draw(EdWsCtx *ctx) {
     }
 
     if (!ctx->game_view) {
+        if (g_ws.brush_active && g_spline_inited && g_spline.show_preview && g_spline.count > 0u) {
+            EdSplineCallbacks scbs = ws_make_spline_cbs(ctx);
+            (void)ed_spline_draw_preview(&g_spline, NULL, false, &scbs);
+        }
         ws_draw_3d_overlays(doc);
         ws_draw_left_dock(ctx);
         ws_draw_right_dock(ctx);

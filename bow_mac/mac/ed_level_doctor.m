@@ -437,6 +437,18 @@ static uint32_t doc_scan_internal(EdLevelDoctor *doc, const EdLevelDoctorScene *
     bool has_landmark_arch = false;
 
     /* ---- 4a. Props ---- */
+    if (n_props > BOW_MAX_PROPS) {
+        const BowProp *p_cap = &sc->props[BOW_MAX_PROPS];
+        float px = isfinite(p_cap->x) ? p_cap->x : 0.0f;
+        float py = isfinite(p_cap->y) ? p_cap->y : 0.0f;
+        float pz = isfinite(p_cap->z) ? p_cap->z : 0.0f;
+        doc_push(doc, ED_DOC_SEV_WARN, ED_DOC_CAT_PROP_OOB,
+                 ED_DOC_TARGET_PROP, BOW_MAX_PROPS, n_props,
+                 ED_DOC_FIX_NONE, false,
+                 px, py, pz, px, py, pz,
+                 "Prop count %u > %u: props %u+ render on GPU without CPU arrow collision",
+                 n_props, (unsigned)BOW_MAX_PROPS, (unsigned)BOW_MAX_PROPS);
+    }
     for (uint32_t i = 0u; i < n_props; ++i) {
         const BowProp *p = &sc->props[i];
         const char *kn = doc_prop_kind_name(p->kind);

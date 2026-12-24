@@ -1,6 +1,14 @@
-# SUNSTRING (`bow` v9)
+# SUNSTRING (`bow` v10 — GOLD MASTER)
 
 A native 120 FPS first-person alpine-valley archery game built in **Blood 0.0.21** + pure **AppKit / Metal 3.2** (zero SDL3, zero Dawn).
+
+## What's in v10 GOLD MASTER (44 Editor Modules, 31 Blender Assets, P0/P1 Audit Fixes, Standalone `Sunstring.app`)
+
+- **P0/P1 Audit Fixes & macOS Lifecycle:** RT-safe atomic audio reset (`audio_dsp_request_reset` / `audio_mac_request_reset` — zero `atomic_init` on the audio thread, SPSC ring drain), native `Sunstring` + `Window` `NSMenu` and `NSApplicationDelegate` clean shutdown, `⌘H`/`⌥⌘H`/`⌘M`/`⌘W`/`⌃⌘F` passthrough while preserving `⌘Q` (`BTN_QUIT`), topmost-first `Esc` modal dismissal chain (`palette → shortcuts → settings → codex → tacmap → photo`), Photo Mode cursor-lock/modal-isolation fixes, `O`/`M`/`J` gated on `!in_game_menu`, and `assets/creatures_extra` loading in the Animation Studio (`--editor-shot anim_stag` displays the rigged 23-bone `dawn_stag` with `dM=0 OK`).
+- **Standalone Finder-Launchable `Sunstring.app` (32 MB, down from 66 MB):** Direct Mach-O executable (`Contents/MacOS/Sunstring`) with `chdir(resourcePath)` startup fallback, `resourcePath` fallbacks for metallibs/shaders/packs, bundled `shaders/` + ABI headers + helper scripts, `*.blend` sources excluded, and zero writes inside the signed bundle (verified by launching from `cwd="/"` with `--editor-shot shader_code` and re-verifying `codesign --verify --deep --strict`).
+- **3 New Editor Modules (44 Total `ed_*.{c,m}`):** Spline Scatter Tool (`ed_spline`, `--editor-shot spline`), Auto-Rig Templates & Clip Polish (`ed_rig_templates`, `--editor-shot rig_tpl`), and Rebindable Keybinds (`ed_keybinds`, 51 actions with conflict detection, `--editor-shot keybinds`), plus `Cmd+K` entries and `--editor-shot anim_stag`.
+- **PR6 Monuments, Level, Prefabs & Bidirectional GLB I/O (31 Blender Assets, 89 Placed Ruins):** Added `titan_sun_arrow` (2), `rift_ribcage_arch` (2), `ruined_colonnade` (3), and `sun_altar_dais` (2) — bringing the repo to **31** `.blend`/`.glb` assets (8 rigged `.cjson` creatures + 23 `.pjson` props, 0 blue vertices), **4** levels (adding `autumn_sanctuary.json`), and **10** prefabs (adding `archery_range`, `birch_grove_ring`, `sanctuary_gate`, `sniper_bastion`). Added `tools/export_glb.py` and `tools/test_glb_roundtrip.py` (31/31 exported & validated, 8 creatures + 4 props re-imported cleanly).
+- **Gold Master QA:** `blood test --release`: **89/89** (`vfx_core` 12, `ecs_core` 21, `bow_core` 56); `validate_all_assets.py`: **111/111 PASS** (0 blue verts); `test_glb_roundtrip.py`: **31/31 PASS**; `e2e_playtest.py --with-editor`: **26/26 PASS**; `verify_editor.sh --require-shots`: **PASS** (11/11 shots, 8/8 BCR1 round-trip `max|dM|=0`); `MTL_DEBUG_LAYER=1` smoke on `spline`, `rig_tpl`, `anim_stag`, `keybinds`, `doctor`: **5/5 PASS** (0 Metal validation errors, 0 UI overlaps/clips/OOB/missing glyphs/NaN verts).
 
 ## What's in v9 (41 Editor Modules, Codex & Bestiary, Tactical Map, Settings, Atmos Studio, Bow Tuner, Doctors & PR5)
 
@@ -187,6 +195,18 @@ bash tools/package_app.sh
 ```
 
 ## Benchmarks (Apple M1 Pro, 16-core GPU, 1920×1080)
+
+### v10 GOLD MASTER (89 Sculpted Ruins, 31 Blender Assets, 44 Editor Modules, 89/89 Tests, Full PBR/GTAO/Volumetrics/VFX)
+
+Measured headless on **v10** with `./build/bow_mac --bench-horde 0,5k,20k,50k,100k --frames 30 --width 1920 --height 1080 --no-audio` (8/8 `creatures.bcr` at 1,561.9 KiB, 337 props, 85k grass, VFX on, Metal 3.2; **note:** background `mediaanalysisd` at 48.6% CPU, `mdworker_shared` at 35.9%/18.7%, `mds_stores` at 2.3%, load averages `18.51 16.95 18.21`):
+
+| Config | Alive | VFX | p50 (ms) | p95 (ms) | p99 (ms) | Implied FPS | `budget_q` | `lod_bias` | VRAM (MB) |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `0` | 0 | on | 12.396 | 17.810 | 18.429 | 80.7 | 0.150 | 0.650 | 351.6 |
+| `5k` | 5,000 | on | 13.739 | 19.046 | 19.612 | 72.8 | 0.150 | 0.650 | 351.6 |
+| `20k` | 20,000 | on | 15.892 | 19.491 | 22.856 | 62.9 | 0.150 | 0.650 | 351.6 |
+| `50k` | 50,000 | on | 19.692 | 25.235 | 25.495 | 50.8 | 0.150 | 0.650 | 351.6 |
+| `100k` | 100,000 | on | 25.931 | 34.912 | 35.114 | 38.6 | 0.150 | 0.650 | 351.6 |
 
 ### v9 (80 Sculpted Ruins, 27 Blender Assets, 41 Editor Modules, 89/89 Tests, Full PBR/GTAO/Volumetrics/VFX)
 

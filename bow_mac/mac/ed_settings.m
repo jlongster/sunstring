@@ -9,6 +9,7 @@
 #import <Foundation/Foundation.h>
 
 #include "ed_settings.h"
+#include "ed_keybinds.h"
 
 #include <errno.h>
 #include <math.h>
@@ -471,6 +472,19 @@ static const char *st_resolve_path(EdSettingsState *st, const char *path_or_null
     return NULL;
 }
 
+static EdKeybindsState g_kb;
+static bool            g_kb_inited = false;
+
+static void st_ensure_keybinds(const EdSettingsState *st, bool load_now) {
+    bool ap = st ? st->auto_persist : false;
+    if (!g_kb_inited) {
+        ed_keybinds_init(&g_kb, NULL, load_now, ap);
+        g_kb_inited = true;
+    } else {
+        g_kb.auto_persist = ap;
+    }
+}
+
 void ed_settings_state_init(EdSettingsState *st, const char *path_or_null, bool load_now) {
     if (!st) return;
     memset(st, 0, sizeof(*st));
@@ -489,6 +503,7 @@ void ed_settings_state_init(EdSettingsState *st, const char *path_or_null, bool 
     if (load_now) {
         (void)ed_settings_load(st, NULL);
     }
+    st_ensure_keybinds(st, load_now);
 }
 
 void ed_settings_set_apply_cb(EdSettingsState *st, EdSettingsApplyFn fn, void *user) {
@@ -707,6 +722,10 @@ void ed_settings_revert(EdSettingsState *st) {
     st->cur = st->saved;
     st->rebinding_idx = -1;
     st->dirty = false;
+    if (g_kb_inited) {
+        g_kb.auto_persist = st->auto_persist;
+        ed_keybinds_revert(&g_kb);
+    }
     st_set_status(st, false, "Reverted unsaved changes");
 }
 
@@ -756,6 +775,10 @@ void ed_settings_reset_tab(EdSettingsState *st, EdSettingsTab tab) {
         case ED_SET_TAB_KEYBINDS:
             ed_settings_default_keybinds(&st->cur);
             st->rebinding_idx = -1;
+            if (g_kb_inited) {
+                g_kb.auto_persist = st->auto_persist;
+                ed_keybinds_reset_all(&g_kb);
+            }
             break;
         case ED_SET_TAB_COUNT:
             break;
@@ -768,6 +791,10 @@ void ed_settings_reset_all(EdSettingsState *st) {
     if (!st) return;
     ed_settings_defaults(&st->cur);
     st->rebinding_idx = -1;
+    if (g_kb_inited) {
+        g_kb.auto_persist = st->auto_persist;
+        ed_keybinds_reset_all(&g_kb);
+    }
     st_update_dirty(st);
     st_set_status(st, false, "Reset all settings to defaults");
 }
@@ -1013,70 +1040,19 @@ static uint32_t st_draw_editor(EdSettings *s) {
     return ch ? (ED_SET_ACT_CHANGED | ED_SET_ACT_EDITOR) : ED_SET_ACT_NONE;
 }
 
-static uint32_t st_draw_keybinds(EdSettingsState *st) {
+static uint32_t st_draw_keybinds(EdSettingsState *st, EdRect r) {
+    st_ensure_keybinds(st, st->auto_persist);
+    g_kb.auto_persist = st->auto_persist;
+    uint32_t kact = ed_keybinds_draw_panel(&g_kb, r);
+    st->rebinding_idx = ed_keybinds_is_rebinding(&g_kb) ? 0 : -1;
     uint32_t act = ED_SET_ACT_NONE;
-    EdSettings *s = &st->cur;
-    const EdInput *in = ed_ui_get_input();
-
-    if (st->rebinding_idx >= 0 && st->rebinding_idx < (int8_t)ED_BIND_COUNT && in) {
-        if (in->key_count > 0u) {
-            uint16_t k = in->key_down[0];
-            if (k == ED_KEY_ESC) {
-                st->rebinding_idx = -1;
-                st_set_status(st, false, "Rebind cancelled");
-            } else if (k <= 0x7Fu) {
-                s->keybinds[st->rebinding_idx] = k;
-                st->rebinding_idx = -1;
-                act |= ED_SET_ACT_CHANGED | ED_SET_ACT_KEYBINDS;
-                st_set_status(st, false, "Keybind updated");
-            }
-        }
+    if ((kact & (ED_KB_ACT_CHANGED | ED_KB_ACT_REBOUND | ED_KB_ACT_CLEARED |
+                 ED_KB_ACT_SWAPPED | ED_KB_ACT_RESET)) != 0u) {
+        act |= ED_SET_ACT_KEYBINDS;
     }
-
-    ed_ui_label("Click a keycap and press a new key (Esc cancels). LMB/RMB/Shift are fixed.",
-                ED_FONT_UI_SM, ED_COL_TEXT_SECONDARY);
-    ed_ui_spacing(4.0f);
-
-    static const float k_cols[3] = { 0.56f, 0.28f, 0.16f };
-    for (uint32_t i = 0u; i < ED_BIND_COUNT; ++i) {
-        uint16_t kc = s->keybinds[i];
-        bool conflict = false;
-        for (uint32_t j = 0u; j < ED_BIND_COUNT; ++j) {
-            if (j != i && s->keybinds[j] == kc) { conflict = true; break; }
-        }
-
-        ed_ui_push_id_u64(0xB100u + i);
-        ed_ui_row_begin(3, k_cols);
-        ed_ui_label(k_bind_meta[i].label, ED_FONT_UI,
-                    conflict ? ED_COL_WARN : ED_COL_TEXT_PRIMARY);
-
-        bool listening = (st->rebinding_idx == (int8_t)i);
-        char btn[32];
-        if (listening) {
-            snprintf(btn, sizeof(btn), "Press key…");
-        } else {
-            const char *kn = ed_settings_key_name(kc);
-            if (strcmp(kn, "Key") == 0) snprintf(btn, sizeof(btn), "0x%02X", kc);
-            else snprintf(btn, sizeof(btn), "%s", kn);
-        }
-        if (ed_ui_button(btn, listening ? ED_BTN_PRIMARY : ED_BTN_DEFAULT)) {
-            st->rebinding_idx = listening ? -1 : (int8_t)i;
-        }
-
-        if (kc != k_bind_meta[i].def_key) {
-            if (ed_ui_button("Reset", ED_BTN_GHOST)) {
-                s->keybinds[i] = k_bind_meta[i].def_key;
-                if (st->rebinding_idx == (int8_t)i) st->rebinding_idx = -1;
-                act |= ED_SET_ACT_CHANGED | ED_SET_ACT_KEYBINDS;
-            }
-        } else if (conflict) {
-            ed_ui_label("Dup", ED_FONT_UI_SM, ED_COL_WARN);
-        } else {
-            ed_ui_label("", ED_FONT_UI_SM, ED_COL_TEXT_MUTED);
-        }
-        ed_ui_row_end();
-        ed_ui_pop_id();
-    }
+    if ((kact & ED_KB_ACT_RESET) != 0u)    act |= ED_SET_ACT_RESET;
+    if ((kact & ED_KB_ACT_SAVED) != 0u)    act |= ED_SET_ACT_SAVED;
+    if ((kact & ED_KB_ACT_RELOADED) != 0u) act |= ED_SET_ACT_RELOADED;
     return act;
 }
 
@@ -1095,10 +1071,18 @@ uint32_t ed_settings_draw_panel(EdSettingsState *st, EdRect r,
         if (next_tab != (int)st->active_tab) {
             st->active_tab = (EdSettingsTab)st_clampi(next_tab, 0, ED_SET_TAB_COUNT - 1);
             st->rebinding_idx = -1;
+            if (g_kb_inited) ed_keybinds_cancel_rebind(&g_kb);
         }
         ed_ui_spacing(4.0f);
 
         EdRect avail = ed_ui_avail_rect();
+        if (st->active_tab == ED_SET_TAB_KEYBINDS) {
+            act |= st_draw_keybinds(st, avail);
+            ed_ui_panel_end();
+            ed_ui_pop_id();
+            return act;
+        }
+
         float footer_h = 50.0f;
         EdRect body_r = { avail.x, avail.y, avail.w, fmaxf(40.0f, avail.h - footer_h) };
 
@@ -1108,7 +1092,7 @@ uint32_t ed_settings_draw_panel(EdSettingsState *st, EdRect r,
                 case ED_SET_TAB_CONTROLS: act |= st_draw_controls(&st->cur);       break;
                 case ED_SET_TAB_AUDIO:    act |= st_draw_audio(&st->cur);          break;
                 case ED_SET_TAB_EDITOR:   act |= st_draw_editor(&st->cur);         break;
-                case ED_SET_TAB_KEYBINDS: act |= st_draw_keybinds(st);             break;
+                case ED_SET_TAB_KEYBINDS: break;
                 case ED_SET_TAB_COUNT:    break;
             }
             ed_ui_panel_end();
@@ -1172,14 +1156,33 @@ uint32_t ed_settings_draw_modal(EdSettingsState *st, bool *open,
     uint32_t act = ED_SET_ACT_NONE;
     bool was_open = *open;
 
-    if (ed_ui_modal_begin("ed_settings_modal", "Settings", 580.0f, 540.0f, open)) {
+    bool was_rebinding = (st->rebinding_idx >= 0) ||
+                         (g_kb_inited && ed_keybinds_is_rebinding(&g_kb));
+    const EdInput *in = ed_ui_get_input();
+    bool esc_cancels_rebind = was_rebinding && ed_ui_key_pressed(in, ED_KEY_ESC);
+    float mw = (st->active_tab == ED_SET_TAB_KEYBINDS) ? 640.0f : 580.0f;
+    float mh = (st->active_tab == ED_SET_TAB_KEYBINDS) ? 560.0f : 540.0f;
+
+    bool modal_open = *open;
+    if (ed_ui_modal_begin("ed_settings_modal", "Settings", mw, mh, &modal_open)) {
         EdRect r = ed_ui_avail_rect();
         act |= ed_settings_draw_panel(st, r, disp);
         ed_ui_modal_end();
     }
+    if (esc_cancels_rebind && !modal_open) {
+        modal_open = true;
+    }
+    *open = modal_open;
 
     if (was_open && !(*open)) {
         st->rebinding_idx = -1;
+        if (g_kb_inited) {
+            ed_keybinds_cancel_rebind(&g_kb);
+            g_kb.auto_persist = st->auto_persist;
+            if (st->auto_persist && g_kb.dirty && ed_keybinds_save(&g_kb, NULL)) {
+                act |= ED_SET_ACT_SAVED;
+            }
+        }
         if (st->auto_persist && st->dirty && ed_settings_save(st, NULL)) {
             act |= ED_SET_ACT_SAVED;
         }

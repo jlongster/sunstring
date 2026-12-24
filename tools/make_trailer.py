@@ -368,6 +368,23 @@ def validate_manifest(m: dict) -> None:
     total = float(m.get("total_duration", cur))
     if abs(cur - total) > 1e-4:
         raise ValueError(f"Total duration {cur} != manifest total_duration {total}")
+    limiter = float(m.get("defaults", {}).get("limiter_limit", 0.82))
+    max_limiter = 10.0 ** (-1.0 / 20.0)  # -1.0 dBFS ceiling
+    if not math.isfinite(limiter) or limiter <= 0.0 or limiter > max_limiter:
+        raise ValueError(f"defaults.limiter_limit={limiter} must be in (0, {max_limiter:.5f}] (<= -1.0 dBFS)")
+    for es in m.get("optional_editor_shots", []):
+        eid = str(es.get("id", ""))
+        preset = str(es.get("preset", ""))
+        edur = float(es.get("duration", 0.0))
+        if not eid or not preset:
+            raise ValueError(f"Editor shot missing id or preset: {es!r}")
+        if not math.isfinite(edur) or edur <= 0.0:
+            raise ValueError(f"Editor shot {eid} has invalid duration {edur}")
+        card = es.get("card")
+        if card is not None:
+            cst, cen = float(card.get("start", 0.0)), float(card.get("end", edur))
+            if not (0.0 <= cst < cen <= edur + 1e-4):
+                raise ValueError(f"Editor shot {eid} card [{cst}, {cen}] out of range [0, {edur}]")
 
 
 def has_audio_stream(path: Path) -> bool:
@@ -474,7 +491,7 @@ def prep_shot_clip(
 
     sidecar_wav = raw_clip.with_suffix(".wav")
     use_sidecar = (not dry_run) and (not has_audio_stream(raw_clip)) and sidecar_wav.is_file()
-    use_embedded = True if dry_run else has_audio_stream(raw_clip)
+    use_embedded = (shot.get("kind") != "editor_shot") if dry_run else has_audio_stream(raw_clip)
 
     inputs = ["-i", str(raw_clip)]
     next_in = 1
@@ -727,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-render", action="store_true", help="Skip bow_mac capture and assemble existing clips")
     ap.add_argument("--dry-run", action="store_true", help="Validate manifest and print commands without executing")
     ap.add_argument("--draft", action="store_true", help="Fast preview: 1280x720 @ 30 fps, veryfast encode")
-    ap.add_argument("--include-editor", action="store_true", help="Include optional 2.5 s 3D/Animation Editor flash before outro")
+    ap.add_argument("--include-editor", action="store_true", help="Include optional 3.0 s 3D/Animation Editor flash before outro")
     ap.add_argument("--keep-clips", action="store_true", help="Keep raw intermediate clip files after encoding")
     ap.add_argument("--game-gain", type=float, default=None, help="In-game audio mix gain (default: manifest 0.85)")
     ap.add_argument("--score-gain", type=float, default=None, help="Score stem mix gain (default: manifest 0.75)")
@@ -806,7 +823,7 @@ def main(argv: list[str] | None = None) -> int:
         run_cmd(cmd, args.dry_run, cwd=args.cwd)
 
     # Optional 3D Editor & Animation Editor flash shots
-    for es in editor_shots:
+    for es in (editor_shots if only_set is None else []):
         eid = es["id"]
         png = work_dir / f"{eid}.png"
         raw_clip = work_dir / f"{eid}_raw.mp4"
@@ -823,12 +840,16 @@ def main(argv: list[str] | None = None) -> int:
                 cwd=args.cwd,
             )
             eframes = max(1, int(round(edur * fps)))
+            sw = (int(round(width * 1.08)) // 2) * 2
+            sh = (int(round(height * 1.08)) // 2) * 2
+            zstep = 0.055 / max(1, eframes)
             run_cmd(
                 [
                     "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
                     "-loop", "1", "-i", str(png),
-                    "-vf", f"scale={int(width*1.08)}:{int(height*1.08)},zoompan=z='min(zoom+0.0008,1.06)':d={eframes}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps},format=yuv420p",
-                    "-t", f"{edur:.4f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
+                    "-vf", f"scale={sw}:{sh},zoompan=z='min(zoom+{zstep:.6f},1.06)':d={eframes}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={width}x{height}:fps={fps},format=yuv420p",
+                    "-frames:v", str(eframes), "-t", f"{edur:.4f}",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
                     str(raw_clip),
                 ],
                 args.dry_run,

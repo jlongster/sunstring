@@ -75,7 +75,7 @@ VALID_FORMATIONS = {
     "Line", "Wedge", "Pincer", "Phalanx", "Surround", "Cavalry Flank",
     "line", "wedge", "pincer", "phalanx", "surround", "cavalry_flank",
 }
-REQUIRED_LEVELS = ("valley.json", "eclipse_caldera.json", "dawn_citadel.json")
+REQUIRED_LEVELS = ("valley.json", "eclipse_caldera.json", "dawn_citadel.json", "autumn_sanctuary.json")
 
 CJSON_KEYS = {
     "version", "name", "arch", "bone_count", "bone_names", "head_bone",

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "id": "archery_range",
+  "name": "Archery Range",
+  "category": "Gameplay",
+  "description": "Long-lane tiered firing gallery with 6 targets from 10 to 26 m, stone lane markers, and boulder backstops.",
+  "default_sink": 1.4,
+  "conform_terrain": true,
+  "props": [
+    { "kind": "target",  "dx": -6.0, "dy": -0.06, "dz":  -2.0, "scale": 1.00, "yaw":  0.08, "tint": 0.48, "radius": 0.62 },
+    { "kind": "target",  "dx": -3.6, "dy": -0.06, "dz":  -6.5, "scale": 1.02, "yaw":  0.04, "tint": 0.54, "radius": 0.63 },
+    { "kind": "target",  "dx": -1.2, "dy": -0.06, "dz": -11.5, "scale": 1.05, "yaw":  0.00, "tint": 0.50, "radius": 0.65 },
+    { "kind": "target",  "dx":  1.2, "dy": -0.06, "dz": -15.5, "scale": 1.08, "yaw": -0.02, "tint": 0.58, "radius": 0.66 },
+    { "kind": "target",  "dx":  3.6, "dy": -0.06, "dz":  -9.0, "scale": 1.02, "yaw": -0.06, "tint": 0.44, "radius": 0.63 },
+    { "kind": "target",  "dx":  6.0, "dy": -0.06, "dz": -18.0, "scale": 1.12, "yaw": -0.10, "tint": 0.52, "radius": 0.68 },
+    { "kind": "boulder", "dx": -6.2, "dy": -0.30, "dz":  -4.6, "scale": 1.30, "yaw":  0.50, "tint": 0.45, "radius": 1.10 },
+    { "kind": "boulder", "dx": -1.2, "dy": -0.32, "dz": -14.2, "scale": 1.45, "yaw": -0.60, "tint": 0.50, "radius": 1.22 },
+    { "kind": "boulder", "dx":  1.4, "dy": -0.32, "dz": -18.2, "scale": 1.50, "yaw":  1.25, "tint": 0.46, "radius": 1.26 },
+    { "kind": "boulder", "dx":  6.2, "dy": -0.32, "dz": -20.8, "scale": 1.55, "yaw": -1.40, "tint": 0.54, "radius": 1.30 },
+    { "kind": "stone",   "dx": -8.2, "dy": -0.22, "dz":   4.0, "scale": 0.78, "yaw":  0.05, "tint": 0.52, "radius": 0.54 },
+    { "kind": "stone",   "dx": -8.2, "dy": -0.22, "dz":  -4.0, "scale": 0.78, "yaw": -0.08, "tint": 0.48, "radius": 0.54 },
+    { "kind": "stone",   "dx":  8.2, "dy": -0.22, "dz":   4.0, "scale": 0.78, "yaw": -0.05, "tint": 0.56, "radius": 0.54 },
+    { "kind": "stone",   "dx":  8.2, "dy": -0.22, "dz":  -4.0, "scale": 0.78, "yaw":  0.08, "tint": 0.46, "radius": 0.54 },
+    { "kind": "stone",   "dx":  8.2, "dy": -0.22, "dz": -12.0, "scale": 0.82, "yaw": -0.12, "tint": 0.50, "radius": 0.56 },
+    { "kind": "pine",    "dx": -10.4, "dy": -0.15, "dz":  0.0, "scale": 1.20, "yaw":  0.70, "tint": 0.42, "radius": 0.56 },
+    { "kind": "autumn",  "dx":  10.4, "dy": -0.15, "dz": -8.0, "scale": 1.18, "yaw": -0.95, "tint": 0.74, "radius": 0.54 }
+  ],
+  "platforms": [
+    { "kind": "step", "dx": 0.0, "dz": 8.0,  "top_dy": 0.55, "base_dy": -1.4, "hx": 6.8, "hz": 1.8, "deck_thick": 0.0, "launch_vy": 0.0, "nudge_x": 0.0, "nudge_z": 0.0, "flags": ["block_creatures"], "keep_level": true },
+    { "kind": "step", "dx": 0.0, "dz": 11.2, "top_dy": 1.35, "base_dy": -1.4, "hx": 5.2, "hz": 1.6, "deck_thick": 0.0, "launch_vy": 0.0, "nudge_x": 0.0, "nudge_z": 0.0, "flags": ["block_creatures"], "keep_level": true }
+  ]
+}

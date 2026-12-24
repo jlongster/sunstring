@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "sanctuary_gate",
+  "name": "Sanctuary Gate",
+  "category": "Ruins",
+  "description": "Ceremonial stone archway flanked by twin brazier gatehouse pylons, stepped threshold, and autumn birches.",
+  "default_sink": 1.8,
+  "conform_terrain": true,
+  "props": [
+    { "kind": "arch",    "dx":   0.0, "dy": -0.15, "dz":  0.0, "scale": 1.00, "yaw":  0.00, "tint": 0.52, "radius": 0.00 },
+    { "kind": "stone",   "dx":  -4.4, "dy": -0.22, "dz":  5.2, "scale": 1.05, "yaw":  0.14, "tint": 0.50, "radius": 0.68 },
+    { "kind": "stone",   "dx":   4.4, "dy": -0.22, "dz":  5.2, "scale": 1.05, "yaw": -0.14, "tint": 0.54, "radius": 0.68 },
+    { "kind": "stone",   "dx":  -4.4, "dy": -0.22, "dz": -5.2, "scale": 0.96, "yaw": -0.10, "tint": 0.46, "radius": 0.64 },
+    { "kind": "stone",   "dx":   4.4, "dy": -0.22, "dz": -5.2, "scale": 0.96, "yaw":  0.10, "tint": 0.56, "radius": 0.64 },
+    { "kind": "boulder", "dx": -10.2, "dy": -0.32, "dz":  2.4, "scale": 1.32, "yaw":  0.80, "tint": 0.44, "radius": 1.12 },
+    { "kind": "boulder", "dx":  10.2, "dy": -0.32, "dz":  2.4, "scale": 1.26, "yaw": -1.05, "tint": 0.50, "radius": 1.06 },
+    { "kind": "autumn",  "dx":  -9.6, "dy": -0.15, "dz": -4.2, "scale": 1.24, "yaw":  0.45, "tint": 0.80, "radius": 0.54 },
+    { "kind": "autumn",  "dx":   9.6, "dy": -0.15, "dz": -4.2, "scale": 1.18, "yaw": -0.90, "tint": 0.72, "radius": 0.52 },
+    { "kind": "pine",    "dx": -11.4, "dy": -0.15, "dz": -1.0, "scale": 1.30, "yaw":  1.50, "tint": 0.42, "radius": 0.58 },
+    { "kind": "pine",    "dx":  11.4, "dy": -0.15, "dz": -1.0, "scale": 1.28, "yaw": -1.65, "tint": 0.46, "radius": 0.56 }
+  ],
+  "platforms": [
+    { "kind": "tower", "dx": -6.8, "dz":  0.0, "top_dy": 4.20, "base_dy": -1.8, "hx": 2.4, "hz": 2.4, "deck_thick": 0.0, "launch_vy": 0.0, "nudge_x": 0.0, "nudge_z": 0.0, "flags": ["block_creatures", "has_braziers"], "keep_level": true },
+    { "kind": "tower", "dx":  6.8, "dz":  0.0, "top_dy": 4.20, "base_dy": -1.8, "hx": 2.4, "hz": 2.4, "deck_thick": 0.0, "launch_vy": 0.0, "nudge_x": 0.0, "nudge_z": 0.0, "flags": ["block_creatures", "has_braziers"], "keep_level": true },
+    { "kind": "step",  "dx":  0.0, "dz":  0.0, "top_dy": 0.35, "base_dy": -1.8, "hx": 4.2, "hz": 2.6, "deck_thick": 0.0, "launch_vy": 0.0, "nudge_x": 0.0, "nudge_z": 0.0, "flags": [], "keep_level": true },
+    { "kind": "step",  "dx":  0.0, "dz":  3.8, "top_dy": 0.18, "base_dy": -1.6, "hx": 3.4, "hz": 1.2, "deck_thick": 0.0, "launch_vy": 0.0, "nudge_x": 0.0, "nudge_z": 0.0, "flags": [], "keep_level": true }
+  ]
+}

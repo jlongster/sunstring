@@ -9,10 +9,9 @@
 #   - host_mac.m checks `build/shaders.manifest.json` (whose library paths are
 #     `build/*.metallib`), `build/hud_atlas.bin`, `build/creatures.bcr`, and
 #     `assets/...` relative to CWD.
-#   - Contents/MacOS/Sunstring runs `cd "$RES" && exec "$DIR/bow_mac" "$@"`.
-#   - Runtime files are cloned into BOTH `Contents/Resources/build/` (for
-#     host_mac.m + manifest) and `Contents/Resources/` (for flat lookups),
-#     still ~0 MB extra on APFS.
+#   - Contents/MacOS/Sunstring is the direct Mach-O binary (cloned from
+#     build/bow_mac); host_mac.m chdirs to Contents/Resources when needed.
+#   - Runtime build artifacts live solely in `Contents/Resources/build/`.
 
 set -euo pipefail
 
@@ -47,9 +46,9 @@ done
 # Resolve default icon source (prefer orrery close-up, then eclipse finale).
 if [[ -z "$ICON_SRC" ]]; then
     for cand in \
-        "$ROOT/../renders/bow_v3_orrery_close.png" \
+        "$ROOT/../renders/bow_v8_overlook.png" \
         "$ROOT/../renders/bow_v6_eclipse_finale.png" \
-        "$ROOT/renders/bow_v3_orrery_close.png" \
+        "$ROOT/renders/bow_v8_overlook.png" \
         "$ROOT/renders/bow_v6_eclipse_finale.png"; do
         if [[ -f "$cand" ]]; then
             ICON_SRC="$cand"
@@ -135,44 +134,57 @@ else
     echo "[dry-run] mkdir -p \"$MACOS_DIR\" \"$RES_BUILD\""
 fi
 
-# 1. Binary + 3-line Finder-safe launcher wrapper.
-clone_file "$ROOT/build/bow_mac" "$MACOS_DIR/bow_mac"
+# 1. Direct Mach-O executable (host_mac.m chdirs to Contents/Resources when launched from Finder).
+clone_file "$ROOT/build/bow_mac" "$MACOS_DIR/Sunstring"
 if (( ! DRY_RUN )); then
-    chmod +x "$MACOS_DIR/bow_mac"
-    cat > "$MACOS_DIR/Sunstring" <<'LAUNCHER'
-#!/bin/sh
-DIR="$(cd "$(dirname "$0")" && pwd)"
-RES="$DIR/../Resources"
-cd "$RES" && exec "$DIR/bow_mac" "$@"
-LAUNCHER
     chmod +x "$MACOS_DIR/Sunstring"
-else
-    echo "[dry-run] write executable $MACOS_DIR/Sunstring"
 fi
 
-# 2. Metallibs, manifest, creatures.bcr, hud_atlas.bin, and assets/ (APFS clones).
+# 2. Metallibs, manifest, creatures.bcr, hud_atlas.bin (Resources/build/ only — no duplicates).
 shopt -s nullglob
 for ml in "$ROOT"/build/*.metallib; do
     base="$(basename "$ml")"
     clone_file "$ml" "$RES_BUILD/$base"
-    clone_file "$ml" "$RES_DIR/$base"
 done
 shopt -u nullglob
 
 clone_file "$ROOT/build/shaders.manifest.json" "$RES_BUILD/shaders.manifest.json"
-clone_file "$ROOT/build/shaders.manifest.json" "$RES_DIR/shaders.manifest.json"
 
 if [[ -n "$CREATURES_SRC" ]]; then
     clone_file "$CREATURES_SRC" "$RES_BUILD/creatures.bcr"
-    clone_file "$CREATURES_SRC" "$RES_DIR/creatures.bcr"
 fi
 
 if [[ -f "$ROOT/build/hud_atlas.bin" ]]; then
     clone_file "$ROOT/build/hud_atlas.bin" "$RES_BUILD/hud_atlas.bin"
-    clone_file "$ROOT/build/hud_atlas.bin" "$RES_DIR/hud_atlas.bin"
 fi
 
+# 2b. Assets (excluding *.blend source files to save ~36+ MiB).
 clone_dir "$ROOT/assets" "$RES_DIR/assets"
+if (( ! DRY_RUN )); then
+    find "$RES_DIR/assets" -type f -name '*.blend' -delete
+else
+    echo "[dry-run] find \"$RES_DIR/assets\" -type f -name '*.blend' -delete"
+fi
+
+# 2c. Shaders, ABI headers, and runtime editor helper scripts (Shader Editor, hot-reload, GLB I/O).
+if [[ -d "$ROOT/shaders" ]]; then
+    clone_dir "$ROOT/shaders" "$RES_DIR/shaders"
+fi
+if (( ! DRY_RUN )); then
+    mkdir -p "$RES_DIR/bow_mac/mac" "$RES_DIR/tools"
+else
+    echo "[dry-run] mkdir -p \"$RES_DIR/bow_mac/mac\" \"$RES_DIR/tools\""
+fi
+shopt -s nullglob
+for hdr in "$ROOT"/bow_mac/mac/*.h; do
+    clone_file "$hdr" "$RES_DIR/bow_mac/mac/$(basename "$hdr")"
+done
+shopt -u nullglob
+for py in shader_build.py import_glb.py export_glb.py; do
+    if [[ -f "$ROOT/tools/$py" ]]; then
+        clone_file "$ROOT/tools/$py" "$RES_DIR/tools/$py"
+    fi
+done
 
 # 3. Generate AppIcon.icns by center-cropping the render with sips + iconutil.
 HAS_ICON=0
@@ -253,7 +265,7 @@ fi
 # 5. Ad-hoc code sign (inner binary first, then bundle) and atomic swap.
 if (( ! DRY_RUN )); then
     if command -v codesign >/dev/null 2>&1; then
-        codesign --force --sign - "$MACOS_DIR/bow_mac"
+        codesign --force --sign - "$MACOS_DIR/Sunstring"
         codesign --force --sign - "$STAGE"
         codesign --verify --deep --strict "$STAGE"
     else
@@ -263,6 +275,6 @@ if (( ! DRY_RUN )); then
     mv -f "$STAGE" "$OUT_APP"
     echo "==> Ready: $OUT_APP"
 else
-    echo "[dry-run] codesign --force --sign - \"$MACOS_DIR/bow_mac\" && codesign --force --sign - \"$STAGE\""
+    echo "[dry-run] codesign --force --sign - \"$MACOS_DIR/Sunstring\" && codesign --force --sign - \"$STAGE\""
     echo "[dry-run] mv -f \"$STAGE\" \"$OUT_APP\""
 fi

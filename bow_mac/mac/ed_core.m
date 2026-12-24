@@ -943,8 +943,37 @@ static void cmd_open_tool(void *user, uint32_t arg) {
             open_ws_docks(ED_WS_ANIMATE);
             ed_ws_anim_open_doctor();
             break;
+        case 18u: /* Spline Scatter Tool */
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            ed_ws_world_open_spline();
+            break;
+        case 19u: /* Auto-Rig Templates */
+            ed_core_set_workspace(ED_WS_ANIMATE);
+            open_ws_docks(ED_WS_ANIMATE);
+            ed_ws_anim_open_rig_tpl();
+            break;
+        case 20u: /* Load Autumn Sanctuary */
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            if (g_ed.doc) (void)ed_ws_world_load_file(g_ed.host, g_ed.doc, "autumn_sanctuary.json");
+            break;
         default:
             break;
+    }
+}
+
+static void cmd_open_keybinds(void *user, uint32_t arg) {
+    (void)user; (void)arg;
+    EdSettingsState *st = ed_core_settings();
+    if (st) st->active_tab = ED_SET_TAB_KEYBINDS;
+    ed_core_open_settings(true);
+}
+
+static void cmd_quit_app(void *user, uint32_t arg) {
+    (void)user; (void)arg;
+    if (g_ed.host && g_ed.host->request_quit) {
+        g_ed.host->request_quit(g_ed.host->user);
     }
 }
 
@@ -1083,11 +1112,16 @@ static void register_builtin_cmds(void) {
     reg_cmd("Wave & Formation Designer", "Tools",   "",     '>', cmd_open_tool,        11u);
     reg_cmd("Load Eclipse Caldera",      "Level",   "",     '>', cmd_open_tool,        12u);
     reg_cmd("Load Dawn Citadel",          "Level",   "",     '>', cmd_open_tool,        13u);
+    reg_cmd("Load Autumn Sanctuary",      "Level",   "",     '>', cmd_open_tool,        20u);
     reg_cmd("Level Doctor (Map Check)",   "Tools",   "",     '>', cmd_open_tool,        14u);
+    reg_cmd("Spline Scatter Tool",        "Tools",   "",     '>', cmd_open_tool,        18u);
     reg_cmd("Atmosphere & Color Grading", "Tools",   "",     '>', cmd_open_tool,        15u);
     reg_cmd("Bow & Ballistics Tuner",     "Tools",   "",     '>', cmd_open_tool,        16u);
     reg_cmd("Animation Quality Doctor",   "Tools",   "",     '>', cmd_open_tool,        17u);
+    reg_cmd("Auto-Rig Templates",         "Tools",   "",     '>', cmd_open_tool,        19u);
+    reg_cmd("Keybinds",                   "Settings","",     '>', cmd_open_keybinds,    0u);
     reg_cmd("Capture .gputrace",          "Tools",   "",     '>', cmd_capture_gputrace, 0u);
+    reg_cmd("Quit Sunstring",             "App",     "⌘Q",   '>', cmd_quit_app,         0u);
 
     reg_cmd("Tool: Select",           "Transform", "Q",    '>', cmd_run_action, ED_ACT_TOOL_SELECT);
     reg_cmd("Tool: Move",             "Transform", "W",    '>', cmd_run_action, ED_ACT_TOOL_MOVE);
@@ -1420,10 +1454,10 @@ EdPhotoState *ed_core_photo(void) {
 void ed_core_toggle_photo(void) {
     ensure_photo_init();
     bool next = !g_photo.active;
+    ed_photo_set_active(&g_photo, next, g_photo.mood_idx);
     if (next && g_ed.mode != ED_MODE_PLAY) {
         ed_core_set_mode(ED_MODE_PLAY);
     }
-    ed_photo_set_active(&g_photo, next, g_photo.mood_idx);
 }
 
 static void tmap_on_click(EdTMapClickKind kind, float wx, float wy, float wz, void *user) {
@@ -1793,6 +1827,9 @@ void ed_core_set_mode(EdMode mode) {
     cancel_active_interaction();
 
     EdMode prev = g_ed.mode;
+    if (prev == ED_MODE_PLAY && mode != ED_MODE_PLAY && g_photo_inited && g_photo.active) {
+        ed_photo_set_active(&g_photo, false, g_photo.mood_idx);
+    }
     if (prev == ED_MODE_PLAY && mode == ED_MODE_EDIT) {
         if (g_ed.pie_active) {
             ed_pie_exit(g_ed.host);
@@ -1812,7 +1849,7 @@ void ed_core_set_mode(EdMode mode) {
         g_ed.mode = ED_MODE_PLAY;
         g_ed.skip_mouse_deltas = 2u;
         if (g_ed.host && g_ed.host->set_cursor_locked) {
-            g_ed.host->set_cursor_locked(g_ed.host->user, true);
+            g_ed.host->set_cursor_locked(g_ed.host->user, ed_core_should_lock_cursor());
         }
         return;
     }
@@ -2028,11 +2065,19 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
                 continue; /* let ed_settings_draw_modal capture the rebind key (incl. Esc) */
             }
             if (key == ED_KEY_ESC && mods == ED_MOD_NONE) {
-                g_ed.palette_open = false;
-                g_ed.shortcuts_open = false;
-                g_ed.settings_open = false;
-                if (g_tmap_inited) g_tmap.modal_open = false;
-                if (g_codex_inited) ed_codex_close(&g_codex);
+                if (g_ed.palette_open) {
+                    g_ed.palette_open = false;
+                } else if (g_ed.shortcuts_open) {
+                    g_ed.shortcuts_open = false;
+                } else if (g_ed.settings_open) {
+                    g_ed.settings_open = false;
+                } else if (g_codex_inited && g_codex.modal_open) {
+                    ed_codex_close(&g_codex);
+                } else if (g_tmap_inited && g_tmap.modal_open) {
+                    g_tmap.modal_open = false;
+                } else if (g_photo_inited && g_photo.active) {
+                    ed_photo_set_active(&g_photo, false, g_photo.mood_idx);
+                }
             } else if (mods == ED_MOD_CMD && key == ED_KEY_K) {
                 run_action(ED_ACT_PALETTE);
             } else if (mods == ED_MOD_CMD && key == ED_KEY_COMMA) {
@@ -2075,13 +2120,16 @@ static void dispatch_keys(const EdInput *in, EdWsCtx *ws_ctx,
             } else if (key == ED_KEY_F8 && mods == ED_MOD_NONE) {
                 g_ed.consumed_key = true;
                 run_action(ED_ACT_SIM_EJECT);
-            } else if (key == ED_KEY_O && mods == ED_MOD_NONE) {
+            } else if (key == ED_KEY_O && mods == ED_MOD_NONE &&
+                       !(g_ed.host && g_ed.host->in_game_menu)) {
                 g_ed.consumed_key = true;
                 ed_core_toggle_photo();
-            } else if (key == ED_KEY_M && mods == ED_MOD_NONE) {
+            } else if (key == ED_KEY_M && mods == ED_MOD_NONE &&
+                       !(g_ed.host && g_ed.host->in_game_menu)) {
                 g_ed.consumed_key = true;
                 ed_core_toggle_tactical_map();
-            } else if (key == ED_KEY_J && mods == ED_MOD_NONE) {
+            } else if (key == ED_KEY_J && mods == ED_MOD_NONE &&
+                       !(g_ed.host && g_ed.host->in_game_menu)) {
                 g_ed.consumed_key = true;
                 ed_core_toggle_codex();
             } else if ((mods & ED_MOD_CMD) != 0u) {
@@ -2250,7 +2298,10 @@ void ed_core_tick(EdHostBridge *host, const EdInput *in_arg,
         keys_dispatched = true;
         if (g_ed.mode == ED_MODE_PLAY) {
             if (g_photo_inited && g_photo.active) {
-                uint32_t pact = ed_photo_draw(&g_photo, in, w_pt, h_pt, dt);
+                bool photo_blocked = modal_open || g_ed.palette_open || g_ed.shortcuts_open ||
+                                     g_ed.settings_open || (g_tmap_inited && g_tmap.modal_open) ||
+                                     (g_codex_inited && g_codex.modal_open);
+                uint32_t pact = ed_photo_draw(&g_photo, photo_blocked ? NULL : in, w_pt, h_pt, dt);
                 if ((pact & ED_PHOTO_ACT_CLOSE) != 0u) {
                     ed_photo_set_active(&g_photo, false, g_photo.mood_idx);
                 }
@@ -2496,7 +2547,7 @@ void ed_core_filter_game_input(BowInput *io_game_in) {
     }
 
     if (block_all) {
-        io_game_in->buttons = 0u;
+        io_game_in->buttons &= BTN_QUIT;
         io_game_in->look_dx = 0.0f;
         io_game_in->look_dy = 0.0f;
         io_game_in->reserved0 = 0.0f;
@@ -2587,6 +2638,10 @@ EdShotTarget ed_core_parse_shot_target(const char *name) {
     if (strcmp(name, "anim_qa") == 0)     return ED_SHOT_ANIM_QA;
     if (strcmp(name, "codex") == 0)       return ED_SHOT_CODEX;
     if (strcmp(name, "bestiary") == 0)    return ED_SHOT_BESTIARY;
+    if (strcmp(name, "spline") == 0)      return ED_SHOT_SPLINE;
+    if (strcmp(name, "rig_tpl") == 0)     return ED_SHOT_RIG_TPL;
+    if (strcmp(name, "anim_stag") == 0)   return ED_SHOT_ANIM_STAG;
+    if (strcmp(name, "keybinds") == 0)    return ED_SHOT_KEYBINDS;
     return ED_SHOT_NONE;
 }
 
@@ -2818,6 +2873,40 @@ void ed_core_apply_shot_target(EdShotTarget target) {
             ed_core_set_mode(ED_MODE_PLAY);
             ed_codex_set_reveal_all(&g_codex, true);
             ed_codex_open(&g_codex, ED_CODEX_TAB_BESTIARY);
+            break;
+        case ED_SHOT_SPLINE:
+            ed_core_set_workspace(ED_WS_WORLD);
+            open_ws_docks(ED_WS_WORLD);
+            g_ed.docks[ED_WS_WORLD].right_w = 340.0f;
+            ed_ws_world_open_spline();
+            ed_ws_world_apply_spline_preset(0); /* Avenue */
+            set_shot_cam(12.0f, 18.0f, 34.0f, -0.32f, -0.42f, 36.0f);
+            break;
+        case ED_SHOT_RIG_TPL:
+            ed_core_set_workspace(ED_WS_ANIMATE);
+            open_ws_docks(ED_WS_ANIMATE);
+            g_ed.docks[ED_WS_ANIMATE].right_w = 340.0f;
+            (void)ed_ws_anim_open_arch(g_ed.host, ED_ARCH_ASH_WOLF);
+            ed_ws_anim_set_lens(ED_LENS_POSE);
+            ed_ws_anim_set_curves_open(false);
+            ed_ws_anim_open_rig_tpl();
+            set_shot_cam(1.85f, 0.88f, 1.05f, -1.055f, -0.20f, 2.15f);
+            break;
+        case ED_SHOT_ANIM_STAG:
+            ed_core_set_workspace(ED_WS_ANIMATE);
+            open_ws_docks(ED_WS_ANIMATE);
+            (void)ed_ws_anim_open_arch(g_ed.host, ED_ARCH_DAWN_STAG);
+            ed_ws_anim_set_lens(ED_LENS_POSE);
+            ed_ws_anim_set_curves_open(false);
+            /* 3/4 side-front hero framing on Dawn Stag (height 2.375 m). */
+            set_shot_cam(3.25f, 1.65f, 2.15f, -1.008f, -0.13f, 3.85f);
+            break;
+        case ED_SHOT_KEYBINDS:
+            ensure_settings_init();
+            g_settings.auto_persist = false;
+            ed_core_set_mode(ED_MODE_PLAY);
+            g_settings.active_tab = ED_SET_TAB_KEYBINDS;
+            g_ed.settings_open = true;
             break;
         case ED_SHOT_NONE:
             break;

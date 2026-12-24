@@ -235,6 +235,15 @@ void audio_mac_set_muted(BowAudioHost *host, bool muted) {
     audio_dsp_set_muted(host->dsp, muted);
 }
 
+void audio_mac_request_reset(BowAudioHost *host) {
+    if (!host || !host->dsp) return;
+    if (host->running) {
+        audio_dsp_request_reset(host->dsp);
+    } else {
+        audio_dsp_reset(host->dsp, 0u);
+    }
+}
+
 void audio_mac_get_meters(const BowAudioHost *host, BowAudioMeters *out_meters) {
     if (!out_meters) return;
     audio_dsp_get_meters(host ? host->dsp : NULL, out_meters);

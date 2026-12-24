@@ -309,6 +309,59 @@ static EcsState g_ecs;
 static EdReplay g_replay;
 static bool     g_replay_inited;
 static bool     g_replay_scanned;
+
+static uint64_t ecs_replay_cur_digest(const EdWsCtx *ctx) {
+    if (!ctx || !ctx->host) return 0ULL;
+    uint64_t sim_dig = (ctx->host->world_handle != 0ULL)
+        ? bow_v3_digest(ctx->host->world_handle) : 0ULL;
+    return ed_replay_frame_digest(ctx->host->frame, sim_dig);
+}
+
+static bool ecs_replay_on_start_record(void *user, EdReplayMeta *out_meta) {
+    const EdWsCtx *ctx = (const EdWsCtx *)user;
+    if (out_meta) {
+        out_meta->abi_version    = 1u;
+        out_meta->seed           = (ctx && ctx->doc) ? ctx->doc->base_seed : 1337u;
+        out_meta->initial_horde  = (ctx && ctx->host && ctx->host->profiler)
+                                     ? ctx->host->profiler->ent_stats.alive : 0u;
+        out_meta->flags          = ED_REPLAY_FLAG_VFX_ON;
+        out_meta->ckpt_interval  = ED_REPLAY_CKPT_INTERVAL;
+        out_meta->fixed_hz       = ED_REPLAY_DEFAULT_HZ;
+        out_meta->initial_digest = ecs_replay_cur_digest(ctx);
+    }
+    return true;
+}
+
+static bool ecs_replay_on_start_play(void *user, const EdReplayHeader *hdr,
+                                     uint64_t *out_init_digest) {
+    const EdWsCtx *ctx = (const EdWsCtx *)user;
+    if (!hdr || hdr->tick_count == 0u) return false;
+    if (out_init_digest) {
+        *out_init_digest = ecs_replay_cur_digest(ctx);
+    }
+    ed_replay_set_paused(&g_replay, false);
+    return true;
+}
+
+static void ecs_replay_on_stop(void *user, EdReplayMode prev_mode,
+                               uint64_t *out_final_digest) {
+    const EdWsCtx *ctx = (const EdWsCtx *)user;
+    if (out_final_digest) {
+        *out_final_digest = ecs_replay_cur_digest(ctx);
+    }
+    if (prev_mode == ED_REPLAY_RECORDING) {
+        g_replay_scanned = false;
+    }
+}
+
+static void ecs_replay_on_scrub(void *user, uint32_t target_tick) {
+    (void)user;
+    g_replay.scrub_target  = target_tick;
+    g_replay.scrub_pending = true;
+    if (g_replay.mode == ED_REPLAY_PLAYING) {
+        ed_replay_set_paused(&g_replay, true);
+    }
+}
 static EdGraph  g_ecs_ai_graph;
 static bool     g_ecs_ai_graph_inited;
 static uint32_t g_ecs_ai_last_slot  = HORDE_SLOT_NIL;
@@ -1733,7 +1786,11 @@ static void ecs_draw_bottom_dock(EdWsCtx *ctx) {
             ? bow_v3_digest(ctx->host->world_handle) : 0ULL;
         EdReplayPanelCtx rctx;
         memset(&rctx, 0, sizeof(rctx));
-        rctx.user = ctx;
+        rctx.user            = ctx;
+        rctx.on_start_record = ecs_replay_on_start_record;
+        rctx.on_start_play   = ecs_replay_on_start_play;
+        rctx.on_stop         = ecs_replay_on_stop;
+        rctx.on_scrub        = ecs_replay_on_scrub;
         rctx.current_meta = (EdReplayMeta){
             .abi_version    = 1u,
             .seed           = ctx->doc ? ctx->doc->base_seed : 1337u,

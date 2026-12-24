@@ -62,12 +62,27 @@ static NSString *cp_find_pack_path(const char *explicitPath) {
     if (exeDir != nil) {
         [candidates addObject:[exeDir stringByAppendingPathComponent:@"creatures.bcr"]];
         NSString *parent = [exeDir stringByDeletingLastPathComponent];
-        [candidates addObject:[[parent stringByAppendingPathComponent:@"assets"]
+        [candidates addObject:[[parent stringByAppendingPathComponent:@"build"]
                                   stringByAppendingPathComponent:@"creatures.bcr"]];
     }
 
-    [candidates addObject:@"assets/creatures.bcr"];
     [candidates addObject:@"build/creatures.bcr"];
+
+    NSString *resDir = [[NSBundle mainBundle] resourcePath];
+    if (resDir.length > 0) {
+        [candidates addObject:[[resDir stringByAppendingPathComponent:@"build"]
+                                  stringByAppendingPathComponent:@"creatures.bcr"]];
+        [candidates addObject:[resDir stringByAppendingPathComponent:@"creatures.bcr"]];
+        [candidates addObject:[[resDir stringByAppendingPathComponent:@"assets"]
+                                  stringByAppendingPathComponent:@"creatures.bcr"]];
+    }
+
+    if (exeDir != nil) {
+        NSString *parent = [exeDir stringByDeletingLastPathComponent];
+        [candidates addObject:[[parent stringByAppendingPathComponent:@"assets"]
+                                  stringByAppendingPathComponent:@"creatures.bcr"]];
+    }
+    [candidates addObject:@"assets/creatures.bcr"];
 
     for (NSString *cand in candidates) {
         BOOL isDir = NO;

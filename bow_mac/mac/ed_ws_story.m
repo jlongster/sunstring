@@ -622,10 +622,19 @@ static void st_ensure_audio_viz(EdHostBridge *host) {
     if (g_audio_viz_inited) return;
     ed_audio_viz_init(&g_audio_viz, 48000u);
     char ep[ST_PATH_CAP];
-    if (host && host->build_dir && host->build_dir[0]) {
-        snprintf(ep, sizeof(ep), "%s/preview_10s.wav", host->build_dir);
-    } else {
-        snprintf(ep, sizeof(ep), "build/preview_10s.wav");
+    ep[0] = '\0';
+    @autoreleasepool {
+        if ([[NSBundle mainBundle].bundlePath hasSuffix:@".app"]) {
+            NSString *desk = [NSHomeDirectory() stringByAppendingPathComponent:@"Desktop/preview_10s.wav"];
+            if (desk.UTF8String) snprintf(ep, sizeof(ep), "%s", desk.UTF8String);
+        }
+    }
+    if (!ep[0]) {
+        if (host && host->build_dir && host->build_dir[0]) {
+            snprintf(ep, sizeof(ep), "%s/preview_10s.wav", host->build_dir);
+        } else {
+            snprintf(ep, sizeof(ep), "build/preview_10s.wav");
+        }
     }
     ed_audio_viz_set_export_path(&g_audio_viz, ep);
     g_audio_viz_inited = true;

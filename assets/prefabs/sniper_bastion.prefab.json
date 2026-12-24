@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "sniper_bastion",
+  "name": "Sniper Bastion",
+  "category": "Structures",
+  "description": "High brazier-lit overwatch tower with flanking stepped firing balcony, rear jump-pad, and boulder-ringed base.",
+  "default_sink": 2.2,
+  "conform_terrain": true,
+  "props": [
+    { "kind": "boulder", "dx": -5.8, "dy": -0.34, "dz": -4.6, "scale": 1.55, "yaw":  0.35, "tint": 0.42, "radius": 1.30 },
+    { "kind": "boulder", "dx":  5.8, "dy": -0.34, "dz": -4.6, "scale": 1.48, "yaw": -0.85, "tint": 0.48, "radius": 1.24 },
+    { "kind": "boulder", "dx": -6.2, "dy": -0.30, "dz":  3.2, "scale": 1.22, "yaw":  1.70, "tint": 0.52, "radius": 1.04 },
+    { "kind": "boulder", "dx":  6.2, "dy": -0.30, "dz":  3.2, "scale": 1.28, "yaw": -1.55, "tint": 0.46, "radius": 1.08 },
+    { "kind": "stone",   "dx": -3.4, "dy": -0.24, "dz": -6.2, "scale": 1.18, "yaw":  0.18, "tint": 0.54, "radius": 0.76 },
+    { "kind": "stone",   "dx":  3.4, "dy": -0.24, "dz": -6.2, "scale": 1.18, "yaw": -0.18, "tint": 0.50, "radius": 0.76 },
+    { "kind": "pine",    "dx": -8.4, "dy": -0.15, "dz": -0.8, "scale": 1.32, "yaw":  0.60, "tint": 0.40, "radius": 0.58 },
+    { "kind": "pine",    "dx":  8.4, "dy": -0.15, "dz": -0.8, "scale": 1.26, "yaw": -1.10, "tint": 0.46, "radius": 0.56 }
+  ],
+  "platforms": [
+    { "kind": "tower",   "dx":  0.0, "dz":  0.0, "top_dy": 8.50, "base_dy": -2.2, "hx": 3.4,  "hz": 3.4,  "deck_thick": 0.0,  "launch_vy": 0.0,  "nudge_x": 0.0, "nudge_z":  0.0, "flags": ["block_creatures", "has_braziers"], "keep_level": true },
+    { "kind": "tower",   "dx": -5.6, "dz": -0.6, "top_dy": 4.60, "base_dy": -2.2, "hx": 2.2,  "hz": 2.2,  "deck_thick": 0.0,  "launch_vy": 0.0,  "nudge_x": 0.0, "nudge_z":  0.0, "flags": ["block_creatures"], "keep_level": true },
+    { "kind": "tower",   "dx":  5.6, "dz": -0.6, "top_dy": 4.60, "base_dy": -2.2, "hx": 2.2,  "hz": 2.2,  "deck_thick": 0.0,  "launch_vy": 0.0,  "nudge_x": 0.0, "nudge_z":  0.0, "flags": ["block_creatures"], "keep_level": true },
+    { "kind": "step",    "dx":  0.0, "dz": -4.6, "top_dy": 1.60, "base_dy": -2.0, "hx": 3.0,  "hz": 1.4,  "deck_thick": 0.0,  "launch_vy": 0.0,  "nudge_x": 0.0, "nudge_z":  0.0, "flags": ["block_creatures"], "keep_level": true },
+    { "kind": "jumppad", "dx":  0.0, "dz":  6.0, "top_dy": 0.14, "base_dy": -1.4, "hx": 1.25, "hz": 1.25, "deck_thick": 0.25, "launch_vy": 20.2, "nudge_x": 0.0, "nudge_z": -2.8, "flags": [], "keep_level": false }
+  ]
+}

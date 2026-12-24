@@ -78,6 +78,8 @@ void         audio_dsp_init_inplace(BowAudioDsp *dsp, uint32_t seed);
 BowAudioDsp *audio_dsp_create(uint32_t seed);
 void         audio_dsp_destroy(BowAudioDsp *dsp);
 void         audio_dsp_reset(BowAudioDsp *dsp, uint32_t seed);
+/* Lock-free, RT-safe reset request consumed at the top of the next render call. */
+void         audio_dsp_request_reset(BowAudioDsp *dsp);
 
 /* Lock-free producer calls (main/sim thread -> audio thread). */
 void     audio_dsp_set_frame(BowAudioDsp *dsp, const BowAudioFrame *frame);
@@ -134,6 +136,8 @@ void     audio_mac_submit(BowAudioHost *host,
 void audio_mac_set_mix(BowAudioHost *host, const BowAudioMix *mix);
 void audio_mac_get_mix(const BowAudioHost *host, BowAudioMix *out_mix);
 void audio_mac_set_muted(BowAudioHost *host, bool muted);
+/* RT-safe "Stop All": requests voice/envelope/delay reset on the audio thread. */
+void audio_mac_request_reset(BowAudioHost *host);
 void audio_mac_get_meters(const BowAudioHost *host, BowAudioMeters *out_meters);
 
 /* Optional lock-free, real-time-safe PCM tap (called on the audio IO thread;

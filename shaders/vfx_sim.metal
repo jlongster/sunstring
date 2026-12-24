@@ -630,7 +630,7 @@ kernel void vfx_init_pools(
             bool is_gold = (i % 3u) == 0u;
             uint tint = is_gold
                 ? vfx_pack_rgba8(float4(1.0f, 0.72f, 0.28f, 1.0f))
-                : vfx_pack_rgba8(float4(0.32f, 0.78f, 1.0f, 1.0f));
+                : vfx_pack_rgba8(float4(1.00f, 0.18f, 0.06f, 1.0f));
             float hw = mix(0.08f, 0.16f, float(i % 4u) / 3.0f);
 
             for (uint k = 0u; k < seed_cnt; ++k) {
@@ -1220,7 +1220,7 @@ kernel void vfx_death_spawn(
         float life   = mix(2.4f, 5.2f, vfx_u01(h0.z));
         uint m_arch  = (e_arch == 2u && (h0.x & 3u) == 0u) ? VFX_MESH_CRYSTAL : VFX_MESH_OBSIDIAN;
         float4 col   = (m_arch == VFX_MESH_CRYSTAL)
-            ? float4(0.14f, 0.52f, 0.72f, 1.0f)
+            ? float4(0.52f, 0.05f, 0.09f, 1.0f)
             : float4(0.025f, 0.028f, 0.044f, 1.0f);
 
         MeshPart48 mp;
@@ -2149,7 +2149,7 @@ kernel void vfx_sim_a5(
                 bool is_gold = (gid % 3u) == 0u;
                 uint tint = is_gold
                     ? vfx_pack_rgba8(float4(1.0f, 0.72f, 0.28f, 1.0f))
-                    : vfx_pack_rgba8(float4(0.32f, 0.78f, 1.0f, 1.0f));
+                    : vfx_pack_rgba8(float4(1.00f, 0.18f, 0.06f, 1.0f));
                 float hw = mix(0.08f, 0.16f, float(gid % 4u) / 3.0f) * (1.0f + 0.35f * orr.flash_env);
                 float en = 1.35f + 2.2f * orr.flash_env;
                 vfx_ribbon_push_or_update(hdr, a5_nodes, hp, sim_t, hw, en, tint, false);
@@ -2303,7 +2303,7 @@ kernel void vfx_sim_a5(
                 if (fx.pool_id != VFX_POOL_A5 || fx.render_mode != VFX_RENDER_BOLT) continue;
                 if ((seen % 40u) == slot_rel) {
                     float sc = (cmd.scale > 0.0f) ? cmd.scale : 1.0f;
-                    float4 c = (fx.col0 != 0u) ? vfx_unpack_rgba8(fx.col0) : float4(0.3f, 0.8f, 1.0f, 1.0f);
+                    float4 c = (fx.col0 != 0u) ? vfx_unpack_rgba8(fx.col0) : float4(1.0f, 0.42f, 0.10f, 1.0f);
                     uint pal = vfx_ac_ramp(fx.atlas_child);
                     bd.p0_w      = float4(cmd.p0x, cmd.p0y, cmd.p0z, max(fx.size_birth, 0.03f) * sc);
                     bd.p1_jit    = float4(cmd.p1x, cmd.p1y, cmd.p1z, max(cmd.radius, 0.5f));
